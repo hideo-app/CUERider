@@ -1,0 +1,137 @@
+/**
+ * Thin abstraction over Tauri so the UI also runs in a plain browser (npm run dev)
+ * for quick development. In the browser, media files are session-only blob URLs.
+ */
+import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './utils/format'
+
+export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+export interface PickedFile {
+  /** what we store in the show: absolute path (Tauri) or blob URL (browser) */
+  file: string
+  name: string
+}
+
+let convert: ((p: string) => string) | null = null
+if (isTauri) {
+  import('@tauri-apps/api/core').then((m) => (convert = m.convertFileSrc))
+}
+
+/** Turns a stored file reference into a URL a media element can load */
+export function mediaUrl(file: string): string {
+  if (!file) return ''
+  if (/^(blob:|https?:|data:|asset:)/.test(file)) return file
+  if (isTauri && convert) return convert(file)
+  return file
+}
+
+export async function ensurePlatformReady(): Promise<void> {
+  if (isTauri && !convert) {
+    const m = await import('@tauri-apps/api/core')
+    convert = m.convertFileSrc
+  }
+}
+
+function browserPick(accept: string, multiple: boolean): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = accept
+    input.multiple = multiple
+    input.onchange = () => resolve(Array.from(input.files ?? []))
+    input.click()
+  })
+}
+
+export async function pickMediaFiles(kind: 'audio' | 'video' | 'any', multiple = true): Promise<PickedFile[]> {
+  const exts = kind === 'audio' ? AUDIO_EXTENSIONS : kind === 'video' ? VIDEO_EXTENSIONS : [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
+  if (isTauri) {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const res = await open({ multiple, filters: [{ name: 'Media', extensions: exts }] })
+    if (!res) return []
+    const paths = Array.isArray(res) ? res : [res]
+    return paths.map((p) => ({ file: p, name: p.split(/[\\/]/).pop() ?? p }))
+  }
+  const files = await browserPick(exts.map((e) => '.' + e).join(','), multiple)
+  return files.map(fileToPicked)
+}
+
+export function fileToPicked(f: File): PickedFile {
+  return { file: URL.createObjectURL(f), name: f.name }
+}
+
+const SHOW_FILTER = { name: 'CueRider', extensions: ['cuerider', 'json'] }
+
+export async function saveShowFile(json: string, currentPath: string | null, saveAs: boolean, suggestedName: string): Promise<string | null> {
+  if (isTauri) {
+    let path = currentPath
+    if (!path || saveAs) {
+      const { save } = await import('@tauri-apps/plugin-dialog')
+      path = await save({ filters: [SHOW_FILTER], defaultPath: `${suggestedName}.cuerider` })
+      if (!path) return null
+    }
+    const { writeTextFile } = await import('@tauri-apps/plugin-fs')
+    await writeTextFile(path, json)
+    return path
+  }
+  const blob = new Blob([json], { type: 'application/json' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = `${suggestedName}.cuerider`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+  return `${suggestedName}.cuerider`
+}
+
+export async function openShowFile(): Promise<{ path: string; json: string } | null> {
+  if (isTauri) {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const path = await open({ multiple: false, filters: [SHOW_FILTER] })
+    if (!path || Array.isArray(path)) return null
+    const { readTextFile } = await import('@tauri-apps/plugin-fs')
+    return { path, json: await readTextFile(path) }
+  }
+  const [f] = await browserPick('.cuerider,.json', false)
+  if (!f) return null
+  return { path: f.name, json: await f.text() }
+}
+
+export async function setWindowTitle(title: string) {
+  document.title = title
+  if (isTauri) {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    getCurrentWindow().setTitle(title).catch(() => {})
+  }
+}
+
+/** Subscribe to OS file drops (Tauri gives real paths; browser handled by DOM events) */
+export async function onNativeFileDrop(cb: (paths: string[]) => void): Promise<() => void> {
+  if (!isTauri) return () => {}
+  const { getCurrentWebview } = await import('@tauri-apps/api/webview')
+  return getCurrentWebview().onDragDropEvent((ev) => {
+    if (ev.payload.type === 'drop') cb(ev.payload.paths)
+  })
+}
+
+let browserOutput: Window | null = null
+
+export async function openOutputWindow(): Promise<void> {
+  if (isTauri) {
+    // the output window is declared in tauri.conf.json (hidden) so it shares browser args with main
+    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+    const w = await WebviewWindow.getByLabel('output')
+    // show without focusing: keyboard focus must stay on the operator window
+    if (w && !(await w.isVisible())) await w.show()
+    return
+  }
+  if (browserOutput && !browserOutput.closed) return
+  browserOutput = window.open('/output.html', 'cuerider-output', 'width=960,height=540')
+}
+
+export async function confirmDialog(message: string): Promise<boolean> {
+  if (isTauri) {
+    const { ask } = await import('@tauri-apps/plugin-dialog')
+    return ask(message, { title: 'CueRider', kind: 'warning' })
+  }
+  return window.confirm(message)
+}

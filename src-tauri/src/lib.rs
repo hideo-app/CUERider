@@ -1,0 +1,58 @@
+use tauri::Manager;
+
+mod obs;
+
+/// WebView2 hides audio output device names until the page is granted microphone
+/// access. CueRider only needs the names (to pick the output), so grant it silently
+/// instead of showing a permission prompt.
+#[cfg(windows)]
+fn auto_grant_media_permission(window: &tauri::WebviewWindow) {
+  use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+  };
+  use webview2_com::PermissionRequestedEventHandler;
+
+  let _ = window.with_webview(|wv| unsafe {
+    let Ok(core) = wv.controller().CoreWebView2() else { return };
+    let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+      if let Some(args) = args {
+        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+        args.PermissionKind(&mut kind)?;
+        if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+          args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+        }
+      }
+      Ok(())
+    }));
+    let mut token = 0i64;
+    let _ = core.add_PermissionRequested(&handler, &mut token);
+  });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+  tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_fs::init())
+    .setup(|app| {
+      if cfg!(debug_assertions) {
+        app.handle().plugin(
+          tauri_plugin_log::Builder::default()
+            .level(log::LevelFilter::Info)
+            .build(),
+        )?;
+      }
+      #[cfg(windows)]
+      for label in ["main", "output"] {
+        if let Some(w) = app.get_webview_window(label) {
+          auto_grant_media_permission(&w);
+        }
+      }
+      let port = obs::start(app.handle().clone()).unwrap_or(0);
+      app.manage(obs::ObsServer { port });
+      Ok(())
+    })
+    .invoke_handler(tauri::generate_handler![obs::obs_server_port])
+    .run(tauri::generate_context!())
+    .expect("error while building tauri application");
+}

@@ -1,0 +1,61 @@
+export const SILENCE_DB = -60
+
+export function dbToGain(db: number): number {
+  if (db <= SILENCE_DB) return 0
+  return Math.pow(10, db / 20)
+}
+
+export function gainToDb(g: number): number {
+  if (g <= 0.001) return SILENCE_DB
+  return 20 * Math.log10(g)
+}
+
+/** 83.4 → "01:23.4" ; 3725 → "1:02:05.0" */
+export function formatTime(sec: number, tenths = true): string {
+  if (!isFinite(sec) || sec < 0) sec = 0
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = sec % 60
+  const ss = tenths ? (Math.floor(s * 10) / 10).toFixed(1).padStart(4, '0') : String(Math.floor(s)).padStart(2, '0')
+  const mm = String(m).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+/** parse "1:23.5", "83.5", "1:02:03" → seconds */
+export function parseTime(str: string): number {
+  const parts = str.trim().split(':').map((p) => parseFloat(p.replace(',', '.')))
+  if (parts.some((p) => isNaN(p))) return 0
+  return parts.reduce((acc, p) => acc * 60 + p, 0)
+}
+
+export function uid(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+}
+
+export function baseName(path: string): string {
+  const clean = decodeURIComponent(path.split(/[?#]/)[0])
+  const name = clean.split(/[\\/]/).pop() ?? clean
+  return name.replace(/\.[^.]+$/, '')
+}
+
+const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv']
+export function isVideoFile(name: string): boolean {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  return VIDEO_EXT.includes(ext)
+}
+
+export const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'webm']
+export const VIDEO_EXTENSIONS = VIDEO_EXT
+
+/** normalize a KeyboardEvent to a hotkey string like "Ctrl+Shift+A", "F1", "1", "Numpad5" */
+export function eventToHotkey(e: KeyboardEvent): string {
+  const mods: string[] = []
+  if (e.ctrlKey || e.metaKey) mods.push('Ctrl')
+  if (e.altKey) mods.push('Alt')
+  if (e.shiftKey) mods.push('Shift')
+  let key = e.code
+  if (key.startsWith('Key')) key = key.slice(3)
+  else if (key.startsWith('Digit')) key = key.slice(5)
+  if (['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(key)) return ''
+  return [...mods, key].join('+')
+}
