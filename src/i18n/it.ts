@@ -456,6 +456,7 @@ export default {
   'insp.tab.basics': 'Base',
   'insp.tab.triggers': 'Trigger',
   'insp.tab.time': 'Tempo e loop',
+  'insp.tab.notes': 'Note',
   'insp.tab.levels': 'Livelli',
   'insp.tab.action': 'Azione',
   'insp.tab.mode': 'Modalità',

@@ -56,8 +56,6 @@ const inCart = computed(() => show.listOfCue(props.cue.id)?.kind === 'cart')
       <label></label>
       <label class="check"><input type="checkbox" v-model="cue.flagged" /> <Flag :size="13" /> {{ t('insp.flagged') }}</label>
     </div>
-    <h4>{{ t('insp.notes') }}</h4>
-    <textarea v-model="cue.notes" rows="4" :placeholder="t('insp.notesPlaceholder')"></textarea>
     <div v-if="show.issues.get(cue.id)?.length" class="issues">
       <div v-for="(i, k) in show.issues.get(cue.id)" :key="k" class="issue"><CircleX :size="13" /> {{ t(i.key, i.params) }}</div>
     </div>

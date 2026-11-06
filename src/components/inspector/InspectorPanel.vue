@@ -14,7 +14,7 @@ import MultiInspector from './MultiInspector.vue'
 
 const emit = defineEmits<{ pasteProperties: [] }>()
 
-type Tab = 'basics' | 'triggers' | 'time' | 'levels' | 'action'
+type Tab = 'basics' | 'triggers' | 'time' | 'levels' | 'action' | 'notes'
 
 const show = useShowStore()
 const transport = useTransportStore()
@@ -24,9 +24,9 @@ const tab = ref<Tab>('basics')
 const tabs = computed<Tab[]>(() => {
   const c = cue.value
   if (!c) return []
-  if (isMediaCue(c)) return ['basics', 'triggers', 'time', 'levels']
-  if (c.type === 'memo') return ['basics', 'triggers']
-  return ['basics', 'triggers', 'action']
+  if (isMediaCue(c)) return ['basics', 'triggers', 'time', 'levels', 'notes']
+  if (c.type === 'memo') return ['basics', 'triggers', 'notes']
+  return ['basics', 'triggers', 'action', 'notes']
 })
 
 const actionLabel = computed<MessageKey>(() => {
@@ -49,6 +49,7 @@ const TAB_LABEL: Record<Exclude<Tab, 'action'>, MessageKey> = {
   triggers: 'insp.tab.triggers',
   time: 'insp.tab.time',
   levels: 'insp.tab.levels',
+  notes: 'insp.tab.notes',
 }
 
 watch(tabs, (ts) => {
@@ -93,13 +94,16 @@ function audition() {
 
     <template v-else>
       <div class="tabs" role="tablist">
-        <button v-for="tb in tabs" :key="tb" role="tab" :aria-selected="tab === tb" :class="{ on: tab === tb }" @click="tab = tb">{{ t(tb === 'action' ? actionLabel : TAB_LABEL[tb]) }}</button>
+        <button v-for="tb in tabs" :key="tb" role="tab" :aria-selected="tab === tb" :class="{ on: tab === tb }" @click="tab = tb">{{ t(tb === 'action' ? actionLabel : TAB_LABEL[tb]) }}<span v-if="tb === 'notes' && cue.notes.trim()" class="has-notes" aria-hidden="true">•</span></button>
       </div>
       <fieldset class="body">
         <BasicsTab v-if="tab === 'basics'" :cue="cue" />
         <TriggersTab v-else-if="tab === 'triggers'" :cue="cue" />
         <MediaTab v-else-if="(tab === 'time' || tab === 'levels') && isMediaCue(cue)" :cue="cue" :section="tab" />
         <ActionTab v-else-if="tab === 'action'" :cue="cue" />
+        <div v-else-if="tab === 'notes'" class="insp notes-tab">
+          <textarea v-model="cue.notes" :placeholder="t('insp.notesPlaceholder')" :aria-label="t('insp.notes')"></textarea>
+        </div>
       </fieldset>
     </template>
   </aside>
@@ -128,6 +132,20 @@ function audition() {
   font-size: 12px;
   background: var(--bg);
   color: var(--text-2);
+}
+.notes-tab {
+  flex: 1;
+  min-height: 0;
+}
+.notes-tab textarea {
+  flex: 1;
+  min-height: 180px;
+  resize: vertical;
+}
+/* a dot on the Notes tab when the cue has notes */
+.has-notes {
+  margin-left: 4px;
+  color: var(--accent);
 }
 .tabs button.on {
   background: var(--bg-3);

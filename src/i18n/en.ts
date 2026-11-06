@@ -458,6 +458,7 @@ const en: Record<keyof typeof it, string> = {
   'insp.tab.basics': 'Basics',
   'insp.tab.triggers': 'Triggers',
   'insp.tab.time': 'Time & Loops',
+  'insp.tab.notes': 'Notes',
   'insp.tab.levels': 'Levels',
   'insp.tab.action': 'Action',
   'insp.tab.mode': 'Mode',
