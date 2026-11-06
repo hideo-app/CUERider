@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
 import { t } from '../i18n'
 
@@ -109,12 +110,12 @@ onBeforeUnmount(() => {
       @click="toggle"
       @keydown="onKey"
     >
-      <span class="ico">🔊</span>
+      <Volume2 class="ico" :size="15" />
       <span class="text">
         <span class="name">{{ current.label }}</span>
         <span class="sub" v-if="current.sub">{{ current.sub }}</span>
       </span>
-      <span class="chev">▾</span>
+      <ChevronDown class="chev" :size="14" />
     </button>
 
     <div v-if="open" class="pop" role="listbox">
@@ -129,13 +130,13 @@ onBeforeUnmount(() => {
           @mouseenter="active = i"
           @click="choose(o)"
         >
-          <span class="check">{{ o.id === model ? '✓' : '' }}</span>
+          <span class="check"><Check v-if="o.id === model" :size="14" /></span>
           <span class="text">
             <span class="name">{{ o.label }}</span>
             <span class="sub" v-if="o.sub">{{ o.sub }}</span>
           </span>
           <button type="button" class="test" :disabled="testing !== null" :title="t('device.testTitle')" @click.stop="test(o.id)">
-            {{ testing === o.id ? '♪…' : '♪ ' + t('device.test') }}
+            <Music :size="13" /> {{ testing === o.id ? '…' : t('device.test') }}
           </button>
         </div>
       </div>

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { CircleX, Play, Plus, Repeat } from 'lucide-vue-next'
 import type { BusId, Cue, CueList } from '../types'
 import BusSelect from './BusSelect.vue'
 import { isMediaCue, mediaLength } from '../types'
 import { useShowStore } from '../stores/show'
 import { useTransportStore, type RunningCue } from '../stores/transport'
 import { formatTime } from '../utils/format'
-import { TYPE_ICON } from '../utils/cueIcons'
+import CueTypeIcon from './CueTypeIcon.vue'
 import { pickMediaFiles } from '../platform'
 import { t } from '../i18n'
 
@@ -154,19 +155,19 @@ function resize(rows: number, cols: number) {
         <template v-if="cell.cue">
           <span class="fill"></span>
           <span class="top">
-            <span class="ico">{{ TYPE_ICON[cell.cue.type] }}</span>
+            <span class="ico"><CueTypeIcon :type="cell.cue.type" /></span>
             <span class="label">{{ cell.cue.name }}</span>
-            <button v-if="!playOnClick" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')">▶</button>
+            <button v-if="!playOnClick" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')"><Play :size="13" fill="currentColor" /></button>
           </span>
           <span class="meta">
             <kbd v-if="cell.cue.triggers.hotkey">{{ cell.cue.triggers.hotkey }}</kbd>
             <span class="mono" v-if="cell.run && cell.run.duration">-{{ formatTime(Math.max(0, cell.run.duration - cell.run.elapsed), false) }}</span>
             <span class="mono" v-else-if="length(cell.cue)">{{ formatTime(length(cell.cue), false) }}</span>
-            <span v-if="isMediaCue(cell.cue) && cell.cue.playCount === 0">⟲</span>
-            <span v-if="show.issues.has(cell.cue.id)" class="x">✕</span>
+            <Repeat v-if="isMediaCue(cell.cue) && cell.cue.playCount === 0" :size="12" />
+            <CircleX v-if="show.issues.has(cell.cue.id)" class="x" :size="13" />
           </span>
         </template>
-        <span v-else class="plus">{{ show.canEdit ? '+' : '' }}</span>
+        <Plus v-else-if="show.canEdit" class="plus" :size="16" />
       </div>
     </div>
   </section>

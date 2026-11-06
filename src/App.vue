@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { CircleCheck, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
 import type { Cue, CueType } from './types'
@@ -352,28 +353,29 @@ onBeforeUnmount(() => {
       <CartGrid v-if="dockCart" :list="dockCart" compact class="dock">
         <template #title>
           <select class="dock-select" :value="dockCart.id" @change="dockCartId = ($event.target as HTMLSelectElement).value">
-            <option v-for="c in dockCarts" :key="c.id" :value="c.id">▦ {{ c.name }}</option>
+            <option v-for="c in dockCarts" :key="c.id" :value="c.id">{{ c.name }}</option>
           </select>
-          <button class="dock-edit" @click="show.setActiveList(dockCart.id)" :title="t('cart.openFull')">✎</button>
+          <button class="dock-edit" @click="show.setActiveList(dockCart.id)" :title="t('cart.openFull')"><Pencil :size="14" /></button>
         </template>
       </CartGrid>
     </section>
     <footer class="footer">
       <div class="mode">
-        <button :class="{ on: show.canEdit }" @click="show.setMode('edit')" :title="t('mode.editTitle')">✎ {{ t('mode.edit') }}</button>
-        <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle')">▶ {{ t('mode.show') }}</button>
+        <button :class="{ on: show.canEdit }" @click="show.setMode('edit')" :title="t('mode.editTitle')"><Pencil :size="14" /> {{ t('mode.edit') }}</button>
+        <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle')"><MonitorPlay :size="14" /> {{ t('mode.show') }}</button>
       </div>
       <template v-if="show.canEdit">
-        <button class="ghost" @click="show.undo()" :title="t('footer.undo') + ' (Ctrl+Z)'">↶</button>
-        <button class="ghost" @click="show.redo()" :title="t('footer.redo') + ' (Ctrl+Shift+Z)'">↷</button>
-        <button class="ghost" @click="inspectorOpen = !inspectorOpen" :title="t('footer.inspector') + ' (Ctrl+I)'">▤ {{ t('insp.title') }}</button>
+        <button class="ghost" @click="show.undo()" :title="t('footer.undo') + ' (Ctrl+Z)'"><Undo2 :size="15" /></button>
+        <button class="ghost" @click="show.redo()" :title="t('footer.redo') + ' (Ctrl+Shift+Z)'"><Redo2 :size="15" /></button>
+        <button class="ghost" @click="inspectorOpen = !inspectorOpen" :title="t('footer.inspector') + ' (Ctrl+I)'"><PanelRight :size="15" /> {{ t('insp.title') }}</button>
       </template>
       <div class="spacer"></div>
       <button class="ghost" :class="{ bad: show.issueCount }" @click="dialog = 'warnings'" :title="t('warn.title') + ' (Ctrl+B)'">
-        {{ show.issueCount ? '✕ ' + t('footer.broken', { n: show.issueCount }) : '✓ ' + t('footer.noBroken') }}
+        <template v-if="show.issueCount"><TriangleAlert :size="15" /> {{ t('footer.broken', { n: show.issueCount }) }}</template>
+        <template v-else><CircleCheck :size="15" /> {{ t('footer.noBroken') }}</template>
       </button>
-      <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'">☰ {{ t('asrun.open') }}</button>
-      <button class="ghost" @click="transport.resetWorkspace()" :title="t('footer.resetTitle')">↺ {{ t('footer.reset') }}</button>
+      <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'"><ScrollText :size="15" /> {{ t('asrun.open') }}</button>
+      <button class="ghost" @click="transport.resetWorkspace()" :title="t('footer.resetTitle')"><RotateCcw :size="15" /> {{ t('footer.reset') }}</button>
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
 

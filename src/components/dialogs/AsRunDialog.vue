@@ -6,7 +6,7 @@ import { useTransportStore } from '../../stores/transport'
 import { asrunDays, asrunFolder, asrunRead, isTauri, openFolder, saveTextFile } from '../../platform'
 import { clockOf, dayKey, formatDuration, parseDay, toCsv, type AsRunRow } from '../../model/asrun'
 import { fold } from '../../model/search'
-import { TYPE_ICON } from '../../utils/cueIcons'
+import CueTypeIcon from '../CueTypeIcon.vue'
 import { intlLocale, t } from '../../i18n'
 import Modal from './Modal.vue'
 
@@ -115,7 +115,7 @@ async function openLogFolder() {
             <td class="time mono">{{ clockOf(r.end) }}</td>
             <td class="time mono">{{ formatDuration(r.played) }}</td>
             <td class="num mono">{{ r.number }}</td>
-            <td class="name"><span class="icon">{{ TYPE_ICON[r.type] }}</span> {{ r.name }}</td>
+            <td class="name"><span class="icon"><CueTypeIcon :type="r.type" /></span> {{ r.name }}</td>
             <td class="muted" :title="r.file">{{ r.fileName }}</td>
             <td class="muted">{{ r.list }}</td>
             <td class="muted">{{ outcome(r) }}</td>

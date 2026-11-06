@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { Pause, Play, Settings, Square } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import { t, intlLocale } from '../i18n'
 import { useTransportStore } from '../stores/transport'
@@ -42,9 +43,10 @@ function go() {
     </div>
 
     <div class="transport">
-      <button class="danger big" @click="transport.panic()" :title="t('top.stopAllTitle')">■ {{ t('top.stopAll') }} <kbd>Esc</kbd></button>
+      <button class="danger big" @click="transport.panic()" :title="t('top.stopAllTitle')"><Square :size="15" fill="currentColor" /> {{ t('top.stopAll') }} <kbd>Esc</kbd></button>
       <button class="big" :class="{ active: transport.allPaused }" @click="transport.togglePauseAll()" :title="t('top.pauseTitle')">
-        {{ transport.allPaused ? '▶ ' + t('top.resume') : '❚❚ ' + t('top.pause') }} <kbd>{{ transport.allPaused ? ']' : '[' }}</kbd>
+        <component :is="transport.allPaused ? Play : Pause" :size="15" fill="currentColor" />
+        {{ transport.allPaused ? t('top.resume') : t('top.pause') }} <kbd>{{ transport.allPaused ? ']' : '[' }}</kbd>
       </button>
     </div>
 
@@ -78,7 +80,7 @@ function go() {
         <button class="icon" @click="show.save()" :title="t('top.save') + ' (Ctrl+S)'">{{ t('top.save') }}{{ show.dirty ? ' •' : '' }}</button>
         <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + ' (Ctrl+Shift+S)'">{{ t('top.saveAs') }}…</button>
         <button class="icon" @click="videoBridge().openWindow()" :title="t('top.outputTitle')">{{ t('top.output') }}</button>
-        <button class="icon" @click="emit('settings')" :title="t('settings.title')">⚙</button>
+        <button class="icon" @click="emit('settings')" :title="t('settings.title')"><Settings :size="16" /></button>
       </div>
     </div>
   </header>

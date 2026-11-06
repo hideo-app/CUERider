@@ -42,7 +42,7 @@ async function sendNow() {
       <select v-model="cue.outputId">
         <option value="">{{ defaultName }}</option>
         <option v-for="o in midiState.outputs" :key="o.id" :value="o.id">{{ o.name }}</option>
-        <option v-if="missing" :value="cue.outputId">⚠ {{ t('midiOut.portMissing') }}</option>
+        <option v-if="missing" :value="cue.outputId">{{ t('midiOut.portMissing') }}</option>
       </select>
     </div>
     <label>{{ t('midiOut.message') }}</label>

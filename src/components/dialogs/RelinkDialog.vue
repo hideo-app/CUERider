@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Missing media files: find them in a folder (by name) or pick them by hand, then relink every cue using them.
 import { computed, ref } from 'vue'
+import { ArrowRight, CircleCheck, CircleX } from 'lucide-vue-next'
 import { useShowStore } from '../../stores/show'
 import { findFilesIn, pickFolder, pickMediaFiles } from '../../platform'
 import { missingFiles as checkMissing } from '../../engine/waveform'
@@ -89,7 +90,7 @@ function apply() {
         <div v-for="r in rows" :key="r.path" class="row" :class="{ ok: !!mapping[r.path] }">
           <div class="what">
             <div class="name">
-              <span class="st">{{ mapping[r.path] ? '✓' : '✕' }}</span>
+              <component :is="mapping[r.path] ? CircleCheck : CircleX" class="st" :size="14" />
               {{ r.name }}
               <span class="muted small">· {{ t('relink.cues', { n: r.cues }) }}</span>
             </div>
@@ -97,7 +98,7 @@ function apply() {
             <select v-if="(candidates[r.path]?.length ?? 0) > 1" v-model="mapping[r.path]" class="small">
               <option v-for="c in candidates[r.path]" :key="c" :value="c">{{ c }}</option>
             </select>
-            <div v-else-if="mapping[r.path]" class="new small" :title="mapping[r.path]">→ {{ mapping[r.path] }}</div>
+            <div v-else-if="mapping[r.path]" class="new small" :title="mapping[r.path]"><ArrowRight :size="12" /> {{ mapping[r.path] }}</div>
           </div>
           <button @click="choose(r.path)">{{ t('common.choose') }}</button>
         </div>

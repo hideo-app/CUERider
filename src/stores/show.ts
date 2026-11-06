@@ -130,12 +130,17 @@ export const useShowStore = defineStore('show', () => {
     if (show.value.activeListId === id) show.value.activeListId = show.value.lists[0].id
   }
 
-  function moveList(id: string, delta: number) {
-    const i = lists.value.findIndex((l) => l.id === id)
-    const j = i + delta
-    if (i < 0 || j < 0 || j >= lists.value.length) return
+  /** moves a list / cart tab to position `index` (counted before the move) */
+  function moveList(id: string, index: number) {
+    if (!canEdit.value) return
     const arr = show.value.lists
-    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+    const i = arr.findIndex((l) => l.id === id)
+    if (i < 0) return
+    const to = Math.max(0, Math.min(arr.length, index))
+    // dropping just before / after itself changes nothing
+    if (to === i || to === i + 1) return
+    const [l] = arr.splice(i, 1)
+    arr.splice(to > i ? to - 1 : to, 0, l)
   }
 
   // ---------- lookup ----------

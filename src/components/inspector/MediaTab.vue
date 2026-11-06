@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import BusSelect from '../BusSelect.vue'
+import { Plus } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import type { MediaCue } from '../../types'
 import { mediaEnd, mediaLength } from '../../types'
@@ -110,7 +111,7 @@ function sortSlices() {
         </tbody>
       </table>
       <div class="inline">
-        <button @click="addSlice" :disabled="!cue.fileDuration">＋ {{ t('insp.addSlice') }}</button>
+        <button @click="addSlice" :disabled="!cue.fileDuration"><Plus :size="14" /> {{ t('insp.addSlice') }}</button>
         <span class="muted small">{{ t('insp.slicePlaysHint') }}</span>
       </div>
     </template>

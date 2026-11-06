@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { ChevronDown, Plus } from 'lucide-vue-next'
 import type { CueType } from '../types'
 import { cueTypeLabel } from '../stores/show'
-import { TYPE_ICON } from '../utils/cueIcons'
+import CueTypeIcon from './CueTypeIcon.vue'
 import { t, type MessageKey } from '../i18n'
 
 const emit = defineEmits<{ pick: [CueType] }>()
@@ -56,13 +57,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="menu-root">
-    <button :class="{ on: open }" @click="toggle" :title="t('menu.allTypes')">＋ {{ t('menu.more') }} ▾</button>
+    <button :class="{ on: open }" @click="toggle" :title="t('menu.allTypes')"><Plus :size="15" /> {{ t('menu.more') }} <ChevronDown :size="13" /></button>
     <Teleport to="body">
     <div v-if="open" ref="menuEl" class="menu" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
       <template v-for="sec in SECTIONS" :key="sec.title">
         <div class="sec">{{ t(sec.title) }}</div>
         <button v-for="it in sec.items" :key="it.type" class="item" @click="pick(it.type)">
-          <span class="ico">{{ TYPE_ICON[it.type] }}</span>
+          <span class="ico"><CueTypeIcon :type="it.type" /></span>
           <span class="lbl">{{ cueTypeLabel(it.type) }}</span>
           <kbd v-if="it.key">Ctrl+{{ it.key }}</kbd>
         </button>

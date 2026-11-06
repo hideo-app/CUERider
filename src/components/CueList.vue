@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { ClipboardPaste, Copy, CopyPlus, ListOrdered, Scissors, Square, SquareCheckBig, Trash2, Ungroup } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import type { BusId, Cue } from '../types'
 import { t } from '../i18n'
 import CueTypeMenu from './CueTypeMenu.vue'
 import CueRow from './CueRow.vue'
+import CueTypeIcon from './CueTypeIcon.vue'
 import BusSelect from './BusSelect.vue'
 
 const show = useShowStore()
@@ -105,19 +107,19 @@ watch(
           <BusSelect :model-value="show.activeList.bus" @update:model-value="(v) => (show.activeList.bus = v as BusId)" />
         </label>
         <span class="sep"></span>
-        <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ' (Ctrl+1)'">♪ {{ cueTypeLabel('audio') }}</button>
-        <button @click="show.newCueOfType('video')" :title="t('list.addVideo') + ' (Ctrl+3)'">▶ {{ cueTypeLabel('video') }}</button>
-        <button @click="show.newCueOfType('group')" :title="t('list.addGroup') + ' (Ctrl+0)'">▣ {{ cueTypeLabel('group') }}</button>
-        <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ' (Ctrl+7)'">◢ {{ cueTypeLabel('fade') }}</button>
+        <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ' (Ctrl+1)'"><CueTypeIcon type="audio" /> {{ cueTypeLabel('audio') }}</button>
+        <button @click="show.newCueOfType('video')" :title="t('list.addVideo') + ' (Ctrl+3)'"><CueTypeIcon type="video" /> {{ cueTypeLabel('video') }}</button>
+        <button @click="show.newCueOfType('group')" :title="t('list.addGroup') + ' (Ctrl+0)'"><CueTypeIcon type="group" /> {{ cueTypeLabel('group') }}</button>
+        <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ' (Ctrl+7)'"><CueTypeIcon type="fade" /> {{ cueTypeLabel('fade') }}</button>
         <CueTypeMenu @pick="show.newCueOfType" />
         <span class="sep"></span>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(true)" :title="t('clip.cut') + ' (Ctrl+X)'">✂</button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(false)" :title="t('clip.copy') + ' (Ctrl+C)'">⎘</button>
-        <button class="icon" :disabled="!show.clipboard.length" @click="show.paste()" :title="t('clip.paste') + ' (Ctrl+V)'">📋</button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="show.duplicateSelected()" :title="t('list.duplicate') + ' (Ctrl+D)'">⧉</button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="show.ungroupSelected()" :title="t('list.ungroup')">⊟</button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="show.deleteSelected()" :title="t('list.delete')">🗑</button>
-        <button class="icon" :disabled="!show.cues.length" @click="emit('renumber')" :title="t('list.renumber') + ' (Ctrl+R)'">#↻</button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(true)" :title="t('clip.cut') + ' (Ctrl+X)'"><Scissors :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(false)" :title="t('clip.copy') + ' (Ctrl+C)'"><Copy :size="15" /></button>
+        <button class="icon" :disabled="!show.clipboard.length" @click="show.paste()" :title="t('clip.paste') + ' (Ctrl+V)'"><ClipboardPaste :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="show.duplicateSelected()" :title="t('list.duplicate') + ' (Ctrl+D)'"><CopyPlus :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="show.ungroupSelected()" :title="t('list.ungroup')"><Ungroup :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="show.deleteSelected()" :title="t('list.delete')"><Trash2 :size="15" /></button>
+        <button class="icon" :disabled="!show.cues.length" @click="emit('renumber')" :title="t('list.renumber') + ' (Ctrl+R)'"><ListOrdered :size="15" /></button>
         <span class="sep"></span>
       </template>
       <button
@@ -126,7 +128,7 @@ watch(
         @click="show.show.settings.autoRemovePlayed = !show.show.settings.autoRemovePlayed"
         :title="t('list.autoRemoveTitle')"
       >
-        {{ show.show.settings.autoRemovePlayed ? '☑' : '☐' }} {{ t('list.autoRemove') }}
+        <component :is="show.show.settings.autoRemovePlayed ? SquareCheckBig : Square" :size="15" /> {{ t('list.autoRemove') }}
       </button>
     </div>
 
@@ -349,7 +351,9 @@ table :deep(.c-time) {
   text-align: right;
 }
 table :deep(.c-cont) {
-  width: 26px;
+  width: 32px;
+  padding: 0 4px;
+  text-overflow: clip;
   text-align: center;
   color: var(--accent);
   font-size: 15px;
@@ -368,7 +372,22 @@ tbody :deep(.cell-edit) {
 tbody :deep(.cell-edit.name-edit) {
   width: calc(100% - var(--depth) * 18px - 30px);
 }
+tbody :deep(.c-target.warn) {
+  color: var(--warn);
+}
+tbody :deep(.t-ico) {
+  margin-right: 4px;
+}
+tbody :deep(.c-grip) {
+  color: var(--text-3);
+}
+tbody :deep(.chev) {
+  vertical-align: middle;
+}
 tbody :deep(.badge) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   margin-left: 6px;
   color: var(--text-2);
   font-size: 11px;

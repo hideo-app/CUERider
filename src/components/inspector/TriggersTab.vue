@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Cue, SecondTrigger } from '../../types'
+import { Piano } from 'lucide-vue-next'
 import { t, type MessageKey } from '../../i18n'
 import HotkeyInput from '../HotkeyInput.vue'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../../engine/midi'
@@ -51,7 +52,7 @@ function toggleDay(days: number[], d: number) {
       <label></label>
       <div class="inline">
         <button :class="{ learning: midiState.learning }" @click="learn" :disabled="!midiState.supported">
-          {{ midiState.learning ? t('trig.midiListening') : '🎹 ' + t('trig.midiLearn') }}
+          <Piano v-if="!midiState.learning" :size="14" /> {{ midiState.learning ? t('trig.midiListening') : t('trig.midiLearn') }}
         </button>
         <span v-if="cue.triggers.midi.enabled" class="muted small mono">{{ describeMidi(cue.triggers.midi) }}</span>
       </div>

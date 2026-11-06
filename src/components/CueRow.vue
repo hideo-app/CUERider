@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch, type Component } from 'vue'
+import { AlarmClock, ArrowDown, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel, type InlineField } from '../stores/show'
 import { instanceProgress, useTransportStore } from '../stores/transport'
 import type { Cue } from '../types'
 import { hasTarget, isGroupCue, isMediaCue, mediaLength } from '../types'
 import { formatTime, parseTime } from '../utils/format'
-import { TYPE_ICON } from '../utils/cueIcons'
+import CueTypeIcon from './CueTypeIcon.vue'
 import { canHold, describeMidi } from '../engine/midi'
 import { currentLoudness } from '../model/loudness'
 import { t, type MessageKey } from '../i18n'
@@ -30,7 +31,7 @@ const emit = defineEmits<{ dragStart: [e: MouseEvent]; rowPress: [e: MouseEvent,
 const show = useShowStore()
 const transport = useTransportStore()
 
-const CONT_ICON = { none: '', 'auto-continue': '↓', 'auto-follow': '⤵' }
+const CONT_ICON: Record<Cue['continueMode'], Component | null> = { none: null, 'auto-continue': ArrowDown, 'auto-follow': CornerDownRight }
 const contTitle = (m: Cue['continueMode']) => (m === 'none' ? '' : t(m === 'auto-continue' ? 'list.autoContinueTitle' : 'list.autoFollowTitle'))
 
 const inst = computed(() => transport.runningByRef.get(props.cue.id))
@@ -52,20 +53,21 @@ const infinite = computed(() => {
   return (isMediaCue(c) && (c.playCount === 0 || c.slices.some((s) => s.playCount < 0) || c.firstSlicePlayCount < 0)) || (c.type === 'text' && c.duration === 0) || (c.type === 'midi' && c.hold && canHold(c.kind) && c.duration === 0)
 })
 
-const targetText = computed(() => {
+/** File / Target column: text plus an optional leading icon */
+const target = computed<{ text: string; icon?: Component; warn?: boolean }>(() => {
   const c = props.cue
-  if (isMediaCue(c)) return c.fileName || '⚠ ' + t('list.noFile')
-  if (c.type === 'text') return c.text.split('\n')[0]
-  if (c.type === 'midi') return describeMidi(c) + (c.hold && canHold(c.kind) ? ' · ⇥' : '')
-  if (c.type === 'network') return c.protocol === 'osc' ? `${c.host}:${c.port} ${c.address} ${c.args}` : `${c.method} ${c.url}`
-  if (isGroupCue(c)) return t(`group.mode.${c.mode}` as MessageKey)
+  if (isMediaCue(c)) return c.fileName ? { text: c.fileName } : { text: t('list.noFile'), icon: TriangleAlert, warn: true }
+  if (c.type === 'text') return { text: c.text.split('\n')[0] }
+  if (c.type === 'midi') return { text: describeMidi(c) + (c.hold && canHold(c.kind) ? ` · ${t('midiOut.held')}` : '') }
+  if (c.type === 'network') return { text: c.protocol === 'osc' ? `${c.host}:${c.port} ${c.address} ${c.args}` : `${c.method} ${c.url}` }
+  if (isGroupCue(c)) return { text: t(`group.mode.${c.mode}` as MessageKey) }
   if (hasTarget(c)) {
     const id = show.targetOf(c)
-    if (!id) return c.type === 'stop' || c.type === 'pause' ? t('list.everything') : '⚠ ' + t('list.noTarget')
-    const target = show.cueById(id)
-    return target ? `→ ${target.number} ${target.name}` : '⚠ ' + t('list.targetMissing')
+    if (!id) return c.type === 'stop' || c.type === 'pause' ? { text: t('list.everything') } : { text: t('list.noTarget'), icon: TriangleAlert, warn: true }
+    const cue = show.cueById(id)
+    return cue ? { text: `${cue.number} ${cue.name}`, icon: ArrowRight } : { text: t('list.targetMissing'), icon: TriangleAlert, warn: true }
   }
-  return ''
+  return { text: '' }
 })
 
 /** file loudness in the tooltip of the File column */
@@ -84,20 +86,20 @@ const remaining = computed(() => {
   return Math.max(0, r.duration - r.elapsed)
 })
 
-type Status = { icon: string; cls: string; title: string }
+type Status = { icon: Component; cls: string; title: string; fill?: boolean }
 const status = computed<Status | null>(() => {
   const c = props.cue
   const r = inst.value
   if (r) {
-    if (r.state === 'paused') return { icon: '❚❚', cls: 'paused', title: t('status.paused') }
-    if (r.state === 'prewait') return { icon: '◷', cls: 'paused', title: t('status.prewait') }
-    if (r.state === 'stopping') return { icon: '◢', cls: 'paused', title: t('status.stopping') }
-    return { icon: '▶', cls: 'running', title: t('status.running') }
+    if (r.state === 'paused') return { icon: Pause, cls: 'paused', title: t('status.paused'), fill: true }
+    if (r.state === 'prewait') return { icon: Clock, cls: 'paused', title: t('status.prewait') }
+    if (r.state === 'stopping') return { icon: TrendingDown, cls: 'paused', title: t('status.stopping') }
+    return { icon: Play, cls: 'running', title: t('status.running'), fill: true }
   }
   const issues = show.issues.get(c.id)
-  if (issues?.length) return { icon: '✕', cls: 'broken', title: issues.map((i) => t(i.key, i.params)).join('\n') }
-  if (transport.isLoaded(c.id)) return { icon: '●', cls: 'paused', title: t('status.loaded') }
-  if (c.flagged) return { icon: '⚑', cls: 'paused', title: t('insp.flagged') }
+  if (issues?.length) return { icon: CircleX, cls: 'broken', title: issues.map((i) => t(i.key, i.params)).join('\n') }
+  if (transport.isLoaded(c.id)) return { icon: CircleDot, cls: 'paused', title: t('status.loaded') }
+  if (c.flagged) return { icon: Flag, cls: 'paused', title: t('insp.flagged') }
   return null
 })
 
@@ -216,31 +218,33 @@ function toggleCollapse() {
     @mousedown="onRowDown"
     @dblclick="show.setPlayhead(cue.id)"
   >
-    <td class="c-grip" @mousedown.stop="emit('dragStart', $event)" :title="t('list.dragTitle')">{{ editable ? '⋮⋮' : '' }}</td>
+    <td class="c-grip" @mousedown.stop="emit('dragStart', $event)" :title="t('list.dragTitle')"><GripVertical v-if="editable" :size="14" /></td>
     <td class="c-ph" @mousedown.stop="show.setPlayhead(cue.id)" :title="t('list.setPlayhead')">
-      <span v-if="show.playheadId === cue.id" class="ph">▶</span>
+      <Play v-if="show.playheadId === cue.id" class="ph" :size="13" fill="currentColor" />
     </td>
     <td class="c-st">
-      <span v-if="status" :class="'st ' + status.cls" :title="status.title">{{ status.icon }}</span>
+      <span v-if="status" :class="'st ' + status.cls" :title="status.title"><component :is="status.icon" :size="13" :fill="status.fill ? 'currentColor' : 'none'" /></span>
     </td>
     <td class="c-num mono" @dblclick.stop="startEdit('number')">
       <input v-if="editing === 'number'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('number')" @keydown="onEditKey" />
       <template v-else>{{ cue.number }}</template>
     </td>
-    <td class="c-type" :title="cueTypeLabel(cue.type)">{{ TYPE_ICON[cue.type] }}</td>
+    <td class="c-type" :title="cueTypeLabel(cue.type)"><CueTypeIcon :type="cue.type" /></td>
     <td class="c-name">
       <span class="indent"></span>
       <button v-if="isGroupCue(cue)" class="chev" @mousedown.stop @click.stop="toggleCollapse" :title="t('list.collapse')">
-        {{ cue.collapsed ? '▸' : '▾' }}
+        <component :is="cue.collapsed ? ChevronRight : ChevronDown" :size="14" />
       </button>
       <input v-if="editing === 'name'" ref="editInput" v-model="draft" class="cell-edit name-edit" @blur="commit('name')" @keydown="onEditKey" />
       <span v-else @dblclick.stop="startEdit('name')">{{ cue.name }}</span>
-      <span v-if="isMediaCue(cue) && cue.playCount !== 1" class="badge" :title="t('insp.playCount')">⟲{{ cue.playCount === 0 ? '' : cue.playCount }}</span>
-      <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')">⏰ {{ cue.triggers.wallClock.time }}</span>
-      <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI">🎹</span>
-      <span v-if="cue.notes" class="badge" :title="cue.notes">ⓘ</span>
+      <span v-if="isMediaCue(cue) && cue.playCount !== 1" class="badge" :title="t('insp.playCount')"><Repeat :size="12" />{{ cue.playCount === 0 ? '' : cue.playCount }}</span>
+      <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')"><AlarmClock :size="12" /> {{ cue.triggers.wallClock.time }}</span>
+      <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI"><Piano :size="12" /></span>
+      <span v-if="cue.notes" class="badge" :title="cue.notes"><Info :size="12" /></span>
     </td>
-    <td class="c-target muted" :title="loudnessTitle">{{ targetText }}</td>
+    <td class="c-target muted" :class="{ warn: target.warn }" :title="loudnessTitle">
+      <component v-if="target.icon" :is="target.icon" class="t-ico" :size="12" />{{ target.text }}
+    </td>
     <td class="c-time mono muted" @dblclick.stop="startEdit('preWait')">
       <input v-if="editing === 'preWait'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('preWait')" @keydown="onEditKey" />
       <template v-else>{{ cue.preWait ? formatTime(cue.preWait) : '' }}</template>
@@ -248,7 +252,7 @@ function toggleCollapse() {
     <td class="c-time mono" @dblclick="canEditField('duration') && ($event.stopPropagation(), startEdit('duration'))">
       <input v-if="editing === 'duration'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('duration')" @keydown="onEditKey" />
       <template v-else-if="remaining !== null">-{{ formatTime(remaining) }}</template>
-      <template v-else-if="infinite">∞</template>
+      <InfinityIcon v-else-if="infinite" :size="15" />
       <template v-else>{{ duration ? formatTime(duration) : '' }}</template>
     </td>
     <td class="c-time mono muted" @dblclick="canEditField('postWait') && ($event.stopPropagation(), startEdit('postWait'))">
@@ -261,7 +265,7 @@ function toggleCollapse() {
             : ''
       }}</template>
     </td>
-    <td class="c-cont" :title="contTitle(cue.continueMode)">{{ CONT_ICON[cue.continueMode] }}</td>
+    <td class="c-cont" :title="contTitle(cue.continueMode)"><component v-if="CONT_ICON[cue.continueMode]" :is="CONT_ICON[cue.continueMode]!" :size="14" /></td>
     <td class="c-key"><kbd v-if="cue.triggers.hotkey">{{ cue.triggers.hotkey }}</kbd></td>
   </tr>
 </template>

@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
 import { searchCues, type SearchHit } from '../../model/search'
 import { isMediaCue } from '../../types'
-import { TYPE_ICON } from '../../utils/cueIcons'
+import CueTypeIcon from '../CueTypeIcon.vue'
 import { t } from '../../i18n'
 
 const emit = defineEmits<{ close: [] }>()
@@ -63,7 +63,7 @@ function onKey(e: KeyboardEvent) {
           @click="choose(h, $event.ctrlKey || $event.metaKey)"
         >
           <span class="num mono">{{ h.cue.number || '—' }}</span>
-          <span class="icon" :title="cueTypeLabel(h.cue.type)">{{ TYPE_ICON[h.cue.type] }}</span>
+          <span class="icon" :title="cueTypeLabel(h.cue.type)"><CueTypeIcon :type="h.cue.type" /></span>
           <span class="name">
             {{ h.cue.name || cueTypeLabel(h.cue.type) }}
             <span v-if="detail(h)" class="muted detail">· {{ detail(h) }}</span>

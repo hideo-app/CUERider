@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Inspector for several selected cues: the properties they share, "—" where the values differ.
 import { computed } from 'vue'
+import { Flag } from 'lucide-vue-next'
 import type { Cue, CueType, SecondTrigger } from '../../types'
 import { BUS_IDS } from '../../types'
 import { useShowStore, cueTypeLabel, CUE_COLORS } from '../../stores/show'
@@ -148,7 +149,7 @@ function pickTarget(e: Event) {
       <label></label>
       <label class="check"><input type="checkbox" :checked="f.skipIfDisarmed.value === true" :indeterminate="f.skipIfDisarmed.mixed" @change="check(f.skipIfDisarmed, $event)" /> {{ t('insp.skipIfDisarmed') }}</label>
       <label></label>
-      <label class="check"><input type="checkbox" :checked="f.flagged.value === true" :indeterminate="f.flagged.mixed" @change="check(f.flagged, $event)" /> ⚑ {{ t('insp.flagged') }}</label>
+      <label class="check"><input type="checkbox" :checked="f.flagged.value === true" :indeterminate="f.flagged.mixed" @change="check(f.flagged, $event)" /> <Flag :size="13" /> {{ t('insp.flagged') }}</label>
 
       <label>{{ t('trig.second') }}</label>
       <select :value="f.secondTrigger.value ?? ''" @change="pick(f.secondTrigger, $event)">

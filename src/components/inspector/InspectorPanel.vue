@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { Play, Square } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
 import { useTransportStore } from '../../stores/transport'
 import { isMediaCue } from '../../types'
-import { TYPE_ICON } from '../../utils/cueIcons'
+import CueTypeIcon from '../CueTypeIcon.vue'
 import { t, type MessageKey } from '../../i18n'
 import BasicsTab from './BasicsTab.vue'
 import TriggersTab from './TriggersTab.vue'
@@ -76,9 +77,9 @@ function audition() {
         {{ t('clip.pasteProps') }}
       </button>
       <template v-if="cue">
-        <span class="type-pill">{{ TYPE_ICON[cue.type] }} {{ cueTypeLabel(cue.type) }}</span>
+        <span class="type-pill"><CueTypeIcon :type="cue.type" /> {{ cueTypeLabel(cue.type) }}</span>
         <button v-if="cue.type !== 'memo'" class="icon" :class="{ stop: isRunning }" @click="audition" :title="isRunning ? t('insp.stop') : t('insp.auditionTitle')">
-          {{ isRunning ? '■ ' + t('insp.stop') : '▶ ' + t('insp.audition') }}
+          <component :is="isRunning ? Square : Play" :size="13" fill="currentColor" /> {{ isRunning ? t('insp.stop') : t('insp.audition') }}
         </button>
       </template>
     </div>

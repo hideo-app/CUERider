@@ -48,6 +48,13 @@ button {
   gap: 6px;
   white-space: nowrap;
 }
+/* Lucide icons: same weight everywhere, sitting on the text baseline */
+.lucide {
+  flex-shrink: 0;
+  vertical-align: -0.15em;
+  stroke-width: 1.9;
+}
+
 button:hover:not(:disabled) {
   background: var(--bg-4);
 }

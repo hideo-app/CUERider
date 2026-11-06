@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { CircleX, Flag } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
 import { t } from '../../i18n'
 import Modal from './Modal.vue'
@@ -39,9 +40,9 @@ function reveal(id: string) {
       <div class="head">
         <span class="list muted">{{ r.list }}</span>
         <span class="label">{{ r.label }}</span>
-        <span v-if="r.flagged" class="flag">⚑</span>
+        <Flag v-if="r.flagged" class="flag" :size="14" />
       </div>
-      <div v-for="(i, k) in r.issues" :key="k" class="issue">✕ {{ i }}</div>
+      <div v-for="(i, k) in r.issues" :key="k" class="issue"><CircleX :size="13" /> {{ i }}</div>
     </div>
     <template #actions>
       <button v-if="isTauri && show.missingFiles.size" @click="emit('relink')">{{ t('relink.open') }}</button>

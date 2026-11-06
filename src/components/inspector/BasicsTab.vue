@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { CircleX, Flag } from 'lucide-vue-next'
 import type { Cue } from '../../types'
 import { useShowStore, CUE_COLORS } from '../../stores/show'
 import { t } from '../../i18n'
@@ -53,12 +54,12 @@ const inCart = computed(() => show.listOfCue(props.cue.id)?.kind === 'cart')
       <label></label>
       <label class="check" :class="{ muted: cue.armed }"><input type="checkbox" v-model="cue.skipIfDisarmed" /> {{ t('insp.skipIfDisarmed') }}</label>
       <label></label>
-      <label class="check"><input type="checkbox" v-model="cue.flagged" /> ⚑ {{ t('insp.flagged') }}</label>
+      <label class="check"><input type="checkbox" v-model="cue.flagged" /> <Flag :size="13" /> {{ t('insp.flagged') }}</label>
     </div>
     <h4>{{ t('insp.notes') }}</h4>
     <textarea v-model="cue.notes" rows="4" :placeholder="t('insp.notesPlaceholder')"></textarea>
     <div v-if="show.issues.get(cue.id)?.length" class="issues">
-      <div v-for="(i, k) in show.issues.get(cue.id)" :key="k">✕ {{ t(i.key, i.params) }}</div>
+      <div v-for="(i, k) in show.issues.get(cue.id)" :key="k" class="issue"><CircleX :size="13" /> {{ t(i.key, i.params) }}</div>
     </div>
   </div>
 </template>

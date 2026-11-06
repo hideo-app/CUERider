@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { instanceProgress, useTransportStore, type RunningCue } from '../stores/transport'
+import { Infinity as InfinityIcon, LayoutGrid, Pause, Play, Repeat, SkipBack, Square, TrendingDown } from 'lucide-vue-next'
 import { formatTime } from '../utils/format'
 import { t } from '../i18n'
 import { useShowStore } from '../stores/show'
@@ -46,24 +47,27 @@ function warn(r: RunningCue) {
           @mousedown="scrub($event, r)"
         ></div>
         <div class="row">
-          <span class="num mono">{{ r.fromCart ? '▦' : r.number }}</span>
+          <span class="num mono"><LayoutGrid v-if="r.fromCart" :size="13" /><template v-else>{{ r.number }}</template></span>
           <span class="name">{{ r.name }}</span>
           <span class="state" v-if="r.state === 'prewait'">{{ t('active.prewait') }}</span>
           <span class="state" v-else-if="r.state === 'paused'">{{ t('active.paused') }}</span>
           <span class="state" v-else-if="r.state === 'stopping'">{{ t('active.stopping') }}</span>
-          <span v-if="r.loop" class="state">⟲</span>
+          <span v-if="r.loop" class="state"><Repeat :size="13" /></span>
           <span class="time mono">
             {{ formatTime(r.state === 'prewait' ? r.prewaitElapsed : r.elapsed) }}
           </span>
-          <span class="rem mono">{{ r.duration || r.state === 'prewait' ? '-' + formatTime(Math.max(0, remaining(r))) : r.type === 'group' ? '' : '∞' }}</span>
+          <span class="rem mono">
+            <template v-if="r.duration || r.state === 'prewait'">-{{ formatTime(Math.max(0, remaining(r))) }}</template>
+            <InfinityIcon v-else-if="r.type !== 'group'" :size="14" />
+          </span>
           <template v-if="r.seekable && r.state !== 'prewait'">
-            <button class="icon" @click="transport.seekInstance(r.iid, 0)" :title="t('active.restart')">⏮</button>
+            <button class="icon" @click="transport.seekInstance(r.iid, 0)" :title="t('active.restart')"><SkipBack :size="14" /></button>
             <button class="icon" @click="transport.nudgeInstance(r.iid, -10)" :title="t('active.back10')">-10</button>
             <button class="icon" @click="transport.nudgeInstance(r.iid, 10)" :title="t('active.fwd10')">+10</button>
           </template>
-          <button class="icon" @click="transport.togglePauseInstance(r.iid)" :title="r.state === 'paused' ? t('top.resume') : t('top.pause')">{{ r.state === 'paused' ? '▶' : '❚❚' }}</button>
-          <button class="icon" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')">◢</button>
-          <button class="icon" @click="transport.stopInstance(r.iid, 0)" :title="t('active.stopNow')">■</button>
+          <button class="icon" @click="transport.togglePauseInstance(r.iid)" :title="r.state === 'paused' ? t('top.resume') : t('top.pause')"><component :is="r.state === 'paused' ? Play : Pause" :size="14" fill="currentColor" /></button>
+          <button class="icon" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')"><TrendingDown :size="14" /></button>
+          <button class="icon" @click="transport.stopInstance(r.iid, 0)" :title="t('active.stopNow')"><Square :size="13" fill="currentColor" /></button>
         </div>
       </div>
     </div>

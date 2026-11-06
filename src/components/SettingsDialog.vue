@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { Star } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
@@ -139,7 +140,7 @@ function onToggle(sec: Section, e: Event) {
           <span class="th"></span>
           <template v-for="(id, i) in BUS_IDS" :key="id">
             <div class="bus-name">
-              <span class="num mono">{{ id === 'cart' ? '★' : i + 1 }}</span>
+              <span class="num mono"><Star v-if="id === 'cart'" :size="13" /><template v-else>{{ i + 1 }}</template></span>
               <input v-model="s.buses[id].name" :placeholder="t(`bus.${id}` as MessageKey)" />
             </div>
             <DevicePicker v-if="supportsSink" v-model="s.buses[id].deviceId" />

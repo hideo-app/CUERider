@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowLeftToLine, ArrowRightToLine } from 'lucide-vue-next'
 import type { MediaCue } from '../types'
 import { mediaEnd } from '../types'
 import { getPeaks, type PeakData } from '../engine/waveform'
@@ -182,8 +183,8 @@ onBeforeUnmount(() => ro?.disconnect())
       <span class="spacer"></span>
       <template v-if="playPos !== null && editable">
         <span class="mono small">{{ formatTime(playPos) }}</span>
-        <button class="mini" @click="setFromPlayhead('start')" :title="t('wave.setStart')">⇤</button>
-        <button class="mini" @click="setFromPlayhead('end')" :title="t('wave.setEnd')">⇥</button>
+        <button class="mini" @click="setFromPlayhead('start')" :title="t('wave.setStart')"><ArrowLeftToLine :size="14" /></button>
+        <button class="mini" @click="setFromPlayhead('end')" :title="t('wave.setEnd')"><ArrowRightToLine :size="14" /></button>
       </template>
     </div>
   </div>
