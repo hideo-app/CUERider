@@ -1,4 +1,22 @@
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::{Emitter, Manager};
+
+/// set by the operator window once it can ask "save changes?" (see App.vue):
+/// until then (or if the UI failed to load) the close button just closes
+#[derive(Default)]
+struct CloseGuard(AtomicBool);
+
+#[tauri::command]
+fn set_close_guard(on: bool, guard: tauri::State<'_, CloseGuard>) {
+  guard.0.store(on, Ordering::Relaxed);
+}
+
+/// quit after the operator window has dealt with unsaved changes
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+  app.exit(0);
+}
 
 mod media;
 mod obs;
@@ -55,16 +73,30 @@ pub fn run() {
       let port = obs::start(app.handle().clone()).unwrap_or(0);
       app.manage(obs::ObsServer { port });
       app.manage(osc::OscState::default());
+      app.manage(CloseGuard::default());
       Ok(())
     })
-    // the output window only hides when closed (it is reused), so it would keep the
-    // process alive with no visible window: closing the main window quits the app
     .on_window_event(|window, event| {
-      if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-        window.app_handle().exit(0);
+      if window.label() != "main" {
+        return;
+      }
+      match event {
+        // let the operator window ask about unsaved changes; it calls quit_app
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+          if window.state::<CloseGuard>().0.load(Ordering::Relaxed) {
+            api.prevent_close();
+            let _ = window.emit("main-close-requested", ());
+          }
+        }
+        // the output window only hides when closed (it is reused), so it would keep the
+        // process alive with no visible window: closing the main window quits the app
+        tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+        _ => {}
       }
     })
     .invoke_handler(tauri::generate_handler![
+      set_close_guard,
+      quit_app,
       obs::obs_server_port,
       media::waveform_peaks,
       media::files_exist,

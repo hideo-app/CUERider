@@ -186,7 +186,9 @@ const en: Record<keyof typeof it, string> = {
   // show / files
   'show.defaultName': 'New show',
   'show.invalidFile': 'Invalid file: not a CueRider show',
-  'show.confirmDiscard': 'There are unsaved changes. Continue and lose them?',
+  'show.unsavedChanges': 'The show “{name}” has unsaved changes. Save them?',
+  'show.save': 'Save',
+  'show.dontSave': 'Don’t save',
   'show.saveFailed': 'Save failed: {error}',
   'show.openFailed': 'Open failed: {error}',
 

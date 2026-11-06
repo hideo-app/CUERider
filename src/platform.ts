@@ -141,6 +141,19 @@ export async function openOutputWindow(): Promise<void> {
   browserOutput = window.open('/output.html', 'cuerider-output', 'width=960,height=540')
 }
 
+/** "Save changes?" with Save / Don't save / Cancel */
+export async function askSaveChanges(text: string, labels: { save: string; discard: string; cancel: string }): Promise<'save' | 'discard' | 'cancel'> {
+  if (isTauri) {
+    const { message } = await import('@tauri-apps/plugin-dialog')
+    const r = await message(text, { title: 'CueRider', kind: 'warning', buttons: { yes: labels.save, no: labels.discard, cancel: labels.cancel } })
+    if (r === 'Yes' || r === labels.save) return 'save'
+    if (r === 'No' || r === labels.discard) return 'discard'
+    return 'cancel'
+  }
+  // browser: no three-button dialog; OK = go on without saving
+  return window.confirm(text) ? 'discard' : 'cancel'
+}
+
 export async function confirmDialog(message: string): Promise<boolean> {
   if (isTauri) {
     const { ask } = await import('@tauri-apps/plugin-dialog')

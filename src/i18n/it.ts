@@ -184,7 +184,9 @@ export default {
   // show / files
   'show.defaultName': 'Nuovo show',
   'show.invalidFile': 'File non valido: non è uno show CueRider',
-  'show.confirmDiscard': 'Ci sono modifiche non salvate. Continuare e perderle?',
+  'show.unsavedChanges': 'Lo show «{name}» ha modifiche non salvate. Vuoi salvarle?',
+  'show.save': 'Salva',
+  'show.dontSave': 'Non salvare',
   'show.saveFailed': 'Salvataggio fallito: {error}',
   'show.openFailed': 'Apertura fallita: {error}',
 

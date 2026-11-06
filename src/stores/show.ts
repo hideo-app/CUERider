@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
 import { BUS_IDS, hasTarget, isGroupCue, isMediaCue } from '../types'
 import { baseName, isVideoFile, uid } from '../utils/format'
-import { confirmDialog, mediaUrl, openShowFile, pickMediaFiles, saveShowFile, setWindowTitle, type PickedFile } from '../platform'
+import { askSaveChanges, confirmDialog, mediaUrl, openShowFile, pickMediaFiles, saveShowFile, setWindowTitle, type PickedFile } from '../platform'
 import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
 import { createCue, createList, emptyShow } from '../model/factory'
@@ -37,6 +37,12 @@ export const useShowStore = defineStore('show', () => {
   const show = ref<Show>(emptyShow({ show: t('show.defaultName'), list: t('list.defaultName'), cart: t('cart.defaultName') }))
   const filePath = ref<string | null>(null)
   const dirty = ref(false)
+  /**
+   * the show as last saved / opened (compact JSON): "dirty" = differs from it, so writes
+   * that change nothing never mark the show modified. null = restored from an autosave
+   * that had unsaved changes: modified until saved.
+   */
+  let savedJson: string | null = ''
   const selectedIds = ref<string[]>([])
   const lastError = ref<string>('')
   const mode = ref<EditMode>('edit')
@@ -597,21 +603,39 @@ export const useShowStore = defineStore('show', () => {
     selectedIds.value = activeList.value.playheadId ? [activeList.value.playheadId] : []
     resetRuntimeOverrides()
     history.reset(JSON.stringify(show.value))
-    queueMicrotask(() => (dirty.value = false))
+    markSaved()
   }
 
-  async function confirmDiscard(): Promise<boolean> {
-    return !dirty.value || confirmDialog(t('show.confirmDiscard'))
+  function markSaved() {
+    savedJson = JSON.stringify(show.value)
+    dirty.value = false
+  }
+
+  /**
+   * before the show is replaced or the app closes: offers to save unsaved changes.
+   * Resolves true when it is fine to go on (saved, or the operator chose not to save).
+   */
+  async function confirmLeave(): Promise<boolean> {
+    if (!dirty.value) return true
+    const answer = await askSaveChanges(t('show.unsavedChanges', { name: show.value.name || t('show.defaultName') }), {
+      save: t('show.save'),
+      discard: t('show.dontSave'),
+      cancel: t('common.cancel'),
+    })
+    if (answer === 'cancel') return false
+    if (answer === 'discard') return true
+    await save()
+    return !dirty.value
   }
 
   async function newShow() {
-    if (!(await confirmDiscard())) return
+    if (!(await confirmLeave())) return
     show.value = emptyShow({ show: t('show.defaultName'), list: t('list.defaultName'), cart: t('cart.defaultName') })
     filePath.value = null
     selectedIds.value = []
     resetRuntimeOverrides()
     history.reset(JSON.stringify(show.value))
-    queueMicrotask(() => (dirty.value = false))
+    markSaved()
   }
 
   async function save(saveAs = false) {
@@ -619,7 +643,7 @@ export const useShowStore = defineStore('show', () => {
       const p = await saveShowFile(serialize(), filePath.value, saveAs, show.value.name || 'show')
       if (p) {
         filePath.value = p
-        dirty.value = false
+        markSaved()
       }
     } catch (e) {
       lastError.value = t('show.saveFailed', { error: String(e) })
@@ -627,7 +651,7 @@ export const useShowStore = defineStore('show', () => {
   }
 
   async function open() {
-    if (!(await confirmDiscard())) return
+    if (!(await confirmLeave())) return
     try {
       const res = await openShowFile()
       if (res) load(res.json, res.path)
@@ -640,8 +664,13 @@ export const useShowStore = defineStore('show', () => {
     try {
       const raw = localStorage.getItem(AUTOSAVE_KEY)
       if (!raw) return false
-      const { path, json } = JSON.parse(raw)
+      const { path, json, dirty: wasDirty } = JSON.parse(raw)
       load(json, path)
+      // unsaved work from the last session stays marked as such
+      if (wasDirty) {
+        savedJson = null
+        dirty.value = true
+      }
       return true
     } catch {
       return false
@@ -652,7 +681,7 @@ export const useShowStore = defineStore('show', () => {
   watch(
     show,
     () => {
-      dirty.value = true
+      dirty.value = savedJson === null || JSON.stringify(show.value) !== savedJson
       if (!restoring) {
         if (historyTimer) clearTimeout(historyTimer)
         historyTimer = setTimeout(flushHistory, 300)
@@ -660,7 +689,7 @@ export const useShowStore = defineStore('show', () => {
       if (autosaveTimer) clearTimeout(autosaveTimer)
       autosaveTimer = setTimeout(() => {
         try {
-          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ path: filePath.value, json: JSON.stringify(show.value) }))
+          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ path: filePath.value, json: JSON.stringify(show.value), dirty: dirty.value }))
         } catch {
           /* quota */
         }
@@ -672,7 +701,7 @@ export const useShowStore = defineStore('show', () => {
   watch([() => show.value.name, filePath, dirty], () => {
     const file = filePath.value ? ` — ${filePath.value.split(/[\\/]/).pop()}` : ''
     setWindowTitle(`${dirty.value ? '● ' : ''}${show.value.name}${file} · CueRider`)
-  })
+  }, { immediate: true })
 
   return {
     show,
@@ -739,5 +768,6 @@ export const useShowStore = defineStore('show', () => {
     open,
     load,
     restoreAutosave,
+    confirmLeave,
   }
 })

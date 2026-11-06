@@ -4,7 +4,7 @@ import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
 import type { Cue, CueType } from './types'
 import { eventToHotkey } from './utils/format'
-import { fileToPicked, onNativeFileDrop, pathToPicked, type PickedFile } from './platform'
+import { fileToPicked, isTauri, onNativeFileDrop, pathToPicked, tauriInvoke, type PickedFile } from './platform'
 import { videoBridge } from './engine/videoBridge'
 import { t } from './i18n'
 import { startOscControl } from './engine/oscControl'
@@ -225,6 +225,7 @@ function onDrop(e: DragEvent) {
 }
 
 let unlistenDrop: (() => void) | null = null
+let unlistenClose: (() => void) | null = null
 
 function onBeforeUnload(e: BeforeUnloadEvent) {
   if (show.dirty) e.preventDefault()
@@ -250,12 +251,29 @@ onMounted(async () => {
   window.addEventListener('beforeunload', onBeforeUnload)
   videoBridge().onKey = (hk) => handleHotkey(hk)
   unlistenDrop = await onNativeFileDrop((paths, x, y) => dropFiles(paths.map(pathToPicked), x, y))
+  if (isTauri) {
+    // closing the app with unsaved changes: Save / Don't save / Cancel (the Rust side
+    // holds the close while the guard is on and lets us decide)
+    const { listen } = await import('@tauri-apps/api/event')
+    let asking = false
+    unlistenClose = await listen('main-close-requested', async () => {
+      if (asking) return
+      asking = true
+      try {
+        if (await show.confirmLeave()) await tauriInvoke('quit_app')
+      } finally {
+        asking = false
+      }
+    })
+    await tauriInvoke('set_close_guard', { on: true })
+  }
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keyup', onKeyup)
   window.removeEventListener('beforeunload', onBeforeUnload)
   unlistenDrop?.()
+  unlistenClose?.()
 })
 </script>
 
