@@ -296,6 +296,14 @@ export const useTransportStore = defineStore('transport', () => {
     if (next) showStore.selectedIds = [next.id]
   }
 
+  /** double-click on a row: the playhead goes to that cue and GO fires from there */
+  function goFrom(cueId: string) {
+    const list = showStore.listOfCue(cueId)
+    if (!list || list.kind === 'cart') return
+    showStore.setPlayhead(cueId, list)
+    go()
+  }
+
   /** start a cue directly (hotkey, MIDI, OSC, wall clock, cart click) */
   function triggerCue(cue: Cue) {
     audioEngine().unlock()
@@ -625,6 +633,7 @@ export const useTransportStore = defineStore('transport', () => {
     asrunVersion,
     goCount,
     go,
+    goFrom,
     triggerCue,
     releaseCue,
     preview,

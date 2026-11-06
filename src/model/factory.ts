@@ -37,6 +37,7 @@ export function defaultSettings(): ShowSettings {
     transition: 'crossfade',
     transitionTime: 2,
     autoRemovePlayed: false,
+    goOnDoubleClick: true,
     panicFade: 1.5,
     goLockMs: 250,
     autoNumber: true,

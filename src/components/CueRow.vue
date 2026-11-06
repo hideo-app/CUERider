@@ -30,6 +30,12 @@ const emit = defineEmits<{ dragStart: [e: MouseEvent]; rowPress: [e: MouseEvent,
 
 const show = useShowStore()
 const transport = useTransportStore()
+/** double-click starts the list from this cue (Settings); the name is then renamed with F2 / the Inspector */
+const quickGo = computed(() => show.show.settings.goOnDoubleClick)
+function onRowDblClick() {
+  if (quickGo.value) transport.goFrom(props.cue.id)
+  else show.setPlayhead(props.cue.id)
+}
 
 const CONT_ICON: Record<Cue['continueMode'], Component | null> = { none: null, 'auto-continue': ArrowDown, 'auto-follow': CornerDownRight }
 const contTitle = (m: Cue['continueMode']) => (m === 'none' ? '' : t(m === 'auto-continue' ? 'list.autoContinueTitle' : 'list.autoFollowTitle'))
@@ -222,7 +228,7 @@ function toggleCollapse() {
     }"
     :style="{ '--cue-color': cue.color || 'transparent', '--progress': progress, '--depth': depth }"
     @mousedown="onRowDown"
-    @dblclick="show.setPlayhead(cue.id)"
+    @dblclick="onRowDblClick"
   >
     <td class="c-grip" @mousedown.stop="emit('dragStart', $event)" :title="editable ? t('list.dragTitle') : undefined"><GripVertical v-if="editable" :size="14" /></td>
     <td class="c-ph" @mousedown.stop="show.setPlayhead(cue.id)" :title="t('list.setPlayhead')">
@@ -243,7 +249,7 @@ function toggleCollapse() {
         <component :is="cue.collapsed ? ChevronRight : ChevronDown" :size="14" />
       </button>
       <input v-if="editing === 'name'" ref="editInput" v-model="draft" class="cell-edit name-edit" @blur="commit('name')" @keydown="onEditKey" />
-      <span v-else class="nm" :title="cue.name" @dblclick.stop="startEdit('name')">{{ cue.name }}</span>
+      <span v-else class="nm" :title="cue.name" @dblclick.stop="quickGo ? onRowDblClick() : startEdit('name')">{{ cue.name }}</span>
       <span v-if="isMediaCue(cue) && cue.playCount !== 1" class="badge" :title="t('insp.playCount')"><Repeat :size="12" />{{ cue.playCount === 0 ? '' : cue.playCount }}</span>
       <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')"><AlarmClock :size="12" /> {{ cue.triggers.wallClock.time }}</span>
       <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI"><Piano :size="12" /></span>

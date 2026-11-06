@@ -449,6 +449,8 @@ export interface ShowSettings {
   transitionTime: number
   /** remove cues from the list once they have played */
   autoRemovePlayed: boolean
+  /** double-clicking a cue list row starts the list from that cue (quick launches) */
+  goOnDoubleClick: boolean
   /** fade used by panic / Stop All (seconds) */
   panicFade: number
   /** GO is ignored for this many ms after a press (double-GO protection) */

@@ -322,6 +322,13 @@ function onToggle(sec: Section, e: Event) {
             <label>{{ t('settings.afterPlay') }}</label>
             <label class="check"><input type="checkbox" v-model="s.autoRemovePlayed" /> {{ t('settings.autoRemove') }}</label>
           </div>
+          <div class="field">
+            <label>{{ t('settings.doubleClick') }}</label>
+            <div class="col">
+              <label class="check"><input type="checkbox" v-model="s.goOnDoubleClick" /> {{ t('settings.goOnDoubleClick') }}</label>
+              <span class="muted small">{{ t('settings.goOnDoubleClickHint') }}</span>
+            </div>
+          </div>
           <div class="field wide">
             <label>{{ t('settings.loudnessTarget') }}</label>
             <div class="col">
