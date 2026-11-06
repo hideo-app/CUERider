@@ -30,7 +30,6 @@ export function defaultSettings(): ShowSettings {
   return {
     buses: { [QUEUE_BUS]: defaultBus(), [CART_BUS]: defaultBus() },
     audition: { enabled: false, deviceId: '', volume: 0, ...defaultRouting() },
-    audioEngine: 'native',
     audioBuffers: {},
     loudnessTarget: -23,
     loudnessAuto: true,

@@ -43,8 +43,6 @@ export interface BusSettings extends NativeRouting {
   name: string
 }
 
-/** 'native' = audio cues play in the Rust engine (desktop app); 'web' = in the WebView */
-export type AudioEngineKind = 'native' | 'web'
 
 /** what happens to same-kind media already playing when a new one is started with GO / hotkey */
 export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
@@ -435,7 +433,6 @@ export interface AuditionSettings extends NativeRouting {
 export interface ShowSettings {
   buses: Record<BusId, BusSettings>
   audition: AuditionSettings
-  audioEngine: AudioEngineKind
   /**
    * native engine: frames per audio block of each ASIO device (native device id → frames;
    * missing = driver default). WASAPI devices have none: Windows sets their period

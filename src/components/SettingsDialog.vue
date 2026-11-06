@@ -45,7 +45,8 @@ const supportsSink = audioEngine().supportsDeviceSelection
 
 // ---------- native engine: device, output channels, block size, measured latency ----------
 const native = nativeAudio()
-const nativeOn = computed(() => native.available && s.value.audioEngine === 'native')
+/** desktop app: buses play through the native engine (browser: the web pickers) */
+const nativeOn = computed(() => native.available)
 const BUFFERS = [0, 32, 64, 128, 256, 512, 1024, 2048]
 if (native.available) native.devices().catch(() => {})
 
@@ -198,16 +199,6 @@ function onToggle(sec: Section, e: Event) {
     <div class="settings">
       <details :open="openSections.has('outputs')" @toggle="onToggle('outputs', $event)">
         <summary>{{ t('settings.outputs') }}</summary>
-        <div v-if="native.available" class="engine">
-          <label>
-            <span class="muted">{{ t('settings.engine') }}</span>
-            <select v-model="s.audioEngine">
-              <option value="native">{{ t('settings.engineNative') }}</option>
-              <option value="web">{{ t('settings.engineWeb') }}</option>
-            </select>
-          </label>
-          <span class="muted small hint">{{ t('settings.engineHint') }}</span>
-        </div>
         <div class="buses">
           <span class="th">{{ t('settings.busName') }}</span>
           <span class="th">{{ t('settings.busDevice') }}</span>
@@ -519,24 +510,6 @@ details[open] > summary {
 }
 details > :not(summary) {
   margin: 12px;
-}
-/* outputs: engine choice above the buses */
-.engine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 20px;
-  padding-bottom: 12px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-}
-.engine label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.engine .hint {
-  flex-basis: 100%;
 }
 /* device picker + channels: the picker takes what is left, long names are cut */
 .native-dev {

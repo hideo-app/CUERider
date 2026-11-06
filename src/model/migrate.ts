@@ -149,7 +149,8 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
     settings.buses.queue = { ...settings.buses.queue, deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' }
   }
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
-  if (settings.audioEngine !== 'native' && settings.audioEngine !== 'web') settings.audioEngine = 'native'
+  // the desktop app always plays through the native engine now (the choice is gone)
+  delete (settings as unknown as Raw).audioEngine
   // block size: per ASIO device (was one value for the whole engine)
   const oldBuffer = Number(settingsRaw.audioBuffer)
   delete (settings as unknown as Raw).audioBuffer

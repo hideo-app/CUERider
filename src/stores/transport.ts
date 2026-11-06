@@ -122,7 +122,6 @@ export const useTransportStore = defineStore('transport', () => {
     return (
       cue.type === 'audio' &&
       nativeAudio().available &&
-      settings.value.audioEngine === 'native' &&
       isLocalPath(cue.file) &&
       !(cue.preservePitch && (cue.rate || 1) !== 1)
     )
@@ -487,7 +486,7 @@ export const useTransportStore = defineStore('transport', () => {
     () =>
       [...standbyAudio(), ...cartAudio()]
         .map((c) => `${c.file}|${JSON.stringify(planOf(c))}|${wantsBuffer(c)}|${wantsNative(c)}|${audioBusFor(c, false)}`)
-        .join('|') + `|${settings.value.audioEngine}`,
+        .join('|'),
     preloadStandby,
     { immediate: true },
   )
@@ -523,7 +522,7 @@ export const useTransportStore = defineStore('transport', () => {
    * with the same name, when there is one.
    */
   async function webSinkFor(id: EngineBusId, dev: string): Promise<string> {
-    if (!nativeAudio().available || settings.value.audioEngine !== 'native') return dev
+    if (!nativeAudio().available) return dev
     const nd = routingOf(id)?.nativeDevice
     if (!nd) return ''
     const devices = nativeAudio().info.devices.length ? nativeAudio().info.devices : await nativeAudio().devices().catch(() => [])
@@ -536,7 +535,7 @@ export const useTransportStore = defineStore('transport', () => {
   // native engine: buses, devices, channels and block sizes follow the settings
   function nativeConfig(): NativeConfig {
     return {
-      enabled: settings.value.audioEngine === 'native',
+      enabled: true,
       buffers: { ...settings.value.audioBuffers },
       buses: engineBusIds.value.flatMap((id) => {
         const r = routingOf(id)
@@ -569,7 +568,7 @@ export const useTransportStore = defineStore('transport', () => {
     )
     // the Web Audio side of the buses follows a change of native device or engine
     watch(
-      () => settings.value.audioEngine + '|' + JSON.stringify(perBus((r) => r.nativeDevice)),
+      () => JSON.stringify(perBus((r) => r.nativeDevice)),
       () => {
         for (const id of engineBusIds.value) {
           const bus = audioEngine().existing(id)
@@ -593,7 +592,7 @@ export const useTransportStore = defineStore('transport', () => {
       for (const [id, v] of Object.entries(now)) {
         if (before?.[id] === v) continue
         audioEngine().existing(id)?.setVolume(v)
-        if (nativeAudio().available && settings.value.audioEngine === 'native') nativeAudio().volume(id, v)
+        if (nativeAudio().available) nativeAudio().volume(id, v)
       }
     },
   )
