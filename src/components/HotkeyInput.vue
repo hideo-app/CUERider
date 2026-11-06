@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { eventToHotkey } from '../utils/format'
+import { hotkeyLabel } from '../utils/keyLabels'
 import { t } from '../i18n'
 
 defineProps<{ modelValue: string }>()
@@ -35,7 +36,7 @@ function onKey(e: KeyboardEvent) {
   <input
     class="mono hotkey"
     readonly
-    :value="listening ? t('hotkey.listening') : modelValue"
+    :value="listening ? t('hotkey.listening') : hotkeyLabel(modelValue)"
     placeholder="—"
     :title="t('hotkey.title')"
     @focus="listening = true"

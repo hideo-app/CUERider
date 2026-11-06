@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hotkeyLabel } from '../utils/keyLabels'
 import { computed, ref } from 'vue'
 import { CircleOff, CircleX, Play, Plus, Repeat } from 'lucide-vue-next'
 import type { BusId, Cue, CueList } from '../types'
@@ -161,7 +162,7 @@ function resize(rows: number, cols: number) {
           </span>
           <span class="meta">
             <CircleOff v-if="!show.isArmed(cell.cue)" :size="12" />
-            <kbd v-if="cell.cue.triggers.hotkey">{{ cell.cue.triggers.hotkey }}</kbd>
+            <kbd v-if="cell.cue.triggers.hotkey">{{ hotkeyLabel(cell.cue.triggers.hotkey) }}</kbd>
             <span class="mono" v-if="cell.run && cell.run.duration">-{{ formatTime(Math.max(0, cell.run.duration - cell.run.elapsed), false) }}</span>
             <span class="mono" v-else-if="length(cell.cue)">{{ formatTime(length(cell.cue), false) }}</span>
             <Repeat v-if="isMediaCue(cell.cue) && cell.cue.playCount === 0" :size="12" />

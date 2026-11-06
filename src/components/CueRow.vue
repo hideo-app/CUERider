@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hotkeyLabel } from '../utils/keyLabels'
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
 import { computed, nextTick, ref, watch, type Component } from 'vue'
@@ -280,6 +281,6 @@ function toggleCollapse() {
       }}</template>
     </td>
     <td class="c-cont" :title="contTitle(cue.continueMode)"><component v-if="CONT_ICON[cue.continueMode]" :is="CONT_ICON[cue.continueMode]!" :size="14" /></td>
-    <td class="c-key"><kbd v-if="cue.triggers.hotkey">{{ cue.triggers.hotkey }}</kbd></td>
+    <td class="c-key"><kbd v-if="cue.triggers.hotkey">{{ hotkeyLabel(cue.triggers.hotkey) }}</kbd></td>
   </tr>
 </template>

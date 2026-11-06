@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel } from '../utils/keyLabels'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, Pause, Play, Settings, SlidersHorizontal, Square } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
@@ -75,7 +76,7 @@ watch(
       <button class="danger big" @click="transport.panic()" :title="t('top.stopAllTitle')"><Square :size="15" fill="currentColor" /> {{ t('top.stopAll') }} <kbd>Esc</kbd></button>
       <button class="big" :class="{ active: transport.allPaused }" @click="transport.togglePauseAll()" :title="t('top.pauseTitle')">
         <component :is="transport.allPaused ? Play : Pause" :size="15" fill="currentColor" />
-        {{ transport.allPaused ? t('top.resume') : t('top.pause') }} <kbd>{{ transport.allPaused ? ']' : '[' }}</kbd>
+        {{ transport.allPaused ? t('top.resume') : t('top.pause') }} <kbd>{{ keyLabel(transport.allPaused ? 'BracketRight' : 'BracketLeft') }}</kbd>
       </button>
     </div>
 

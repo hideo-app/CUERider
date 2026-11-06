@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel } from './utils/keyLabels'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CircleAlert, CircleCheck, Info, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
@@ -408,8 +409,8 @@ onBeforeUnmount(() => {
     </section>
     <footer class="footer">
       <div class="mode">
-        <button :class="{ on: show.canEdit }" @click="show.setMode('edit')" :title="t('mode.editTitle')"><Pencil :size="14" /> {{ t('mode.edit') }}</button>
-        <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle')"><MonitorPlay :size="14" /> {{ t('mode.show') }}</button>
+        <button :class="{ on: show.canEdit }" @click="show.setMode('edit')" :title="t('mode.editTitle', { key: keyLabel('BracketLeft') })"><Pencil :size="14" /> {{ t('mode.edit') }}</button>
+        <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle', { key: keyLabel('BracketRight') })"><MonitorPlay :size="14" /> {{ t('mode.show') }}</button>
       </div>
       <template v-if="show.canEdit">
         <button class="ghost" @click="show.undo()" :title="t('footer.undo') + ' (Ctrl+Z)'" :aria-label="t('footer.undo') + ' (Ctrl+Z)'"><Undo2 :size="15" /></button>
