@@ -4,6 +4,8 @@ import { Infinity as InfinityIcon, LayoutGrid, Pause, Play, Repeat, SkipBack, Sq
 import { formatTime } from '../utils/format'
 import { t } from '../i18n'
 import { useShowStore } from '../stores/show'
+import type { AudioCue } from '../types'
+import OnAirWave from './OnAirWave.vue'
 
 const transport = useTransportStore()
 const show = useShowStore()
@@ -16,6 +18,11 @@ function scrub(e: MouseEvent, r: RunningCue) {
   const el = e.currentTarget as HTMLElement
   const rect = el.getBoundingClientRect()
   transport.seekInstance(r.iid, ((e.clientX - rect.left) / rect.width) * r.duration)
+}
+/** the audio cue behind a row, for its waveform */
+function audioOf(r: RunningCue): AudioCue | null {
+  const c = show.cueById(r.cueId)
+  return c?.type === 'audio' && c.file ? c : null
 }
 function warn(r: RunningCue) {
   return r.state === 'running' && !r.loop && r.duration > 0 && remaining(r) < 10
@@ -40,6 +47,7 @@ function warn(r: RunningCue) {
         :style="{ '--p': instanceProgress(r), '--c': r.color || 'var(--accent)' }"
       >
         <div class="bar"></div>
+        <OnAirWave v-if="audioOf(r)" :file="audioOf(r)!.file" :start-at="audioOf(r)!.startAt" :end-at="audioOf(r)!.endAt" />
         <div
           v-if="r.seekable && r.duration > 0 && r.state !== 'prewait'"
           class="scrub"
