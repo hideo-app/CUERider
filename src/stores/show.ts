@@ -7,7 +7,9 @@ import {
   askSaveChanges,
   confirmDialog,
   mediaUrl,
+  isTauri,
   openShowFile,
+  readShowAt,
   pickMediaFiles,
   readAutosave,
   readShowBackup,
@@ -27,6 +29,7 @@ import * as tree from '../model/tree'
 import { validateAll, type Issue } from '../model/validate'
 import { parseCues, pasteProperties, preparePaste, serializeCues, topLevelSelection } from '../model/clipboard'
 import { missingFiles as checkMissing } from '../engine/waveform'
+import { basename, dirname, isLocalPath, relativeTo, resolveFrom } from '../model/paths'
 
 /** how often a timestamped copy of a changed show goes to the backup folder */
 const SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000
@@ -62,6 +65,8 @@ export const useShowStore = defineStore('show', () => {
   let savedJson: string | null = ''
   const selectedIds = ref<string[]>([])
   const lastError = ref<string>('')
+  /** a notice for the operator (not an error), shown as a toast */
+  const lastInfo = ref<string>('')
   const mode = ref<EditMode>('edit')
   /** runtime-only overrides (QLab "temporary changes"), cleared by Reset */
   const armOverride = ref<Record<string, boolean>>({})
@@ -696,8 +701,75 @@ export const useShowStore = defineStore('show', () => {
   }
 
   // ---------- file ops ----------
-  function serialize(): string {
-    return JSON.stringify(show.value, null, 2)
+  /**
+   * the show as saved at `path`: every local media file also gets its path relative to
+   * the show's folder. `replace` swaps file paths first (Collect media).
+   */
+  function serializeFor(path: string, replace?: Map<string, string>): string {
+    const copy = JSON.parse(JSON.stringify(show.value)) as Show
+    const dir = path && isTauri ? dirname(path) : ''
+    for (const l of copy.lists)
+      tree.walk(l.cues, (c) => {
+        if (!isMediaCue(c)) return
+        const moved = replace?.get(c.file)
+        if (moved) c.file = moved
+        const rel = dir && isLocalPath(c.file) ? relativeTo(dir, c.file) : null
+        if (rel) c.fileRel = rel
+        else delete c.fileRel
+      })
+    return JSON.stringify(copy, null, 2)
+  }
+
+  /**
+   * after opening: media missing at their stored path but present next to the show
+   * (same relative place) are picked up from there
+   */
+  async function relocateMedia(showPath: string | null) {
+    const media = allCues.value.filter(isMediaCue)
+    const withRel = media.filter((c) => c.fileRel)
+    const wasClean = !dirty.value
+    const candidates =
+      isTauri && showPath
+        ? withRel.map((c) => ({ cue: c, path: resolveFrom(dirname(showPath), c.fileRel!) })).filter((x) => x.path.toLowerCase() !== x.cue.file.toLowerCase())
+        : []
+    let moved = 0
+    if (candidates.length) {
+      try {
+        const missing = await checkMissing([...candidates.map((x) => x.cue.file), ...candidates.map((x) => x.path)])
+        for (const x of candidates)
+          if (missing.has(x.cue.file) && !missing.has(x.path)) {
+            x.cue.file = x.path
+            moved++
+          }
+      } catch {
+        /* keep the stored paths */
+      }
+    }
+    // only needed in the file: recomputed on every save
+    for (const c of withRel) delete c.fileRel
+    if (wasClean && !moved) {
+      history.reset(JSON.stringify(show.value))
+      markSaved()
+    }
+    if (moved) lastInfo.value = t('media.relocated', { n: moved })
+    await refreshMissingFiles()
+    if (missingFiles.value.size) lastError.value = t('media.missingOnOpen', { n: missingFiles.value.size })
+  }
+
+  /** points every media cue using an old path to its new path; returns how many cues changed */
+  function relinkFiles(map: Map<string, string>): number {
+    let n = 0
+    for (const c of allCues.value)
+      if (isMediaCue(c)) {
+        const to = map.get(c.file)
+        if (to && to !== c.file) {
+          c.file = to
+          c.fileName = basename(to)
+          n++
+        }
+      }
+    refreshMissingFiles()
+    return n
   }
 
   function load(json: string, path: string | null) {
@@ -752,7 +824,7 @@ export const useShowStore = defineStore('show', () => {
 
   async function save(saveAs = false) {
     try {
-      const p = await saveShowFile(serialize(), filePath.value, saveAs, show.value.name || 'show')
+      const p = await saveShowFile(serializeFor, filePath.value, saveAs, show.value.name || 'show')
       if (p) {
         filePath.value = p
         markSaved()
@@ -767,7 +839,27 @@ export const useShowStore = defineStore('show', () => {
     let res: Awaited<ReturnType<typeof openShowFile>> = null
     try {
       res = await openShowFile()
-      if (res) load(res.json, res.path)
+    } catch (e) {
+      lastError.value = t('show.openFailed', { error: String((e as Error).message ?? e) })
+      return
+    }
+    if (res) await loadOpened(res)
+  }
+
+  /** a show at a known path (e.g. the copy made by Collect media) */
+  async function openPath(path: string) {
+    if (!(await confirmLeave())) return
+    try {
+      await loadOpened({ path, json: await readShowAt(path) })
+    } catch (e) {
+      lastError.value = t('show.openFailed', { error: String((e as Error).message ?? e) })
+    }
+  }
+
+  async function loadOpened(res: { path: string; json: string }) {
+    try {
+      load(res.json, res.path)
+      await relocateMedia(res.path)
     } catch (e) {
       const error = String((e as Error).message ?? e)
       // damaged show: offer the version before the last save
@@ -775,6 +867,7 @@ export const useShowStore = defineStore('show', () => {
       if (res && bak && (await confirmDialog(t('show.openBackupAsk', { error, file: bak.path })))) {
         try {
           load(bak.json, res.path)
+          await relocateMedia(res.path)
           // not what is on disk: modified until saved
           savedJson = null
           dirty.value = true
@@ -794,6 +887,7 @@ export const useShowStore = defineStore('show', () => {
       if (!raw) return false
       const { path, json, dirty: wasDirty } = JSON.parse(raw)
       load(json, path)
+      await relocateMedia(path)
       // unsaved work from the last session stays marked as such
       if (wasDirty) {
         savedJson = null
@@ -877,6 +971,10 @@ export const useShowStore = defineStore('show', () => {
     playheadId,
     playheadCue,
     lastError,
+    lastInfo,
+    relinkFiles,
+    serializeFor,
+    openPath,
     mode,
     canEdit,
     armOverride,

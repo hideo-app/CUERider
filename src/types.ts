@@ -152,6 +152,11 @@ export interface MediaCueFields {
   /** playback rate 0.03…33 */
   rate: number
   preservePitch: boolean
+  /**
+   * `file` relative to the show's folder ("media/a.wav"), written on save: when the show
+   * and its media move together (another PC, a USB stick) the media are found again
+   */
+  fileRel?: string
   /** detected file duration in seconds */
   fileDuration: number
   /** -1 left … 0 centre … 1 right */

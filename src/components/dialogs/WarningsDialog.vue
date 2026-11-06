@@ -3,8 +3,9 @@ import { computed } from 'vue'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
 import { t } from '../../i18n'
 import Modal from './Modal.vue'
+import { isTauri } from '../../platform'
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; relink: [] }>()
 const show = useShowStore()
 
 const rows = computed(() => {
@@ -43,6 +44,7 @@ function reveal(id: string) {
       <div v-for="(i, k) in r.issues" :key="k" class="issue">✕ {{ i }}</div>
     </div>
     <template #actions>
+      <button v-if="isTauri && show.missingFiles.size" @click="emit('relink')">{{ t('relink.open') }}</button>
       <button class="primary" @click="emit('close')">{{ t('common.close') }}</button>
     </template>
   </Modal>

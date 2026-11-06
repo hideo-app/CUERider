@@ -71,7 +71,7 @@ export function fileToPicked(f: File): PickedFile {
 
 const SHOW_FILTER = { name: 'CueRider', extensions: ['cuerider', 'json'] }
 
-export async function saveShowFile(json: string, currentPath: string | null, saveAs: boolean, suggestedName: string): Promise<string | null> {
+export async function saveShowFile(json: string | ((path: string) => string), currentPath: string | null, saveAs: boolean, suggestedName: string): Promise<string | null> {
   if (isTauri) {
     let path = currentPath
     if (!path || saveAs) {
@@ -80,9 +80,10 @@ export async function saveShowFile(json: string, currentPath: string | null, sav
       if (!path) return null
     }
     // temp file + rename (never a half-written show), previous version kept as <show>.bak
-    await tauriInvoke('save_show', { path, json })
+    await tauriInvoke('save_show', { path, json: typeof json === 'string' ? json : json(path) })
     return path
   }
+  if (typeof json !== 'string') json = json('')
   const blob = new Blob([json], { type: 'application/json' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
@@ -103,6 +104,44 @@ export async function openShowFile(): Promise<{ path: string; json: string } | n
   const [f] = await browserPick('.cuerider,.json', false)
   if (!f) return null
   return { path: f.name, json: await f.text() }
+}
+
+/** a show file at a known path (desktop) */
+export async function readShowAt(path: string): Promise<string> {
+  const { readTextFile } = await import('@tauri-apps/plugin-fs')
+  return readTextFile(path)
+}
+
+/** writes a show file safely (temp file + rename, previous version kept as .bak) */
+export async function writeShowAt(path: string, json: string): Promise<void> {
+  await tauriInvoke('save_show', { path, json })
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return null
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const res = await open({ directory: true, multiple: false })
+  return typeof res === 'string' ? res : null
+}
+
+/** file name (lower case) → paths found under `root` */
+export async function findFilesIn(root: string, names: string[]): Promise<Record<string, string[]>> {
+  return tauriInvoke<Record<string, string[]>>('find_files', { root, names })
+}
+
+/** copies files (desktop); `onProgress` gets (done, total, file name); returns '' or an error per job */
+export async function copyMedia(jobs: { from: string; to: string }[], onProgress?: (done: number, total: number, file: string) => void): Promise<string[]> {
+  const { listen } = await import('@tauri-apps/api/event')
+  const un = await listen<{ done: number; total: number; file: string }>('collect-progress', (e) => onProgress?.(e.payload.done, e.payload.total, e.payload.file))
+  try {
+    return await tauriInvoke<string[]>('copy_media', { jobs })
+  } finally {
+    un()
+  }
+}
+
+export async function openFolder(path: string): Promise<void> {
+  if (isTauri) await tauriInvoke('open_folder', { path })
 }
 
 /** `<path>.bak` (the version before the last save) as a show, if there is one */

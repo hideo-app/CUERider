@@ -22,10 +22,12 @@ import WarningsDialog from './components/dialogs/WarningsDialog.vue'
 import LoadToTimeDialog from './components/dialogs/LoadToTimeDialog.vue'
 import PastePropertiesDialog from './components/dialogs/PastePropertiesDialog.vue'
 import SearchPalette from './components/dialogs/SearchPalette.vue'
+import RelinkDialog from './components/dialogs/RelinkDialog.vue'
+import CollectDialog from './components/dialogs/CollectDialog.vue'
 
 const show = useShowStore()
 const transport = useTransportStore()
-const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | null>(null)
+const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | null>(null)
 const dropping = ref(false)
 const inspectorOpen = ref(true)
 
@@ -269,6 +271,16 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
 }
 
 watch(
+  () => show.lastInfo,
+  (msg) => {
+    if (msg) {
+      transport.notify(msg, 'info')
+      show.lastInfo = ''
+    }
+  },
+)
+
+watch(
   () => show.lastError,
   (err) => {
     if (err) {
@@ -360,12 +372,14 @@ onBeforeUnmount(() => {
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
 
-    <SettingsDialog v-if="dialog === 'settings'" @close="dialog = null" />
+    <SettingsDialog v-if="dialog === 'settings'" @close="dialog = null" @open="(d) => (dialog = d)" />
     <RenumberDialog v-if="dialog === 'renumber'" @close="dialog = null" />
-    <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" />
+    <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" @relink="dialog = 'relink'" />
     <LoadToTimeDialog v-if="dialog === 'loadTime'" @close="dialog = null" />
     <PastePropertiesDialog v-if="dialog === 'pasteProps'" @close="dialog = null" />
     <SearchPalette v-if="dialog === 'search'" @close="dialog = null" />
+    <RelinkDialog v-if="dialog === 'relink'" @close="dialog = null" />
+    <CollectDialog v-if="dialog === 'collect'" @close="dialog = null" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 

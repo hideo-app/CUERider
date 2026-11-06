@@ -21,6 +21,7 @@ fn quit_app(app: tauri::AppHandle) {
 mod media;
 mod obs;
 mod osc;
+mod mediafiles;
 mod showfile;
 
 /// WebView2 hides audio output device names until the page is granted microphone
@@ -114,7 +115,10 @@ pub fn run() {
       showfile::autosave_write,
       showfile::autosave_read,
       showfile::snapshot_write,
-      showfile::open_backup_folder
+      showfile::open_backup_folder,
+      mediafiles::find_files,
+      mediafiles::copy_media,
+      mediafiles::open_folder
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

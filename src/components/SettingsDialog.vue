@@ -14,7 +14,7 @@ import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../engine/midi'
 import { BUS_IDS, type BusId, type MidiTrigger } from '../types'
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; open: [dialog: 'relink' | 'collect'] }>()
 const show = useShowStore()
 async function openBackups() {
   try {
@@ -265,6 +265,14 @@ function onToggle(sec: Section, e: Event) {
         </div>
       </details>
 
+      <div v-if="isTauri" class="backups">
+        <div class="col">
+          <strong>{{ t('settings.showFiles') }}</strong>
+          <span class="muted small">{{ t('settings.showFilesHint') }}</span>
+        </div>
+        <button @click="emit('open', 'relink')" :disabled="!show.missingFiles.size">{{ t('relink.open') }}</button>
+        <button @click="emit('open', 'collect')">{{ t('collect.open') }}</button>
+      </div>
       <div v-if="isTauri" class="backups">
         <div class="col">
           <strong>{{ t('settings.backups') }}</strong>
