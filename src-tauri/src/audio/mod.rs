@@ -719,6 +719,8 @@ struct VoiceState {
   /// loops forever (until a devamp)
   infinite: bool,
   splices: u32,
+  /// seeks taken in by the mixer (the UI ignores reports from before its latest seek)
+  seeks: u32,
   start_latency_ms: f64,
   error: Option<String>,
 }
@@ -872,7 +874,7 @@ impl AudioEngine {
         let src = Box::new(Source::open(&v.path, &v.spec, Start::At(file_time), slot.rate()));
         v.current = src.shared.clone();
         v.pending = None;
-        Cmd::Replace { id, source: src }
+        Cmd::Replace { id, source: src, elapsed: (file_time - v.spec.start_at) / v.speed }
       }
       Op::Devamp { whole } => {
         // the pass being heard ends as planned; what follows is planned again without the loop
@@ -928,6 +930,7 @@ impl AudioEngine {
             duration: total.map_or(0.0, |t| t / e.speed),
             infinite: opened && total.is_none(),
             splices,
+            seeks: e.shared.seeks.load(Ordering::Acquire),
             start_latency_ms: e.shared.start_latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
             error,
           });

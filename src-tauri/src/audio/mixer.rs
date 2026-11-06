@@ -36,6 +36,8 @@ pub struct VoiceShared {
   pub start_latency_us: AtomicU64,
   /// devamp splices done (the UI fires its "slice left" callback on each)
   pub splices: AtomicU32,
+  /// seeks taken in: reports from before the latest one are stale for the UI
+  pub seeks: AtomicU32,
 }
 
 impl VoiceShared {
@@ -68,7 +70,7 @@ pub enum Cmd {
   Fade { id: u32, spec: FadeSpec },
   Duck { id: u32, gain: f32, seconds: f64 },
   /// seek: a new source from the new position
-  Replace { id: u32, source: Box<Source> },
+  Replace { id: u32, source: Box<Source>, elapsed: f64 },
   /// devamp: switch to `source` once `at` frames of the current source have been read
   Splice { id: u32, source: Box<Source>, at: u64 },
   Volume(f32),
@@ -140,6 +142,7 @@ impl Voice {
       level_db: AtomicU32::new(gain_to_db(volume).to_bits()),
       start_latency_us: AtomicU64::new(0),
       splices: AtomicU32::new(0),
+      seeks: AtomicU32::new(0),
     });
     let v = Box::new(Voice {
       id: init.id,
@@ -419,7 +422,7 @@ impl BusMixer {
             v.duck.ramp_to(gain, (seconds.max(0.01) * rate as f64) as u64, Curve::Linear, 0.5, true);
           }
         }
-        Cmd::Replace { id, source } => {
+        Cmd::Replace { id, source, elapsed } => {
           let spent = if let Some(v) = self.voice(id) {
             let old = std::mem::replace(&mut v.source, source);
             let pending = v.splice.take().map(|(_, s)| s);
@@ -430,7 +433,11 @@ impl BusMixer {
             v.hist = [[0.0; 2]; 4];
             if v.state == ST_PLAYING {
               v.state = ST_WAITING;
+              v.shared.state.store(ST_WAITING, Ordering::Relaxed);
             }
+            // the new position is known now: no report of the old one while the source fills
+            v.shared.elapsed.store(elapsed.to_bits(), Ordering::Relaxed);
+            v.shared.seeks.fetch_add(1, Ordering::Release);
             // seeking out of the end fade restores the level
             if v.end_fading && !v.manual_fade {
               v.end_fading = false;

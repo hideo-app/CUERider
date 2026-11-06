@@ -96,6 +96,8 @@ interface VoiceSnap {
   infinite: boolean
   /** devamps that have taken effect */
   splices: number
+  /** seeks the engine has taken in */
+  seeks: number
   startLatencyMs: number
   error: string | null
 }
@@ -228,6 +230,8 @@ export class NativeVoice implements Handle {
   /** "slice left" callbacks of devamps, fired as the engine reports each splice */
   private devamps: { splices: number; cb?: () => void }[] = []
   private splicesAsked = 0
+  /** seeks sent to the engine */
+  private seeksAsked = 0
   onEnded?: () => void
   onError?: (msg: string) => void
 
@@ -308,6 +312,9 @@ export class NativeVoice implements Handle {
   /** a state report from the engine */
   update(s: VoiceSnap, now: number) {
     if (this.finished) return
+    // a report from before the latest seek still has the old position: keep the target
+    // (otherwise the cursor jumps back and forth); only an end or an error counts
+    if (s.seeks < this.seeksAsked && s.state !== 'ended' && !s.error) return
     this.snap = s
     this.snapAt = now
     if (s.startLatencyMs > 0 && !this.latencyNoted) {
@@ -349,6 +356,7 @@ export class NativeVoice implements Handle {
     const to = Math.max(0, Math.min(time, this.duration > 0 ? this.duration - 0.05 : time))
     if (this.snap) this.snap = { ...this.snap, elapsed: to, state: this._paused ? 'paused' : 'waiting' }
     this.snapAt = performance.now()
+    this.seeksAsked++
     this.engine.control(this.id, { op: 'seek', time: to })
   }
 
