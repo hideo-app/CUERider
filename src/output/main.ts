@@ -31,7 +31,7 @@ async function announce() {
     const { getCurrentWindow } = await import('@tauri-apps/api/window')
     if (!(await getCurrentWindow().isVisible())) return
   }
-  post({ t: 'ready', target })
+  post({ t: 'ready', target, playing: [...layers.keys(), ...texts.keys()] })
 }
 
 function handle(m: ToOutput) {

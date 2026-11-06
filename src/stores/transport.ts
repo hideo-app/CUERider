@@ -117,10 +117,13 @@ export const useTransportStore = defineStore('transport', () => {
           const audio = target === 'obs' ? 'embed' : bus
           const p = new VideoProxy(iid, target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
+          p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
           return p
         }
         case 'text':
-          return new TextProxy(iid, cue, o.fadeIn)
+          const tp = new TextProxy(iid, cue, o.fadeIn)
+          tp.onNotice = (m) => notify(cueMsg(cue, m), 'info')
+          return tp
         default:
           return new TimerHandle(0)
       }

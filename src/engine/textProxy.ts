@@ -4,18 +4,21 @@
  */
 import type { FadeSpec, Handle } from './handle'
 import { Timer } from './handle'
-import { videoBridge } from './videoBridge'
+import { videoBridge, type LinkedOutput } from './videoBridge'
 import type { TextCue } from '../types'
 
-export class TextProxy implements Handle {
-  private readonly iid: string
+export class TextProxy implements Handle, LinkedOutput {
+  readonly iid: string
   private readonly cue: TextCue
   private readonly fadeIn: number
   private timer: Timer
   private finished = false
   private opacity: number
   private stopTimeout: ReturnType<typeof setTimeout> | null = null
+  private started = false
   onEnded?: () => void
+  /** non-fatal information for the operator (e.g. OBS not connected yet) */
+  onNotice?: (msg: string) => void
 
   constructor(iid: string, cue: TextCue, fadeIn: number) {
     this.iid = iid
@@ -24,6 +27,10 @@ export class TextProxy implements Handle {
     this.opacity = cue.opacity
     // 0 = until stopped; the end fade-out happens inside the duration
     this.timer = new Timer(cue.duration > 0 ? cue.duration : Infinity, () => this.stop(this.cue.fadeOut))
+  }
+
+  get target() {
+    return this.cue.target
   }
 
   get elapsed() {
@@ -41,9 +48,32 @@ export class TextProxy implements Handle {
   }
 
   async start() {
-    await videoBridge().requireOutput(this.cue.target)
-    this.send({ t: 'text', text: this.cue.text, style: this.cue.style, fadeIn: this.fadeIn, opacity: this.opacity })
+    const b = videoBridge()
+    if (this.cue.target === 'window') {
+      await b.requireOutput('window')
+      this.show(this.fadeIn)
+      this.timer.start()
+      this.started = true
+      return
+    }
+    // OBS: the title runs here regardless and appears as soon as the source connects
     this.timer.start()
+    this.started = true
+    const ok = await b.ensureOutput('obs')
+    if (this.finished) return
+    b.link(this)
+    if (ok) this.show(this.fadeIn)
+    else this.onNotice?.(b.obsWaitingMessage())
+  }
+
+  private show(fadeIn: number) {
+    this.send({ t: 'text', text: this.cue.text, style: this.cue.style, fadeIn, opacity: this.opacity })
+  }
+
+  remoteLost() {}
+
+  remoteReady(playing: Set<string>) {
+    if (this.started && !this.finished && !playing.has(this.iid)) this.show(0)
   }
 
   stop(fade: number) {
@@ -73,6 +103,7 @@ export class TextProxy implements Handle {
   private finish() {
     if (this.finished) return
     this.finished = true
+    videoBridge().unlink(this.iid)
     this.onEnded?.()
   }
 }

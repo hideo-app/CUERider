@@ -36,13 +36,25 @@ export type ToOutput =
   | { t: 'buses'; buses: BusOutputs }
 
 export type FromOutput =
-  | { t: 'ready'; target: VideoTarget }
+  /** `playing`: iids the output is currently showing (missing ones get re-sent) */
+  | { t: 'ready'; target: VideoTarget; playing?: string[] }
   | { t: 'closed'; target: VideoTarget }
   | { t: 'key'; hotkey: string }
   | ({ t: 'status'; elapsed: number; duration: number } & Targeted)
   | ({ t: 'ended' } & Targeted)
   | ({ t: 'sliceEnd' } & Targeted)
   | ({ t: 'error'; message: string } & Targeted)
+
+/**
+ * Something shown on an output that survives the OBS page going away: it keeps
+ * running here and is re-sent, at its current position, when the page is back.
+ */
+export interface LinkedOutput {
+  readonly iid: string
+  readonly target: VideoTarget
+  remoteLost(): void
+  remoteReady(playing: Set<string>): void
+}
 
 /**
  * Main-window side of the video outputs:
@@ -53,6 +65,7 @@ class VideoBridge {
   private ch = new BroadcastChannel(VIDEO_CHANNEL)
   private ws: WebSocket | null = null
   private proxies = new Map<string, VideoProxy>()
+  private linked = new Map<string, LinkedOutput>()
   private waiters: Record<VideoTarget, (() => void)[]> = { window: [], obs: [] }
   private lastBuses: ToOutput | null = null
   ready: Record<VideoTarget, boolean> = { window: false, obs: false }
@@ -102,18 +115,24 @@ class VideoBridge {
 
   private outputGone(target: VideoTarget) {
     this.ready[target] = false
-    ;[...this.proxies.values()].filter((p) => p.target === target).forEach((p) => p.remoteEnded())
+    // OBS (e.g. source hidden / OBS restarted): the show goes on here and resyncs later.
+    // The output window is the operator's own: closing it stops what it was showing.
+    if (target === 'obs') [...this.linked.values()].filter((p) => p.target === 'obs').forEach((p) => p.remoteLost())
+    else [...this.proxies.values()].filter((p) => p.target === target).forEach((p) => p.remoteEnded())
     this.onStatus?.()
   }
 
   private receive(m: FromOutput) {
     switch (m.t) {
-      case 'ready':
+      case 'ready': {
         this.ready[m.target] = true
         this.waiters[m.target].splice(0).forEach((f) => f())
         if (this.lastBuses) this.post(this.lastBuses)
+        const playing = new Set(m.playing ?? [])
+        ;[...this.linked.values()].filter((p) => p.target === m.target).forEach((p) => p.remoteReady(playing))
         this.onStatus?.()
         break
+      }
       case 'closed':
         this.outputGone(m.target)
         break
@@ -188,9 +207,22 @@ class VideoBridge {
 
   register(p: VideoProxy) {
     this.proxies.set(p.iid, p)
+    this.linked.set(p.iid, p)
   }
   unregister(iid: string) {
     this.proxies.delete(iid)
+    this.linked.delete(iid)
+  }
+  link(p: LinkedOutput) {
+    this.linked.set(p.iid, p)
+  }
+  unlink(iid: string) {
+    this.linked.delete(iid)
+  }
+
+  /** notice shown when a cue starts while OBS is not connected */
+  obsWaitingMessage(): string {
+    return t('err.obsWaiting', { url: this.obsUrl || OBS_FALLBACK_URL })
   }
 }
 
@@ -201,7 +233,7 @@ export function videoBridge(): VideoBridge {
 }
 
 /** Main-window stand-in for a video playing in an output (window or OBS) */
-export class VideoProxy implements Handle {
+export class VideoProxy implements Handle, LinkedOutput {
   readonly iid: string
   readonly target: VideoTarget
   private file: string
@@ -218,8 +250,21 @@ export class VideoProxy implements Handle {
   private lastUpdate = 0
   private _paused = false
   private finished = false
+  /** the output is showing it (OBS can come and go; the cue runs on regardless) */
+  private connected = false
+  private started = false
+  /** file length of one pass, for resync offsets */
+  private passLen: number
+  /** current level (dB), followed through fades, for resync */
+  private levelNow: number
+  /** total length reported by the output (seconds), 0 = not known yet */
+  private remoteDuration = 0
+  /** seconds of whole passes skipped by a resync: the output counts from its restart */
+  private elapsedBase = 0
   onEnded?: () => void
   onError?: (msg: string) => void
+  /** non-fatal information for the operator (e.g. OBS not connected yet) */
+  onNotice?: (msg: string) => void
 
   constructor(
     iid: string,
@@ -244,10 +289,20 @@ export class VideoProxy implements Handle {
     this.opacity = opacity
     const end = opts.endAt > 0 ? opts.endAt : knownDuration
     this._duration = end > 0 ? end - opts.startAt : 0
+    this.passLen = Math.max(0, end - opts.startAt)
+    this.levelNow = opts.volumeDb
+    this._elapsed = (opts.offset ?? 0) / this.rate
+  }
+
+  private get rate() {
+    const r = this.opts.rate ?? 1
+    return r > 0 ? r : 1
   }
 
   get elapsed() {
-    // interpolate between status messages for smooth UI
+    // with its sound on a bus here, that voice is the reference clock
+    if (this.companion && this.started && !this.finished) return this.companion.elapsed
+    // interpolate between status messages for smooth UI (and while OBS is away)
     if (this._paused || !this.lastUpdate) return this._elapsed
     return this._elapsed + (performance.now() - this.lastUpdate) / 1000
   }
@@ -263,22 +318,73 @@ export class VideoProxy implements Handle {
   }
 
   update(elapsed: number, duration: number) {
-    this._elapsed = elapsed
-    if (duration > 0) this._duration = duration
+    this._elapsed = elapsed + this.elapsedBase
+    if (duration > 0 && isFinite(duration)) {
+      this._duration = duration + this.elapsedBase
+      this.remoteDuration = duration + this.elapsedBase
+      // file length unknown here (not probed yet): derive one pass from the output's total
+      if (!this.passLen && this.opts.playCount >= 1) this.passLen = (duration * this.rate) / this.opts.playCount
+    }
     this.lastUpdate = performance.now()
   }
 
   async start() {
     const b = videoBridge()
-    b.register(this)
-    try {
-      await b.requireOutput(this.target)
-    } catch (e) {
-      b.unregister(this.iid)
-      throw e
+    if (this.target === 'window') {
+      b.register(this)
+      try {
+        await b.requireOutput('window')
+      } catch (e) {
+        b.unregister(this.iid)
+        throw e
+      }
+      this.started = true
+      this.lastUpdate = performance.now()
+      this.sendPlay()
+      return
     }
-    this.send({ t: 'play', file: this.file, opts: this.opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio })
+    // OBS: the cue starts now whether or not OBS is listening; it shows up there
+    // (at the current position) as soon as the Browser Source connects
+    this.started = true
+    this.lastUpdate = performance.now()
     this.companion?.start().catch((e) => this.onError?.(String((e as Error).message ?? e)))
+    const ok = await b.ensureOutput('obs')
+    if (this.finished) return
+    b.register(this)
+    if (ok) this.sendPlay()
+    else this.onNotice?.(b.obsWaitingMessage())
+  }
+
+  /** (re)send the video at the current position */
+  private sendPlay() {
+    this.connected = true
+    const pos = this.elapsed
+    let offset = pos * this.rate
+    let playCount = this.opts.playCount
+    this.elapsedBase = 0
+    if (this.passLen > 0 && playCount !== 1 && offset >= this.passLen) {
+      const passes = Math.floor(offset / this.passLen)
+      offset -= passes * this.passLen
+      if (playCount > 1) playCount = Math.max(1, playCount - passes)
+      this.elapsedBase = (passes * this.passLen) / this.rate
+    }
+    const opts = { ...this.opts, offset, playCount, volumeDb: this.levelNow, fadeIn: pos > 0.05 ? 0 : this.opts.fadeIn }
+    this.send({ t: 'play', file: this.file, opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio })
+    if (this._paused) this.send({ t: 'pause' })
+  }
+
+  remoteLost() {
+    if (this.finished || !this.connected) return
+    this._elapsed = this.elapsed
+    this.lastUpdate = performance.now()
+    this.connected = false
+  }
+
+  remoteReady(playing: Set<string>) {
+    if (this.finished || !this.started || playing.has(this.iid)) return
+    this._elapsed = this.elapsed
+    this.lastUpdate = performance.now()
+    this.sendPlay()
   }
 
   get levelDb() {
@@ -294,6 +400,10 @@ export class VideoProxy implements Handle {
   }
 
   fade(spec: FadeSpec) {
+    if (spec.opacity !== undefined) this.opacity = Math.max(0, Math.min(1, spec.relative ? this.opacity * spec.opacity : spec.opacity))
+    if (spec.level !== undefined) this.levelNow = spec.relative ? this.levelNow + spec.level : spec.level
+    // nobody to finish the fade on the output side: end it here
+    if (spec.stopWhenDone && !this.connected) setTimeout(() => this.remoteEnded(), spec.duration * 1000)
     this.send({ t: 'fadeSpec', spec })
     // the companion follows level / pan / rate; opacity is the video's alone
     if (this.companion && (spec.level !== undefined || spec.pan !== undefined || spec.rate !== undefined))
@@ -338,7 +448,12 @@ export class VideoProxy implements Handle {
     this.send({ t: 'seek', time })
   }
 
-  tick() {}
+  /** while OBS is away, the end is detected here */
+  tick() {
+    if (this.connected || this.finished || this._paused || !this.started || this.opts.playCount === 0) return
+    const total = this.remoteDuration || (this.passLen * Math.max(1, this.opts.playCount)) / this.rate
+    if (total > 0 && this.elapsed >= total) this.remoteEnded()
+  }
 
   remoteEnded() {
     if (this.finished) return
