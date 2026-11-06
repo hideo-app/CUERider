@@ -20,10 +20,11 @@ import SettingsDialog from './components/SettingsDialog.vue'
 import RenumberDialog from './components/dialogs/RenumberDialog.vue'
 import WarningsDialog from './components/dialogs/WarningsDialog.vue'
 import LoadToTimeDialog from './components/dialogs/LoadToTimeDialog.vue'
+import PastePropertiesDialog from './components/dialogs/PastePropertiesDialog.vue'
 
 const show = useShowStore()
 const transport = useTransportStore()
-const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | null>(null)
+const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | null>(null)
 const dropping = ref(false)
 const inspectorOpen = ref(true)
 
@@ -113,6 +114,9 @@ function handleHotkey(hk: string, repeat = false): boolean {
     case 'Ctrl+D':
       show.duplicateSelected()
       return true
+    case 'Ctrl+Shift+V':
+      if (show.canEdit && show.selectedIds.length) dialog.value = 'pasteProps'
+      return true
     case 'Ctrl+Z':
       show.undo()
       return true
@@ -193,6 +197,32 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+// ---------- copy / cut / paste of cues ----------
+// The browser's own clipboard events (Ctrl+C/X/V, also from the Edit menu of the OS) carry
+// the cues as text, so they can be pasted into another CueRider window too. While typing
+// in a field, or with page text selected, the normal text clipboard is left alone.
+function cueClipboardEvent(e: ClipboardEvent): boolean {
+  if (dialog.value) return false
+  if (e.target instanceof HTMLElement && isTyping(e.target)) return false
+  const sel = window.getSelection()
+  return !(sel && !sel.isCollapsed && sel.toString().trim())
+}
+
+function onCopy(e: ClipboardEvent, cut = false) {
+  if (!cueClipboardEvent(e)) return
+  const text = cut ? show.cutSelected() : show.copySelected()
+  if (!text) return
+  e.clipboardData?.setData('text/plain', text)
+  e.preventDefault()
+}
+const onCut = (e: ClipboardEvent) => onCopy(e, true)
+
+function onPaste(e: ClipboardEvent) {
+  if (!cueClipboardEvent(e)) return
+  show.paste(e.clipboardData?.getData('text/plain') ?? '')
+  e.preventDefault()
+}
+
 function onKeyup(e: KeyboardEvent) {
   if (e.target instanceof HTMLElement && isTyping(e.target)) return
   const cue = cueForHotkey(eventToHotkey(e))
@@ -248,6 +278,9 @@ onMounted(async () => {
   startWallClock(show, transport)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keyup', onKeyup)
+  document.addEventListener('copy', onCopy)
+  document.addEventListener('cut', onCut)
+  document.addEventListener('paste', onPaste)
   window.addEventListener('beforeunload', onBeforeUnload)
   videoBridge().onKey = (hk) => handleHotkey(hk)
   unlistenDrop = await onNativeFileDrop((paths, x, y) => dropFiles(paths.map(pathToPicked), x, y))
@@ -271,6 +304,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keyup', onKeyup)
+  document.removeEventListener('copy', onCopy)
+  document.removeEventListener('cut', onCut)
+  document.removeEventListener('paste', onPaste)
   window.removeEventListener('beforeunload', onBeforeUnload)
   unlistenDrop?.()
   unlistenClose?.()
@@ -286,7 +322,7 @@ onBeforeUnmount(() => {
         <CartGrid v-if="show.isCart" :list="show.activeList" />
         <CueList v-else @renumber="dialog = 'renumber'" />
       </div>
-      <InspectorPanel v-if="inspectorOpen && show.canEdit" />
+      <InspectorPanel v-if="inspectorOpen && show.canEdit" @paste-properties="dialog = 'pasteProps'" />
     </main>
     <section class="bottom">
       <ActiveCues />
@@ -321,6 +357,7 @@ onBeforeUnmount(() => {
     <RenumberDialog v-if="dialog === 'renumber'" @close="dialog = null" />
     <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" />
     <LoadToTimeDialog v-if="dialog === 'loadTime'" @close="dialog = null" />
+    <PastePropertiesDialog v-if="dialog === 'pasteProps'" @close="dialog = null" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 

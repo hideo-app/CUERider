@@ -75,6 +75,12 @@ function endDrag() {
 
 const editable = computed(() => show.canEdit)
 
+/** toolbar copy / cut: also put the cues on the system clipboard (for another CueRider window) */
+function copyToClipboard(cut: boolean) {
+  const text = cut ? show.cutSelected() : show.copySelected()
+  if (text) navigator.clipboard?.writeText(text).catch(() => {})
+}
+
 // keep playhead row visible
 watch(
   () => show.playheadId,
@@ -102,6 +108,9 @@ watch(
         <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ' (Ctrl+7)'">◢ {{ cueTypeLabel('fade') }}</button>
         <CueTypeMenu @pick="show.newCueOfType" />
         <span class="sep"></span>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(true)" :title="t('clip.cut') + ' (Ctrl+X)'">✂</button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(false)" :title="t('clip.copy') + ' (Ctrl+C)'">⎘</button>
+        <button class="icon" :disabled="!show.clipboard.length" @click="show.paste()" :title="t('clip.paste') + ' (Ctrl+V)'">📋</button>
         <button class="icon" :disabled="!show.selectedIds.length" @click="show.duplicateSelected()" :title="t('list.duplicate') + ' (Ctrl+D)'">⧉</button>
         <button class="icon" :disabled="!show.selectedIds.length" @click="show.ungroupSelected()" :title="t('list.ungroup')">⊟</button>
         <button class="icon" :disabled="!show.selectedIds.length" @click="show.deleteSelected()" :title="t('list.delete')">🗑</button>

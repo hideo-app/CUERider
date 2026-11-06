@@ -25,6 +25,7 @@ import { nextFreeNumber, renumber as renumberNumbers } from '../model/numbering'
 import { History } from '../model/history'
 import * as tree from '../model/tree'
 import { validateAll, type Issue } from '../model/validate'
+import { parseCues, pasteProperties, preparePaste, serializeCues, topLevelSelection } from '../model/clipboard'
 import { missingFiles as checkMissing } from '../engine/waveform'
 
 /** how often a timestamped copy of a changed show goes to the backup folder */
@@ -408,6 +409,82 @@ export const useShowStore = defineStore('show', () => {
         if (x.number) used.add(x.number)
       })
     selectedIds.value = copies.map((c) => c.id)
+  }
+
+  // ---------- clipboard ----------
+  /** the cues last copied or cut in this window (kept when another show is opened) */
+  const clipboard = ref<Cue[]>([])
+
+  /** copies the selection; returns the text for the system clipboard (null = nothing selected) */
+  function copySelected(): string | null {
+    const sel = topLevelSelection(cues.value, selectedIds.value)
+    if (!sel.length) return null
+    clipboard.value = JSON.parse(JSON.stringify(sel))
+    return serializeCues(sel)
+  }
+
+  function cutSelected(): string | null {
+    if (!canEdit.value) return null
+    const text = copySelected()
+    if (text) deleteSelected()
+    return text
+  }
+
+  /**
+   * pastes after the selection: cues from the system clipboard text if it holds
+   * CueRider cues (e.g. copied in another window), otherwise the last copied cues
+   */
+  function paste(systemText = '') {
+    if (!canEdit.value) return
+    const fromSystem = parseCues(systemText, migrateNames())
+    if (fromSystem?.length) clipboard.value = fromSystem
+    let source = clipboard.value
+    if (!source.length) return
+    if (isCart.value) {
+      // carts cannot contain groups (QLab)
+      source = source.filter((c) => !isGroupCue(c))
+      if (source.length < clipboard.value.length) lastError.value = t('clip.noGroupsInCart')
+      if (!source.length) return
+    }
+    const used = usedNumbers()
+    const hotkeys = new Set(allCues.value.map((c) => c.triggers.hotkey).filter(Boolean))
+    const copies = preparePaste(source, { cueExists: (id) => !!cueById(id), numberTaken: (n) => used.has(n), hotkeyTaken: (hk) => hotkeys.has(hk) })
+    if (isCart.value) {
+      for (const c of copies) {
+        c.cartPos = firstFreeCell(activeList.value)
+        c.continueMode = 'none'
+        if (!c.number) c.number = nextFreeNumber(used)
+        used.add(c.number)
+        cues.value.push(c)
+      }
+    } else {
+      const p = insertionPoint()
+      p.siblings.splice(p.index, 0, ...copies)
+      // cues whose number was taken get the next free one, like new cues
+      const flat = tree.flattenAll(cues.value).map((r) => r.cue)
+      const pos = new Map(flat.map((f, i) => [f.id, i]))
+      for (const c of copies)
+        tree.walk([c], (x) => {
+          if (x.number) return void used.add(x.number)
+          const i = pos.get(x.id) ?? -1
+          x.number = numberAfter(i > 0 ? flat[i - 1].id : null, flat, used)
+          if (x.number) used.add(x.number)
+        })
+      fixPlayhead(activeList.value)
+    }
+    selectedIds.value = copies.map((c) => c.id)
+  }
+
+  /** "Paste cue properties": the chosen groups from the first copied cue onto every selected cue */
+  function pastePropertiesToSelected(groupKeys: string[]): number {
+    const src = clipboard.value[0]
+    if (!canEdit.value || !src || !groupKeys.length) return 0
+    let changed = 0
+    for (const id of selectedIds.value) {
+      const c = cueById(id)
+      if (c && pasteProperties(src, c, groupKeys)) changed++
+    }
+    return changed
   }
 
   function prevFlatId(id: string): string | null {
@@ -807,6 +884,11 @@ export const useShowStore = defineStore('show', () => {
     removeCue,
     deleteSelected,
     duplicateSelected,
+    clipboard,
+    copySelected,
+    cutSelected,
+    paste,
+    pastePropertiesToSelected,
     groupSelected,
     ungroupSelected,
     moveCues,

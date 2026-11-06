@@ -9,6 +9,9 @@ import BasicsTab from './BasicsTab.vue'
 import TriggersTab from './TriggersTab.vue'
 import MediaTab from './MediaTab.vue'
 import ActionTab from './ActionTab.vue'
+import MultiInspector from './MultiInspector.vue'
+
+const emit = defineEmits<{ pasteProperties: [] }>()
 
 type Tab = 'basics' | 'triggers' | 'time' | 'levels' | 'action'
 
@@ -62,6 +65,14 @@ function audition() {
     <div class="panel-head">
       <span>{{ t('insp.title') }}</span>
       <div class="spacer"></div>
+      <button
+        v-if="show.clipboard.length && show.selectedIds.length && show.canEdit"
+        class="icon"
+        @click="emit('pasteProperties')"
+        :title="t('clip.pasteProps') + ' (Ctrl+Shift+V)'"
+      >
+        {{ t('clip.pasteProps') }}
+      </button>
       <template v-if="cue">
         <span class="type-pill">{{ TYPE_ICON[cue.type] }} {{ cueTypeLabel(cue.type) }}</span>
         <button v-if="cue.type !== 'memo'" class="icon" :class="{ stop: isRunning }" @click="audition" :title="isRunning ? t('insp.stop') : t('insp.auditionTitle')">
@@ -70,9 +81,10 @@ function audition() {
       </template>
     </div>
 
-    <div v-if="!cue" class="empty muted">
-      {{ show.selectedIds.length > 1 ? t('insp.multiSelected', { n: show.selectedIds.length }) : t('insp.selectCue') }}
-    </div>
+    <fieldset v-if="!cue && show.selectedIds.length > 1" class="body">
+      <MultiInspector />
+    </fieldset>
+    <div v-else-if="!cue" class="empty muted">{{ t('insp.selectCue') }}</div>
 
     <template v-else>
       <div class="tabs">
