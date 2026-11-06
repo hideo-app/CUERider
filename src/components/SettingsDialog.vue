@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useShowStore } from '../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
@@ -8,6 +8,9 @@ import { isTauri } from '../platform'
 import { t, localePref, systemLocale } from '../i18n'
 import TimeInput from './TimeInput.vue'
 import DevicePicker from './DevicePicker.vue'
+import { oscStatus } from '../engine/oscControl'
+import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../engine/midi'
+import type { MidiTrigger } from '../types'
 
 const emit = defineEmits<{ close: [] }>()
 const show = useShowStore()
@@ -28,6 +31,33 @@ async function copyObsUrl() {
   copied.value = true
   setTimeout(() => (copied.value = false), 1500)
 }
+const osc = ref<Awaited<ReturnType<typeof oscStatus>>>(null)
+async function refreshOsc() {
+  osc.value = await oscStatus()
+}
+refreshOsc()
+const oscTimer = setInterval(refreshOsc, 1500)
+onBeforeUnmount(() => {
+  clearInterval(oscTimer)
+  cancelLearn()
+})
+
+const learningKey = ref<string | null>(null)
+async function learn(key: 'go' | 'stop' | 'pause') {
+  if (learningKey.value) {
+    cancelLearn()
+    learningKey.value = null
+    return
+  }
+  learningKey.value = key
+  const m = await learnMidi()
+  applyLearned(s.value.midi[key], m)
+  learningKey.value = null
+}
+function describe(tr: MidiTrigger) {
+  return tr.enabled ? describeMidi({ kind: tr.kind, channel: tr.channel, data1: tr.data1, data2: tr.data2 }) : '—'
+}
+
 function identify() {
   bridge.post({ t: 'identify', text: show.show.name })
 }
@@ -87,6 +117,49 @@ function identify() {
         <div class="col"><TimeInput v-model="s.panicFade" /><span class="muted small">{{ t('settings.panicHint') }}</span></div>
         <label>{{ t('settings.goLock') }}</label>
         <div class="row"><input type="number" min="0" max="2000" step="50" v-model.number="s.goLockMs" style="width: 90px" /> ms</div>
+      </div>
+
+      <h4>{{ t('settings.control') }}</h4>
+      <div class="form">
+        <label>OSC</label>
+        <div class="col">
+          <div class="row">
+            <label class="check"><input type="checkbox" v-model="s.osc.enabled" :disabled="!isTauri" /> {{ t('settings.oscEnable') }}</label>
+            <span class="muted">{{ t('settings.port') }}</span>
+            <input type="number" min="1024" max="65535" v-model.lazy.number="s.osc.port" style="width: 90px" :disabled="!isTauri" />
+          </div>
+          <div class="row">
+            <span class="muted">{{ t('settings.passcode') }}</span>
+            <input v-model.lazy.trim="s.osc.passcode" style="width: 120px" :placeholder="t('settings.noPasscode')" />
+            <template v-if="osc">
+              <span class="dot" :class="{ on: osc.running }"></span>
+              <span class="small" :class="osc.running ? 'ok' : 'muted'">{{ osc.running ? t('settings.oscRunning', { tcp: osc.tcp_clients, subs: osc.subscribers }) : t('settings.oscOff') }}</span>
+            </template>
+          </div>
+          <span class="muted small">{{ isTauri ? t('settings.oscHint') : t('settings.desktopOnly') }}</span>
+        </div>
+        <label>MIDI</label>
+        <div class="col">
+          <div class="row">
+            <label class="check"><input type="checkbox" v-model="s.midi.enabled" :disabled="!midiState.supported" /> {{ t('settings.midiEnable') }}</label>
+            <select v-model="s.midi.inputId" :disabled="!s.midi.enabled">
+              <option value="">{{ t('settings.midiAllInputs') }}</option>
+              <option v-for="i in midiState.inputs" :key="i.id" :value="i.id">{{ i.name }}</option>
+            </select>
+          </div>
+          <span class="muted small">
+            {{ !midiState.supported ? t('settings.midiUnsupported') : midiState.error ? midiState.error : t('settings.midiInputs', { n: midiState.inputs.length }) }}
+            <template v-if="midiState.last"> · {{ t('settings.midiLast') }}: <span class="mono">{{ midiState.last }}</span></template>
+          </span>
+          <div v-if="s.midi.enabled" class="midi-ws">
+            <template v-for="k in (['go', 'stop', 'pause'] as const)" :key="k">
+              <span>{{ t(`settings.midi.${k}`) }}</span>
+              <span class="mono small">{{ describe(s.midi[k]) }}</span>
+              <button class="small-btn" @click="learn(k)">{{ learningKey === k ? t('trig.midiListening') : t('trig.midiLearn') }}</button>
+              <button class="small-btn" :disabled="!s.midi[k].enabled" @click="s.midi[k].enabled = false">×</button>
+            </template>
+          </div>
+        </div>
       </div>
 
       <h4>{{ t('cueType.video') }}</h4>
@@ -173,6 +246,14 @@ h4 {
   border-radius: 4px;
   padding: 3px 6px;
   user-select: all;
+}
+.midi-ws {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 4px 8px;
+  align-items: center;
+  width: 100%;
+  margin-top: 4px;
 }
 .dot {
   width: 8px;

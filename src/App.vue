@@ -7,6 +7,9 @@ import { eventToHotkey } from './utils/format'
 import { fileToPicked, onNativeFileDrop, pickMediaFiles } from './platform'
 import { videoBridge } from './engine/videoBridge'
 import { t } from './i18n'
+import { startOscControl } from './engine/oscControl'
+import { startMidi } from './engine/midi'
+import { startWallClock } from './engine/wallClock'
 import TopBar from './components/TopBar.vue'
 import ListTabs from './components/ListTabs.vue'
 import CueList from './components/CueList.vue'
@@ -244,6 +247,9 @@ watch(
 
 onMounted(async () => {
   show.restoreAutosave()
+  startOscControl(show, transport)
+  startMidi(show, transport)
+  startWallClock(show, transport)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keyup', onKeyup)
   window.addEventListener('beforeunload', onBeforeUnload)

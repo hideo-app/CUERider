@@ -12,6 +12,7 @@ import { BUFFER_MAX_SECONDS } from '../engine/bufferVoice'
 import { Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
 import { isSkipped, playheadAfterGo } from '../model/tree'
 import { useShowStore } from './show'
+import { sendNetworkCue } from '../engine/oscControl'
 import { t, type MessageKey } from '../i18n'
 
 export type { Instance as RunningCue } from '../engine/runtime/runtime'
@@ -114,7 +115,9 @@ export const useTransportStore = defineStore('transport', () => {
       showStore.setPlayhead(id, list)
       if (list.id === showStore.activeList.id) showStore.selectedIds = [id]
     },
-    sendNetwork: (cue) => notify(cueMsg(cue, 'network'), 'info'),
+    sendNetwork: (cue) => {
+      if (cue.type === 'network') sendNetworkCue(cue).catch((e) => notify(cueMsg(cue, String((e as Error).message ?? e))))
+    },
     played: (cue) => {
       if (settings.value.autoRemovePlayed && showStore.listOfCue(cue.id)?.kind === 'list') showStore.removeCue(cue.id)
     },

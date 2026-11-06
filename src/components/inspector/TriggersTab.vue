@@ -2,8 +2,23 @@
 import type { Cue, SecondTrigger } from '../../types'
 import { t, type MessageKey } from '../../i18n'
 import HotkeyInput from '../HotkeyInput.vue'
+import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../../engine/midi'
+import { nextFire } from '../../engine/wallClock'
+import { intlLocale } from '../../i18n'
+import { computed } from 'vue'
 
-defineProps<{ cue: Cue }>()
+const props = defineProps<{ cue: Cue }>()
+
+async function learn() {
+  if (midiState.learning) return cancelLearn()
+  const m = await learnMidi()
+  applyLearned(props.cue.triggers.midi, m)
+}
+
+const next = computed(() => {
+  const d = nextFire(props.cue)
+  return d ? d.toLocaleString(intlLocale.value, { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''
+})
 
 const SECOND: SecondTrigger[] = ['nothing', 'panic', 'stop', 'hardStop', 'hardStopRestart', 'devamp', 'newInstance']
 const DAYS = [1, 2, 3, 4, 5, 6, 0]
@@ -33,6 +48,13 @@ function toggleDay(days: number[], d: number) {
     <div class="insp-grid">
       <label></label>
       <label class="check"><input type="checkbox" v-model="cue.triggers.midi.enabled" /> {{ t('trig.midiEnable') }}</label>
+      <label></label>
+      <div class="inline">
+        <button :class="{ learning: midiState.learning }" @click="learn" :disabled="!midiState.supported">
+          {{ midiState.learning ? t('trig.midiListening') : '🎹 ' + t('trig.midiLearn') }}
+        </button>
+        <span v-if="cue.triggers.midi.enabled" class="muted small mono">{{ describeMidi({ kind: cue.triggers.midi.kind, channel: cue.triggers.midi.channel, data1: cue.triggers.midi.data1, data2: cue.triggers.midi.data2 }) }}</span>
+      </div>
       <template v-if="cue.triggers.midi.enabled">
         <label>{{ t('trig.midiMessage') }}</label>
         <select v-model="cue.triggers.midi.kind">
@@ -63,7 +85,6 @@ function toggleDay(days: number[], d: number) {
             <input v-if="cue.triggers.midi.data2Op !== 'any'" type="number" min="0" max="127" v-model.number="cue.triggers.midi.data2" style="width: 80px" />
           </div>
         </template>
-        <slot name="midi-learn"></slot>
       </template>
     </div>
 
@@ -88,6 +109,8 @@ function toggleDay(days: number[], d: number) {
         </div>
         <label></label>
         <span class="muted small">{{ cue.triggers.wallClock.days.length ? '' : t('trig.everyDay') }}</span>
+        <label>{{ t('trig.nextFire') }}</label>
+        <span class="mono small">{{ next || '—' }}</span>
       </template>
     </div>
 
@@ -117,6 +140,10 @@ function toggleDay(days: number[], d: number) {
 .day {
   padding: 2px 7px;
   font-size: 11px;
+}
+.learning {
+  background: #4a3a10;
+  border-color: var(--warn);
 }
 .day.on {
   background: var(--accent);

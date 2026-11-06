@@ -2,6 +2,7 @@ use tauri::Manager;
 
 mod media;
 mod obs;
+mod osc;
 
 /// WebView2 hides audio output device names until the page is granted microphone
 /// access. CueRider only needs the names (to pick the output), so grant it silently
@@ -9,7 +10,8 @@ mod obs;
 #[cfg(windows)]
 fn auto_grant_media_permission(window: &tauri::WebviewWindow) {
   use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
   };
   use webview2_com::PermissionRequestedEventHandler;
 
@@ -19,7 +21,8 @@ fn auto_grant_media_permission(window: &tauri::WebviewWindow) {
       if let Some(args) = args {
         let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
         args.PermissionKind(&mut kind)?;
-        if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+        // microphone: only to read output device names · MIDI: controller triggers
+        if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || kind == COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES {
           args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
         }
       }
@@ -51,9 +54,22 @@ pub fn run() {
       }
       let port = obs::start(app.handle().clone()).unwrap_or(0);
       app.manage(obs::ObsServer { port });
+      app.manage(osc::OscState::default());
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![obs::obs_server_port, media::waveform_peaks, media::files_exist])
+    .invoke_handler(tauri::generate_handler![
+      obs::obs_server_port,
+      media::waveform_peaks,
+      media::files_exist,
+      osc::osc_start,
+      osc::osc_stop,
+      osc::osc_status,
+      osc::osc_reply,
+      osc::osc_subscribe,
+      osc::osc_broadcast,
+      osc::net_osc,
+      osc::net_http
+    ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");
 }

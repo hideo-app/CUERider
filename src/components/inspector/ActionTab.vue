@@ -199,6 +199,44 @@ function setFromTarget() {
 
     <p v-if="hasTarget(cue) || cue.type === 'wait'" class="muted small">{{ t(`transport.hint.${cue.type}` as MessageKey) }}</p>
 
+    <!-- NETWORK -->
+    <template v-if="cue.type === 'network'">
+      <div class="insp-grid">
+        <label>{{ t('net.protocol') }}</label>
+        <select v-model="cue.protocol">
+          <option value="osc">OSC (UDP)</option>
+          <option value="http">HTTP</option>
+        </select>
+        <template v-if="cue.protocol === 'osc'">
+          <label>{{ t('net.host') }}</label>
+          <div class="inline">
+            <input v-model.trim="cue.host" style="width: 150px" />
+            <span class="muted">:</span>
+            <input type="number" min="1" max="65535" v-model.number="cue.port" style="width: 80px" />
+          </div>
+          <label>{{ t('net.address') }}</label>
+          <input class="mono" v-model.trim="cue.address" placeholder="/cue/1/start" />
+          <label>{{ t('net.args') }}</label>
+          <input class="mono" v-model="cue.args" placeholder='1 0.5 "text"' />
+        </template>
+        <template v-else>
+          <label>{{ t('net.method') }}</label>
+          <select v-model="cue.method">
+            <option>GET</option>
+            <option>POST</option>
+            <option>PUT</option>
+          </select>
+          <label>URL</label>
+          <input class="mono" v-model.trim="cue.url" placeholder="http://192.168.1.10/api/…" />
+          <template v-if="cue.method !== 'GET'">
+            <label>{{ t('net.body') }}</label>
+            <textarea class="mono" v-model="cue.body" rows="4"></textarea>
+          </template>
+        </template>
+      </div>
+      <p class="muted small">{{ t('net.hint') }}</p>
+    </template>
+
     <slot name="extra"></slot>
   </div>
 </template>
