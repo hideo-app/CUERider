@@ -61,6 +61,10 @@ export interface RuntimeDeps {
   /** a top-level list cue finished playing (auto-remove) */
   played(cue: Cue): void
   notify(msg: string, cue?: Cue): void
+  /** a media / text cue started playing on air (not previews): as-run log */
+  onAir?(inst: Instance, cue: Cue): void
+  /** an instance reported by onAir is gone; `stopped` = by a stop / panic, not by its end */
+  offAir?(inst: Instance, stopped: boolean): void
   /** reactive wrapper for new instances (Vue `reactive`), identity in tests */
   track<T extends object>(o: T): T
   random?(): number
@@ -241,6 +245,10 @@ export class Runtime {
     handle
       .start()
       .then(() => {
+        if (!ctl.ended && !inst.preview && (cue.type === 'audio' || cue.type === 'video' || cue.type === 'text')) {
+          this.onAirIds.add(inst.iid)
+          this.d.onAir?.(inst, cue)
+        }
         if (this.paused && !ctl.ended) {
           handle!.pause()
           inst.state = 'paused'
@@ -459,7 +467,12 @@ export class Runtime {
     }
   }
 
+  /** instances reported to onAir and not yet to offAir */
+  private onAirIds = new Set<string>()
+
   private remove(iid: string) {
+    const ctl = this.controls.get(iid)
+    if (ctl && this.onAirIds.delete(iid)) this.d.offAir?.(ctl.inst, ctl.stopped)
     const i = this.instances.findIndex((x) => x.iid === iid)
     if (i >= 0) this.instances.splice(i, 1)
     this.controls.delete(iid)

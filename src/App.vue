@@ -24,10 +24,11 @@ import PastePropertiesDialog from './components/dialogs/PastePropertiesDialog.vu
 import SearchPalette from './components/dialogs/SearchPalette.vue'
 import RelinkDialog from './components/dialogs/RelinkDialog.vue'
 import CollectDialog from './components/dialogs/CollectDialog.vue'
+import AsRunDialog from './components/dialogs/AsRunDialog.vue'
 
 const show = useShowStore()
 const transport = useTransportStore()
-const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | null>(null)
+const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | 'asrun' | null>(null)
 const dropping = ref(false)
 const inspectorOpen = ref(true)
 
@@ -116,6 +117,9 @@ function handleHotkey(hk: string, repeat = false): boolean {
       return true
     case 'Ctrl+D':
       show.duplicateSelected()
+      return true
+    case 'Ctrl+L':
+      dialog.value = 'asrun'
       return true
     case 'Ctrl+F':
       dialog.value = 'search'
@@ -368,6 +372,7 @@ onBeforeUnmount(() => {
       <button class="ghost" :class="{ bad: show.issueCount }" @click="dialog = 'warnings'" :title="t('warn.title') + ' (Ctrl+B)'">
         {{ show.issueCount ? '✕ ' + t('footer.broken', { n: show.issueCount }) : '✓ ' + t('footer.noBroken') }}
       </button>
+      <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'">☰ {{ t('asrun.open') }}</button>
       <button class="ghost" @click="transport.resetWorkspace()" :title="t('footer.resetTitle')">↺ {{ t('footer.reset') }}</button>
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
@@ -380,6 +385,7 @@ onBeforeUnmount(() => {
     <SearchPalette v-if="dialog === 'search'" @close="dialog = null" />
     <RelinkDialog v-if="dialog === 'relink'" @close="dialog = null" />
     <CollectDialog v-if="dialog === 'collect'" @close="dialog = null" />
+    <AsRunDialog v-if="dialog === 'asrun'" @close="dialog = null" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 

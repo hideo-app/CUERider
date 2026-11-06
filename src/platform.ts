@@ -144,6 +144,51 @@ export async function openFolder(path: string): Promise<void> {
   if (isTauri) await tauriInvoke('open_folder', { path })
 }
 
+// ---------- as-run log (one file per day; localStorage in the browser) ----------
+const ASRUN_KEY = 'cuerider.asrun.'
+
+export async function asrunAppend(day: string, line: string): Promise<void> {
+  if (isTauri) return tauriInvoke('asrun_append', { day, line })
+  localStorage.setItem(ASRUN_KEY + day, (localStorage.getItem(ASRUN_KEY + day) ?? '') + line + '\n')
+}
+
+export async function asrunRead(day: string): Promise<string> {
+  if (isTauri) return tauriInvoke<string>('asrun_read', { day })
+  return localStorage.getItem(ASRUN_KEY + day) ?? ''
+}
+
+/** days with a log, newest first */
+export async function asrunDays(): Promise<string[]> {
+  if (isTauri) return tauriInvoke<string[]>('asrun_days')
+  return Object.keys(localStorage)
+    .filter((k) => k.startsWith(ASRUN_KEY))
+    .map((k) => k.slice(ASRUN_KEY.length))
+    .sort()
+    .reverse()
+}
+
+export async function asrunFolder(): Promise<string> {
+  return isTauri ? tauriInvoke<string>('asrun_folder') : ''
+}
+
+/** save a text file the operator names (desktop) or download it (browser) */
+export async function saveTextFile(text: string, suggestedName: string, ext: string): Promise<boolean> {
+  if (isTauri) {
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const path = await save({ defaultPath: suggestedName, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
+    if (!path) return false
+    const { writeTextFile } = await import('@tauri-apps/plugin-fs')
+    await writeTextFile(path, text)
+    return true
+  }
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+  a.download = suggestedName
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+  return true
+}
+
 /** `<path>.bak` (the version before the last save) as a show, if there is one */
 export async function readShowBackup(path: string): Promise<{ path: string; json: string } | null> {
   if (!isTauri) return null

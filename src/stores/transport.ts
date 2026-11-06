@@ -3,7 +3,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
 import { BUS_IDS, isGroupCue, isMediaCue } from '../types'
 import { uid } from '../utils/format'
-import { mediaUrl } from '../platform'
+import { asrunAppend, mediaUrl } from '../platform'
+import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
 import { audioEngine, keepPreloaded, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
@@ -108,6 +109,27 @@ export const useTransportStore = defineStore('transport', () => {
     return preview && settings.value.audition.enabled ? 'audition' : busOf(cue, showStore.listOfCue(cue.id))
   }
 
+  // ---------------------------------------------------------------- as-run log
+  /** instance → day file of its start record (the end goes to the same file) */
+  const asrunDayOf = new Map<string, string>()
+  /** bumped after every write: the log window refreshes */
+  const asrunVersion = ref(0)
+  let asrunChain: Promise<void> = Promise.resolve()
+  let asrunFailing = false
+  function logAsRun(day: string, r: AsRunRecord) {
+    const line = JSON.stringify(r)
+    asrunChain = asrunChain.then(async () => {
+      try {
+        await asrunAppend(day, line)
+        asrunFailing = false
+        asrunVersion.value++
+      } catch (e) {
+        if (!asrunFailing) notify(t('asrun.writeFailed', { error: String((e as Error)?.message ?? e) }))
+        asrunFailing = true
+      }
+    })
+  }
+
   /** playing video instances, to reroute them live */
   const liveVideos = new Map<string, { cueId: string; proxy: VideoProxy; o: MediaStartOptions; key: string }>()
 
@@ -162,6 +184,30 @@ export const useTransportStore = defineStore('transport', () => {
       notify(text, msg === 'fade-no-target' ? 'info' : 'error')
     },
     track: (o) => reactive(o) as typeof o,
+    onAir: (inst, cue) => {
+      const now = new Date()
+      const day = dayKey(now)
+      asrunDayOf.set(inst.iid, day)
+      const media = isMediaCue(cue)
+      logAsRun(day, {
+        k: 'start',
+        id: inst.iid,
+        t: localIso(now),
+        number: cue.number,
+        name: cue.name,
+        type: cue.type,
+        file: media ? cue.file : '',
+        fileName: media ? cue.fileName : cue.type === 'text' ? cue.text.split(/\r?\n/)[0] : '',
+        list: showStore.listOfCue(cue.id)?.name ?? '',
+        show: showStore.show.name,
+      })
+    },
+    offAir: (inst, stopped) => {
+      const day = asrunDayOf.get(inst.iid)
+      if (!day) return
+      asrunDayOf.delete(inst.iid)
+      logAsRun(day, { k: 'end', id: inst.iid, t: localIso(new Date()), played: Math.round(inst.elapsed * 10) / 10, how: stopped ? 'stop' : 'end' })
+    },
   })
   runtime.onChange = () => version.value++
 
@@ -436,6 +482,7 @@ export const useTransportStore = defineStore('transport', () => {
     allPaused,
     notify,
     isLoaded,
+    asrunVersion,
     go,
     triggerCue,
     releaseCue,

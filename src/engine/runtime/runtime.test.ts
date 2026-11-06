@@ -38,6 +38,8 @@ let handles: Map<string, FakeMedia>
 let played: string[]
 /** cue name → started as a preview */
 let previews: Record<string, boolean>
+/** as-run events: "+A" on air, "-A" ended, "-A!" stopped */
+let onAir: string[]
 let rt: Runtime
 let currentSettings: ReturnType<typeof defaultSettings>
 const settings = () => currentSettings
@@ -51,6 +53,7 @@ function setup(cues: Cue[], cart: Cue[] = []) {
   started = []
   played = []
   previews = {}
+  onAir = []
   handles = new Map()
   currentSettings = { ...defaultSettings(), transition: 'overlap' }
   const settings = currentSettings
@@ -60,6 +63,8 @@ function setup(cues: Cue[], cart: Cue[] = []) {
     isArmed: (c) => c.armed,
     targetOf: (c) => ('targetId' in c ? c.targetId : ''),
     settings: () => settings,
+    onAir: (inst) => onAir.push('+' + inst.name),
+    offAir: (inst, stopped) => onAir.push('-' + inst.name + (stopped ? '!' : '')),
     createHandle: (cue, iid, opts) => {
       started.push(cue.name)
       previews[cue.name] = opts.preview
@@ -98,6 +103,21 @@ describe('preview', () => {
     rt.trigger(l.cues[1], 'go')
     await advance(10)
     expect(previews).toEqual({ A: true, B: true, C: false })
+  })
+})
+
+describe('as-run hooks', () => {
+  it('reports media going on air and leaving, but not previews or other cues', async () => {
+    const l = setup([audio('A', 1, { continueMode: 'auto-continue' }), make('wait', 'W', { duration: 1 }), audio('B', 5), audio('P', 1)])
+    rt.trigger(l.cues[0], 'go')
+    rt.trigger(l.cues[3], 'preview')
+    await advance(1100)
+    expect(onAir).toEqual(['+A', '-A'])
+    const b = rt.trigger(l.cues[2], 'go')!
+    await advance(10)
+    rt.stop(b.iid, 0)
+    await advance(10)
+    expect(onAir).toEqual(['+A', '-A', '+B', '-B!'])
   })
 })
 

@@ -21,6 +21,7 @@ fn quit_app(app: tauri::AppHandle) {
 mod media;
 mod obs;
 mod osc;
+mod asrun;
 mod mediafiles;
 mod showfile;
 
@@ -118,7 +119,11 @@ pub fn run() {
       showfile::open_backup_folder,
       mediafiles::find_files,
       mediafiles::copy_media,
-      mediafiles::open_folder
+      mediafiles::open_folder,
+      asrun::asrun_append,
+      asrun::asrun_read,
+      asrun::asrun_days,
+      asrun::asrun_folder
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");
