@@ -47,6 +47,8 @@ const migrateNames = () => ({ cueName: defaultCueName, list: t('list.defaultName
 
 export type EditMode = 'edit' | 'show'
 export type SelectMode = 'single' | 'toggle' | 'range'
+/** cue list cells editable in place */
+export type InlineField = 'number' | 'name' | 'preWait' | 'duration' | 'postWait'
 
 export const useShowStore = defineStore('show', () => {
   const show = ref<Show>(emptyShow({ show: t('show.defaultName'), list: t('list.defaultName'), cart: t('cart.defaultName') }))
@@ -575,6 +577,23 @@ export const useShowStore = defineStore('show', () => {
     } else selectedIds.value = [id]
   }
 
+  /** show a cue found by search: its list becomes active, its groups open, it gets selected */
+  function reveal(id: string, withPlayhead = false) {
+    const list = listOfCue(id)
+    if (!list) return
+    if (list.id !== show.value.activeListId) setActiveList(list.id)
+    let loc = tree.locate(list.cues, id)
+    while (loc?.parent) {
+      loc.parent.collapsed = false
+      loc = tree.locate(list.cues, loc.parent.id)
+    }
+    selectedIds.value = [id]
+    if (withPlayhead && list.kind === 'list') list.playheadId = id
+  }
+
+  /** cell being edited in the cue list (double-click / F2); null = none */
+  const inlineEdit = ref<{ id: string; field: InlineField } | null>(null)
+
   function moveSelection(delta: number) {
     const flat = rows.value.map((r) => r.cue.id)
     if (!flat.length) return
@@ -897,6 +916,8 @@ export const useShowStore = defineStore('show', () => {
     moveInCart,
     resizeCart,
     select,
+    reveal,
+    inlineEdit,
     moveSelection,
     setPlayhead,
     movePlayhead,

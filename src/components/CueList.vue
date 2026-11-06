@@ -81,13 +81,16 @@ function copyToClipboard(cut: boolean) {
   if (text) navigator.clipboard?.writeText(text).catch(() => {})
 }
 
-// keep playhead row visible
+// keep the playhead row and a single selected row (arrows, search) visible
+async function scrollToRow(id: string | null | undefined) {
+  if (!id) return
+  await nextTick()
+  body.value?.querySelector(`tr[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })
+}
+watch(() => show.playheadId, scrollToRow)
 watch(
-  () => show.playheadId,
-  async (id) => {
-    await nextTick()
-    body.value?.querySelector(`tr[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })
-  },
+  () => (show.selectedIds.length === 1 ? show.selectedIds[0] : null),
+  scrollToRow,
 )
 </script>
 
@@ -354,6 +357,16 @@ table :deep(.c-cont) {
 table :deep(.c-key) {
   width: 64px;
   text-align: center;
+}
+tbody :deep(.cell-edit) {
+  width: 100%;
+  height: 24px;
+  padding: 1px 5px;
+  font-size: inherit;
+  text-align: inherit;
+}
+tbody :deep(.cell-edit.name-edit) {
+  width: calc(100% - var(--depth) * 18px - 30px);
 }
 tbody :deep(.badge) {
   margin-left: 6px;

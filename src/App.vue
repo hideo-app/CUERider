@@ -21,10 +21,11 @@ import RenumberDialog from './components/dialogs/RenumberDialog.vue'
 import WarningsDialog from './components/dialogs/WarningsDialog.vue'
 import LoadToTimeDialog from './components/dialogs/LoadToTimeDialog.vue'
 import PastePropertiesDialog from './components/dialogs/PastePropertiesDialog.vue'
+import SearchPalette from './components/dialogs/SearchPalette.vue'
 
 const show = useShowStore()
 const transport = useTransportStore()
-const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | null>(null)
+const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | null>(null)
 const dropping = ref(false)
 const inspectorOpen = ref(true)
 
@@ -113,6 +114,12 @@ function handleHotkey(hk: string, repeat = false): boolean {
       return true
     case 'Ctrl+D':
       show.duplicateSelected()
+      return true
+    case 'Ctrl+F':
+      dialog.value = 'search'
+      return true
+    case 'F2':
+      if (show.canEdit && show.selectedIds.length === 1 && !show.isCart) show.inlineEdit = { id: show.selectedIds[0], field: 'name' }
       return true
     case 'Ctrl+Shift+V':
       if (show.canEdit && show.selectedIds.length) dialog.value = 'pasteProps'
@@ -358,6 +365,7 @@ onBeforeUnmount(() => {
     <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" />
     <LoadToTimeDialog v-if="dialog === 'loadTime'" @close="dialog = null" />
     <PastePropertiesDialog v-if="dialog === 'pasteProps'" @close="dialog = null" />
+    <SearchPalette v-if="dialog === 'search'" @close="dialog = null" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 

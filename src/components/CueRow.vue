@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
-import { computed } from 'vue'
-import { useShowStore, cueTypeLabel } from '../stores/show'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useShowStore, cueTypeLabel, type InlineField } from '../stores/show'
 import { instanceProgress, useTransportStore } from '../stores/transport'
 import type { Cue } from '../types'
 import { hasTarget, isGroupCue, isMediaCue, mediaLength } from '../types'
-import { formatTime } from '../utils/format'
+import { formatTime, parseTime } from '../utils/format'
 import { TYPE_ICON } from '../utils/cueIcons'
 import { t, type MessageKey } from '../i18n'
 
@@ -98,6 +98,88 @@ function onRowDown(e: MouseEvent) {
   if (e.button === 0 && !onControl) emit('rowPress', e, !mod && props.selected)
 }
 
+// ---------- editing a cell in place (double-click, F2 for the name) ----------
+const editing = computed<InlineField | null>(() => (show.inlineEdit?.id === props.cue.id ? show.inlineEdit.field : null))
+const draft = ref('')
+const editInput = ref<HTMLInputElement>()
+
+const FIELDS: InlineField[] = ['number', 'name', 'preWait', 'duration', 'postWait']
+function canEditField(f: InlineField): boolean {
+  const c = props.cue
+  if (!props.editable) return false
+  if (f === 'duration') return c.type === 'wait' || c.type === 'fade' || c.type === 'text'
+  if (f === 'postWait') return c.continueMode === 'auto-continue' && show.activeList.kind === 'list'
+  return true
+}
+
+function startEdit(f: InlineField) {
+  if (canEditField(f)) show.inlineEdit = { id: props.cue.id, field: f }
+}
+
+function initial(f: InlineField): string {
+  const c = props.cue
+  if (f === 'number') return c.number
+  if (f === 'name') return c.name
+  if (f === 'duration') return 'duration' in c ? formatTime(c.duration) : ''
+  return formatTime(c[f])
+}
+
+watch(
+  editing,
+  async (f) => {
+    if (!f) return
+    draft.value = initial(f)
+    await nextTick()
+    editInput.value?.focus()
+    editInput.value?.select()
+  },
+  { immediate: true },
+)
+
+/** writes the draft; false = refused (number already used) */
+function apply(f: InlineField): boolean {
+  const c = props.cue
+  const v = draft.value
+  if (f === 'number') {
+    const n = v.trim()
+    if (show.isNumberTaken(n, c.id)) {
+      show.lastError = `${n}: ${t('insp.numberTaken')}`
+      return false
+    }
+    c.number = n
+  } else if (f === 'name') c.name = v
+  else {
+    const sec = Math.max(0, parseTime(v || '0'))
+    if (f === 'duration') {
+      if ('duration' in c) c.duration = sec
+    } else c[f] = sec
+  }
+  return true
+}
+
+/** blur of the cell `f`: ignored once that cell is no longer the one being edited (Esc, Tab) */
+function commit(f: InlineField) {
+  if (editing.value !== f) return
+  apply(f)
+  show.inlineEdit = null
+}
+
+function onEditKey(e: KeyboardEvent) {
+  const f = editing.value
+  if (!f) return
+  if (e.key === 'Enter') commit(f)
+  else if (e.key === 'Escape') show.inlineEdit = null
+  else if (e.key === 'Tab') {
+    // Tab / Shift+Tab: save and edit the next / previous cell of this row
+    e.preventDefault()
+    if (!apply(f)) return
+    const order = e.shiftKey ? [...FIELDS].reverse() : FIELDS
+    const next = order.slice(order.indexOf(f) + 1).find(canEditField)
+    show.inlineEdit = next ? { id: props.cue.id, field: next } : null
+  } else return
+  e.stopPropagation()
+}
+
 function toggleCollapse() {
   if (isGroupCue(props.cue)) props.cue.collapsed = !props.cue.collapsed
 }
@@ -129,34 +211,43 @@ function toggleCollapse() {
     <td class="c-st">
       <span v-if="status" :class="'st ' + status.cls" :title="status.title">{{ status.icon }}</span>
     </td>
-    <td class="c-num mono">{{ cue.number }}</td>
+    <td class="c-num mono" @dblclick.stop="startEdit('number')">
+      <input v-if="editing === 'number'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('number')" @keydown="onEditKey" />
+      <template v-else>{{ cue.number }}</template>
+    </td>
     <td class="c-type" :title="cueTypeLabel(cue.type)">{{ TYPE_ICON[cue.type] }}</td>
     <td class="c-name">
       <span class="indent"></span>
       <button v-if="isGroupCue(cue)" class="chev" @mousedown.stop @click.stop="toggleCollapse" :title="t('list.collapse')">
         {{ cue.collapsed ? '▸' : '▾' }}
       </button>
-      <span>{{ cue.name }}</span>
+      <input v-if="editing === 'name'" ref="editInput" v-model="draft" class="cell-edit name-edit" @blur="commit('name')" @keydown="onEditKey" />
+      <span v-else @dblclick.stop="startEdit('name')">{{ cue.name }}</span>
       <span v-if="isMediaCue(cue) && cue.playCount !== 1" class="badge" :title="t('insp.playCount')">⟲{{ cue.playCount === 0 ? '' : cue.playCount }}</span>
       <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')">⏰ {{ cue.triggers.wallClock.time }}</span>
       <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI">🎹</span>
       <span v-if="cue.notes" class="badge" :title="cue.notes">ⓘ</span>
     </td>
     <td class="c-target muted">{{ targetText }}</td>
-    <td class="c-time mono muted">{{ cue.preWait ? formatTime(cue.preWait) : '' }}</td>
-    <td class="c-time mono">
-      <template v-if="remaining !== null">-{{ formatTime(remaining) }}</template>
+    <td class="c-time mono muted" @dblclick.stop="startEdit('preWait')">
+      <input v-if="editing === 'preWait'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('preWait')" @keydown="onEditKey" />
+      <template v-else>{{ cue.preWait ? formatTime(cue.preWait) : '' }}</template>
+    </td>
+    <td class="c-time mono" @dblclick="canEditField('duration') && ($event.stopPropagation(), startEdit('duration'))">
+      <input v-if="editing === 'duration'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('duration')" @keydown="onEditKey" />
+      <template v-else-if="remaining !== null">-{{ formatTime(remaining) }}</template>
       <template v-else-if="infinite">∞</template>
       <template v-else>{{ duration ? formatTime(duration) : '' }}</template>
     </td>
-    <td class="c-time mono muted">
-      {{
+    <td class="c-time mono muted" @dblclick="canEditField('postWait') && ($event.stopPropagation(), startEdit('postWait'))">
+      <input v-if="editing === 'postWait'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('postWait')" @keydown="onEditKey" />
+      <template v-else>{{
         cue.continueMode === 'auto-continue' && cue.postWait
           ? formatTime(cue.postWait)
           : cue.continueMode === 'auto-follow' && duration
             ? formatTime(duration)
             : ''
-      }}
+      }}</template>
     </td>
     <td class="c-cont" :title="contTitle(cue.continueMode)">{{ CONT_ICON[cue.continueMode] }}</td>
     <td class="c-key"><kbd v-if="cue.triggers.hotkey">{{ cue.triggers.hotkey }}</kbd></td>
