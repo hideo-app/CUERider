@@ -14,7 +14,7 @@ import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
 import { BUS_IDS, type BusId, type MidiTrigger, type NativeRouting } from '../types'
-import { nativeAudio } from '../engine/nativeAudio'
+import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
 const emit = defineEmits<{ close: []; open: [dialog: 'relink' | 'collect'] }>()
@@ -72,15 +72,30 @@ function channelOptions(r: NativeRouting) {
   if (!r.outMono && r.outStart % 2) out.unshift({ value: 's' + r.outStart, label: t('settings.channelsPair', { a: r.outStart + 1, b: r.outStart + 2 }) })
   return out
 }
-/** device status of a bus, one fact per line */
+/** what belongs to the bus itself: its device failing, the last GO-to-sound time */
 function statusOf(id: EngineBusId): string[] {
   const d = native.info.status.find((x) => x.buses.includes(id))
-  if (!d) return []
-  if (!d.ok) return [t('settings.deviceError', { error: d.error })]
-  const lines = [t('settings.deviceStatus', { rate: d.rate / 1000, frames: d.bufferFrames }), t('settings.outLatency', { out: d.latencyMs.toFixed(1) })]
+  if (d && !d.ok) return [t('settings.deviceError', { error: d.error })]
   const go = native.info.startLatency[id]
-  if (go) lines.push(t('settings.goLatency', { ms: go.toFixed(1) }))
-  return lines
+  return go ? [t('settings.goLatency', { ms: go.toFixed(1) })] : []
+}
+
+// ---------- devices in use: one row per open device, block size for ASIO ----------
+function busLabel(id: string): string {
+  return id === 'audition' ? t('audition.name') : show.busName(id as BusId)
+}
+function deviceLabel(d: NativeDeviceStatus): string {
+  if (d.ok) return d.name
+  // a device that did not open: its name from the list, or from its id
+  return native.info.devices.find((x) => x.id === d.device)?.name ?? (d.device.replace(/^[^:]*:/, '') || t('device.systemDefault'))
+}
+const deviceRows = computed(() => [...native.info.status].sort((a, b) => Number(b.ok) - Number(a.ok) || a.host.localeCompare(b.host)))
+function bufferOf(device: string): number {
+  return s.value.audioBuffers[device] ?? 0
+}
+function setBuffer(device: string, frames: number) {
+  if (frames > 0) s.value.audioBuffers[device] = frames
+  else delete s.value.audioBuffers[device]
 }
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
 
@@ -187,12 +202,6 @@ function onToggle(sec: Section, e: Event) {
               <option value="web">{{ t('settings.engineWeb') }}</option>
             </select>
           </label>
-          <label v-if="nativeOn">
-            <span class="muted">{{ t('settings.buffer') }}</span>
-            <select v-model.number="s.audioBuffer">
-              <option v-for="b in BUFFERS" :key="b" :value="b">{{ b ? t('settings.bufferFrames', { n: b }) : t('settings.bufferDefault') }}</option>
-            </select>
-          </label>
           <span class="muted small hint">{{ t('settings.engineHint') }}</span>
         </div>
         <div class="buses">
@@ -221,6 +230,32 @@ function onToggle(sec: Section, e: Event) {
           </template>
         </div>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
+        <div v-if="nativeOn && deviceRows.length" class="devices">
+          <span class="th">{{ t('settings.devicesInUse') }}</span>
+          <span class="th">{{ t('settings.buffer') }}</span>
+          <span class="th"></span>
+          <template v-for="d in deviceRows" :key="d.device + d.ok">
+            <div class="dev-name">
+              <span class="host mono">{{ d.host }}</span>
+              <span class="col">
+                <span class="name" :class="{ bad: !d.ok }">{{ deviceLabel(d) }}</span>
+                <span class="muted small">{{ d.buses.filter((b) => b !== 'audition' || s.audition.enabled).map(busLabel).join(', ') }}</span>
+              </span>
+            </div>
+            <select v-if="d.host === 'ASIO'" :title="t('settings.bufferHint')" :value="bufferOf(d.device)" @change="setBuffer(d.device, Number(($event.target as HTMLSelectElement).value))">
+              <option v-for="b in BUFFERS" :key="b" :value="b">{{ b ? t('settings.bufferFrames', { n: b }) : t('settings.bufferDefault') }}</option>
+            </select>
+            <span v-else class="muted small">{{ d.ok ? t('settings.bufferFixed', { n: d.bufferFrames }) : '—' }}</span>
+            <span class="muted small mono dev-status">
+              <template v-if="d.ok">
+                <span>{{ t('settings.deviceSpec', { rate: d.rate / 1000, ch: d.channels }) }}</span>
+                <span>{{ t('settings.deviceBlock', { frames: d.bufferFrames, ms: ((d.bufferFrames / d.rate) * 1000).toFixed(1) }) }}</span>
+                <span>{{ t('settings.outLatency', { out: d.latencyMs.toFixed(1) }) }}</span>
+              </template>
+              <span v-else class="bad">{{ t('settings.deviceError', { error: d.error }) }}</span>
+            </span>
+          </template>
+        </div>
         <div class="audition">
           <label class="check"><input type="checkbox" v-model="s.audition.enabled" /> {{ t('audition.enable') }}</label>
           <div v-if="s.audition.enabled" class="audition-row">
@@ -497,6 +532,49 @@ details > :not(summary) {
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
+/* devices in use: name, block size, status */
+.devices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px minmax(0, 200px);
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.dev-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.dev-name .col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.dev-name .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-2);
+}
+.dev-status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.35;
+}
+.bad {
+  color: var(--warn);
+}
 /* outputs: one row per bus */
 .buses {
   display: grid;
@@ -515,6 +593,15 @@ details > :not(summary) {
   }
   .bus-info {
     grid-column: 2;
+  }
+  .devices {
+    grid-template-columns: minmax(0, 1fr) 140px;
+  }
+  .devices .th:nth-child(3) {
+    display: none;
+  }
+  .dev-status {
+    grid-column: 1 / -1;
   }
 }
 .th {

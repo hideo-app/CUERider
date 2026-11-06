@@ -2,7 +2,7 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { CUE_TYPES, isBusId, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { BUS_IDS, CUE_TYPES, isBusId, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
 import { createCue, createList, defaultSettings, type NameFn } from './factory'
 import { uid } from '../utils/format'
 
@@ -101,7 +101,14 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   }
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
   if (settings.audioEngine !== 'native' && settings.audioEngine !== 'web') settings.audioEngine = 'native'
-  if (!Number.isFinite(settings.audioBuffer) || settings.audioBuffer < 0) settings.audioBuffer = 0
+  // block size: per ASIO device (was one value for the whole engine)
+  const oldBuffer = Number(settingsRaw.audioBuffer)
+  delete (settings as unknown as Raw).audioBuffer
+  if (!isObj(settings.audioBuffers)) settings.audioBuffers = {}
+  for (const [k, v] of Object.entries(settings.audioBuffers)) if (!(Number.isFinite(v) && v > 0)) delete settings.audioBuffers[k]
+  if (oldBuffer > 0)
+    for (const r of [...BUS_IDS.map((id) => settings.buses[id]), settings.audition])
+      if (/^asio:/i.test(r.nativeDevice) && !settings.audioBuffers[r.nativeDevice]) settings.audioBuffers[r.nativeDevice] = oldBuffer
   if (settings.videoTarget !== 'window' && settings.videoTarget !== 'obs') settings.videoTarget = 'window'
   if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !isBusId(settings.videoBus)) settings.videoBus = 'auto'
 

@@ -101,8 +101,10 @@ pub struct BusConfig {
 #[serde(rename_all = "camelCase")]
 pub struct EngineConfig {
   pub enabled: bool,
-  /// frames per callback (0 = driver default)
-  pub buffer_frames: u32,
+  /// frames per callback for each ASIO device id (missing / 0 = driver default).
+  /// WASAPI shared mode has no say: Windows sets the period
+  #[serde(default)]
+  pub buffers: HashMap<String, u32>,
   pub buses: Vec<BusConfig>,
 }
 
@@ -112,11 +114,15 @@ pub struct DeviceStatus {
   /// requested id ('' = default)
   pub device: String,
   pub name: String,
+  /// driver type: "WASAPI", "ASIO"
+  pub host: String,
   pub ok: bool,
   pub error: String,
   pub rate: u32,
   pub channels: u16,
+  /// frames per callback in use, and the size asked for (0 = driver default)
   pub buffer_frames: u32,
+  pub asked_frames: u32,
   /// callback → speaker, as reported by the driver
   pub latency_ms: f64,
   pub buses: Vec<String>,
@@ -163,6 +169,12 @@ fn is_asio_device(id: &str) -> bool {
   cpal::DeviceId::from_str(id).is_ok_and(|d| is_asio(d.0))
 }
 
+/// "WASAPI" / "ASIO" for a device id ('' = the system host)
+fn host_label(id: &str) -> String {
+  let host = cpal::DeviceId::from_str(id).map(|d| d.0).unwrap_or_else(|_| cpal::default_host().id());
+  host.name().to_uppercase()
+}
+
 // ------------------------------------------------------------------ control thread
 
 enum Ctl {
@@ -180,6 +192,8 @@ struct OpenStream {
   name: String,
   rate: u32,
   channels: u16,
+  /// block size asked for when it was opened (0 = driver default)
+  asked: u32,
   buffer: Arc<AtomicU32>,
   latency_us: Arc<AtomicU64>,
   _stream: cpal::Stream,
@@ -315,6 +329,33 @@ impl Control {
     out
   }
 
+  /// block size wanted for a device: only ASIO drivers take one
+  fn wanted_buffer(&self, requested: &str) -> u32 {
+    if is_asio_device(requested) {
+      self.config.buffers.get(requested).copied().unwrap_or(0)
+    } else {
+      0
+    }
+  }
+
+  /// closes the streams whose block size no longer matches the config (reopened by `apply`)
+  fn drop_resized(&mut self) {
+    let stale: Vec<u32> = self.streams.iter().filter(|s| s.asked != self.wanted_buffer(&s.requested)).map(|s| s.serial).collect();
+    if stale.is_empty() {
+      return;
+    }
+    // an ASIO driver keeps the buffers it was prepared with: it is let go and loaded again
+    if self.streams.iter().any(|s| stale.contains(&s.serial) && is_asio_device(&s.resolved)) {
+      self.asio_device = None;
+    }
+    for b in self.shared.buses.iter() {
+      if stale.contains(&b.stream.load(Ordering::Relaxed)) {
+        b.stream.store(0, Ordering::Relaxed);
+      }
+    }
+    self.streams.retain(|s| !stale.contains(&s.serial));
+  }
+
   fn open(&mut self, requested: &str) -> Result<usize, String> {
     // a device already open is reused without looking it up again (an ASIO lookup loads drivers)
     if let Some(i) = self.streams.iter().position(|s| s.requested == requested || (!requested.is_empty() && s.resolved == requested)) {
@@ -337,8 +378,9 @@ impl Control {
     }
     let def = device.default_output_config().map_err(|e| e.to_string())?;
     let mut config = def.config();
-    if self.config.buffer_frames > 0 {
-      config.buffer_size = cpal::BufferSize::Fixed(self.config.buffer_frames);
+    let asked = self.wanted_buffer(requested);
+    if asked > 0 {
+      config.buffer_size = cpal::BufferSize::Fixed(asked);
     }
     self.next_serial += 1;
     let serial = self.next_serial;
@@ -361,7 +403,7 @@ impl Control {
     let stream = match build(&config) {
       Ok(s) => s,
       Err(e) if config.buffer_size != cpal::BufferSize::Default => {
-        log::warn!("buffer {}: {e}, using the default", self.config.buffer_frames);
+        log::warn!("buffer {asked}: {e}, using the default");
         config.buffer_size = cpal::BufferSize::Default;
         build(&config)?
       }
@@ -375,6 +417,7 @@ impl Control {
       name: device_name(&device),
       rate: config.sample_rate,
       channels: config.channels,
+      asked,
       buffer,
       latency_us: latency,
       _stream: stream,
@@ -431,11 +474,13 @@ impl Control {
       .map(|s| DeviceStatus {
         device: s.requested.clone(),
         name: s.name.clone(),
+        host: host_label(&s.resolved),
         ok: true,
         error: String::new(),
         rate: s.rate,
         channels: s.channels,
         buffer_frames: s.buffer.load(Ordering::Relaxed),
+        asked_frames: s.asked,
         latency_ms: s.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
         buses: self
           .shared
@@ -451,11 +496,13 @@ impl Control {
       out.push(DeviceStatus {
         device: dev.clone(),
         name: dev.clone(),
+        host: host_label(dev),
         ok: false,
         error: e.clone(),
         rate: 0,
         channels: 0,
         buffer_frames: 0,
+        asked_frames: self.wanted_buffer(dev),
         latency_ms: 0.0,
         buses: self.config.buses.iter().filter(|b| &b.device == dev).map(|b| b.bus.clone()).collect(),
       });
@@ -477,14 +524,9 @@ impl Control {
     loop {
       match rx.recv_timeout(Duration::from_millis(500)) {
         Ok(Ctl::Configure(cfg, done)) => {
-          // a new buffer size needs new streams
-          if cfg.buffer_frames != self.config.buffer_frames {
-            for b in self.shared.buses.iter() {
-              b.stream.store(0, Ordering::Relaxed);
-            }
-            self.streams.clear();
-          }
+          // a device given a new block size is reopened (the others keep playing)
           self.config = cfg;
+          self.drop_resized();
           self.apply();
           retry_at = self.retry_time(2);
           let _ = done.send(());
@@ -896,10 +938,10 @@ mod tests {
     .unwrap();
     assert!(matches!(f, Op::Fade { spec } if spec.level == Some(-10.0) && spec.pan.is_none() && spec.relative));
     let c: EngineConfig = serde_json::from_str(
-      r#"{"enabled":true,"bufferFrames":128,"buses":[{"bus":"queue","device":"","outStart":2,"mono":false,"volumeDb":0}]}"#,
+      r#"{"enabled":true,"buffers":{"asio:Studio USB ASIO Driver":128},"buses":[{"bus":"queue","device":"","outStart":2,"mono":false,"volumeDb":0}]}"#,
     )
     .unwrap();
-    assert_eq!((c.buffer_frames, c.buses[0].out_start), (128, 2));
+    assert_eq!((c.buffers["asio:Studio USB ASIO Driver"], c.buses[0].out_start), (128, 2));
     let p: Vec<PrepItem> =
       serde_json::from_str(r#"[{"bus":"queue","path":"x.mp3","plan":{"startAt":0,"endAt":12.5,"slices":[],"firstSlicePlayCount":1,"playCount":1}}]"#).unwrap();
     assert_eq!(p[0].plan.end_at, 12.5);
@@ -930,10 +972,14 @@ mod tests {
       .ok()
       .map(|n| devices.iter().find(|d| d.name.contains(&n)).unwrap_or_else(|| panic!("no device matching {n}")).id.clone())
       .unwrap_or_default();
-    let buffer_frames = std::env::var("CUERIDER_TEST_BUFFER").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
+    let buffer_frames: u32 = std::env::var("CUERIDER_TEST_BUFFER").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
     let out_start = std::env::var("CUERIDER_TEST_OUT").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
-    let cfg = EngineConfig { enabled: true, buffer_frames, buses: vec![BusConfig { bus: "queue".into(), device, out_start, mono: false, volume_db: 0.0 }] };
-    let status = engine.configure(cfg);
+    let config = |frames: u32| EngineConfig {
+      enabled: true,
+      buffers: HashMap::from([(device.clone(), frames)]),
+      buses: vec![BusConfig { bus: "queue".into(), device: device.clone(), out_start, mono: false, volume_db: 0.0 }],
+    };
+    let status = engine.configure(config(buffer_frames));
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");
     let plain = PlanSpec::plain(0.0, 0.0);
     // prepared start: the ring is full before GO
@@ -958,9 +1004,11 @@ mod tests {
     thread::sleep(Duration::from_millis(700));
     engine.control(2, Op::Devamp { whole: false }).unwrap();
     thread::sleep(Duration::from_millis(900));
+    // the bus under test (the other buses, not configured, open the system default)
+    let ours = |st: &[DeviceStatus]| st.iter().find(|d| d.ok && d.buses.contains(&"queue".to_string())).cloned().expect("queue device open");
     let st = engine.status.lock().unwrap().clone();
-    let d = st.iter().find(|d| d.ok).unwrap();
-    println!("device {} · {} Hz · {} ch · block {} · output latency {:.1} ms", d.name, d.rate, d.channels, d.buffer_frames, d.latency_ms);
+    let d = ours(&st);
+    println!("device {} ({}) · {} Hz · {} ch · block {} (asked {}) · output latency {:.1} ms", d.name, d.host, d.rate, d.channels, d.buffer_frames, d.asked_frames, d.latency_ms);
     let l = last.lock().unwrap();
     let ended = l.iter().find(|v| v.0 == 1 && v.1 == "ended").expect("voice 1 did not end");
     println!("played {:.3} s · GO → output {:.2} ms", ended.2, ended.3);
@@ -972,5 +1020,18 @@ mod tests {
     let passes = looped.2 / 0.2;
     assert!((passes - passes.round()).abs() < 0.03 && passes >= 3.0, "{}", looped.2);
     assert_eq!(looped.4, 1);
+    drop(l);
+
+    // a new block size reopens the device (ASIO only: WASAPI keeps the Windows period)
+    if buffer_frames > 0 && d.host == "ASIO" {
+      let d = ours(&engine.configure(config(buffer_frames * 2)));
+      assert_eq!(d.asked_frames, buffer_frames * 2);
+      engine.play(req(3, PlanSpec::plain(0.0, 0.0))).unwrap();
+      thread::sleep(Duration::from_millis(1100));
+      let d = ours(&engine.status.lock().unwrap());
+      println!("reopened: block {} (asked {}) · output latency {:.1} ms", d.buffer_frames, d.asked_frames, d.latency_ms);
+      assert_eq!(d.buffer_frames, buffer_frames * 2);
+      assert!(last.lock().unwrap().iter().any(|v| v.0 == 3 && v.1 == "ended"), "voice 3 did not play");
+    }
   }
 }

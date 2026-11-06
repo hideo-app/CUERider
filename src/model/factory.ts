@@ -27,7 +27,7 @@ export function defaultSettings(): ShowSettings {
     buses: Object.fromEntries(BUS_IDS.map((id) => [id, { deviceId: '', volume: 0, name: '', ...defaultRouting() }])) as Record<(typeof BUS_IDS)[number], BusSettings>,
     audition: { enabled: false, deviceId: '', volume: 0, ...defaultRouting() },
     audioEngine: 'native',
-    audioBuffer: 0,
+    audioBuffers: {},
     loudnessTarget: -23,
     loudnessAuto: true,
     transition: 'crossfade',

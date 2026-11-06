@@ -522,7 +522,7 @@ export const useTransportStore = defineStore('transport', () => {
     const ids: EngineBusId[] = [...BUS_IDS, 'audition']
     return {
       enabled: settings.value.audioEngine === 'native',
-      bufferFrames: settings.value.audioBuffer,
+      buffers: { ...settings.value.audioBuffers },
       buses: ids.map((id) => {
         const r = routingOf(id)
         return { bus: id, device: r.nativeDevice, outStart: r.outStart, mono: r.outMono, volumeDb: r.volume }

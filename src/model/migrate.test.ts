@@ -107,6 +107,25 @@ describe('migrateShow', () => {
     expect((s.lists[0].cues[0] as AudioCue).bus).toBe('auto')
   })
 
+  it('moves the old engine-wide block size to the ASIO devices in use', () => {
+    const s = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [],
+        settings: {
+          audioBuffer: 128,
+          audioBuffers: { 'asio:Old': 0 },
+          buses: { queue: { nativeDevice: 'asio:Studio USB ASIO Driver' }, bus2: { nativeDevice: 'wasapi:{abc}' } },
+        },
+      },
+      names,
+    )
+    expect(s.settings.audioBuffers).toEqual({ 'asio:Studio USB ASIO Driver': 128 })
+    expect('audioBuffer' in s.settings).toBe(false)
+  })
+
   it('rejects other files', () => {
     expect(() => migrateShow({ foo: 1 }, names)).toThrow()
   })

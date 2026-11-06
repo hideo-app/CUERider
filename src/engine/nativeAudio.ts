@@ -32,13 +32,18 @@ export function isAsioDevice(d: Pick<NativeDevice, 'host'>): boolean {
 }
 
 export interface NativeDeviceStatus {
+  /** the id the buses ask for ('' = system default) */
   device: string
   name: string
+  /** "WASAPI" / "ASIO" */
+  host: string
   ok: boolean
   error: string
   rate: number
   channels: number
+  /** frames per block in use, and the size asked for (0 = driver default) */
   bufferFrames: number
+  askedFrames: number
   latencyMs: number
   buses: string[]
 }
@@ -53,7 +58,8 @@ export interface NativeBusConfig {
 
 export interface NativeConfig {
   enabled: boolean
-  bufferFrames: number
+  /** ASIO device id → frames per block (missing = driver default) */
+  buffers: Record<string, number>
   buses: NativeBusConfig[]
 }
 

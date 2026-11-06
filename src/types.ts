@@ -425,8 +425,11 @@ export interface ShowSettings {
   buses: Record<BusId, BusSettings>
   audition: AuditionSettings
   audioEngine: AudioEngineKind
-  /** native engine: frames per audio block (0 = driver default) */
-  audioBuffer: number
+  /**
+   * native engine: frames per audio block of each ASIO device (native device id → frames;
+   * missing = driver default). WASAPI devices have none: Windows sets their period
+   */
+  audioBuffers: Record<string, number>
   /** LUFS that "Normalize" brings media cues to (through their trim) */
   loudnessTarget: number
   /** measure the loudness of media files as they are added */
