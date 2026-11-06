@@ -57,6 +57,13 @@ pub fn run() {
       app.manage(osc::OscState::default());
       Ok(())
     })
+    // the output window only hides when closed (it is reused), so it would keep the
+    // process alive with no visible window: closing the main window quits the app
+    .on_window_event(|window, event| {
+      if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+        window.app_handle().exit(0);
+      }
+    })
     .invoke_handler(tauri::generate_handler![
       obs::obs_server_port,
       media::waveform_peaks,
