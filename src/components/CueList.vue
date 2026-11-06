@@ -192,9 +192,14 @@ watch(
   padding-top: 4px;
   padding-bottom: 4px;
 }
-.toolbar button {
-  padding: 3px 8px;
+.toolbar button,
+.toolbar :deep(.menu-root > button) {
+  /* one height for every toolbar button: labelled, icon-only and the "More" menu */
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 8px;
   font-size: 12px;
+  line-height: 1;
 }
 .toggle.on {
   background: rgba(0, 144, 255, 0.2);
@@ -431,8 +436,9 @@ tbody :deep(.cell-edit.name-edit) {
   .toolbar .count {
     display: none;
   }
-  .toolbar button {
-    padding: 3px 5px;
+  .toolbar button,
+  .toolbar :deep(.menu-root > button) {
+    padding: 0 5px;
   }
   .toolbar .sep {
     margin: 0 1px;
@@ -443,8 +449,9 @@ tbody :deep(.cell-edit.name-edit) {
   .toolbar .lbl {
     display: none;
   }
-  .toolbar button {
-    padding: 3px 6px;
+  .toolbar button,
+  .toolbar :deep(.menu-root > button) {
+    padding: 0 6px;
   }
 }
 tbody :deep(.c-target.warn) {
