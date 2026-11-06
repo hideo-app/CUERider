@@ -1,6 +1,6 @@
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
-import type { VideoFit, VideoTarget } from '../types'
+import type { TextStyle, VideoFit, VideoTarget } from '../types'
 import { isTauri, openOutputWindow } from '../platform'
 import { t } from '../i18n'
 
@@ -16,6 +16,7 @@ export type ToOutput =
   | ({ t: 'fadeSpec'; spec: FadeSpec } & Targeted)
   | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
+  | ({ t: 'text'; text: string; style: TextStyle; fadeIn: number; opacity: number } & Targeted)
   | ({ t: 'stop'; fade: number } & Targeted)
   | ({ t: 'fade'; gain: number; seconds: number; stopWhenDone: boolean } & Targeted)
   | ({ t: 'pause' } & Targeted)

@@ -453,6 +453,22 @@ const en: Record<keyof typeof it, string> = {
   'settings.midi.go': 'GO',
   'settings.midi.stop': 'Stop all',
   'settings.midi.pause': 'Pause all',
+  'text.placeholder': 'Type the text (e.g. guest name and role)',
+  'text.font': 'Font',
+  'text.size': 'Size',
+  'text.color': 'Colour',
+  'text.box': 'Box',
+  'text.position': 'Position',
+  'text.pos.lowerThird': 'Lower third',
+  'text.pos.center': 'Centre',
+  'text.pos.top': 'Top',
+  'text.pos.bottom': 'Bottom',
+  'text.align': 'Alignment',
+  'text.alignLeft': 'Left',
+  'text.alignCenter': 'Centre',
+  'text.alignRight': 'Right',
+  'text.offset': 'Offset',
+  'text.durationHint': '0 = until stopped',
 }
 
 export default en

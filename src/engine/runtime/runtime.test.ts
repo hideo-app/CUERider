@@ -8,6 +8,10 @@ import { findCue, listOf } from '../../model/tree'
 /** media handle that "plays" for a given time */
 class FakeMedia extends TimerHandle {
   fades: number[] = []
+  ducks: number[] = []
+  duck(gain: number) {
+    this.ducks.push(Math.round(gain * 100) / 100)
+  }
   devamped = false
   override stop(fade = 0) {
     this.fades.push(fade)
@@ -255,6 +259,26 @@ describe('groups', () => {
       await advance(200)
     }
     expect([...started].sort()).toEqual(['A', 'B', 'C'])
+  })
+})
+
+describe('ducking', () => {
+  it('ducks the other cues of the list while the ducking cue plays, then restores', async () => {
+    const music = audio('M', 30)
+    const voice = audio('V', 2)
+    voice.triggers.duck = { enabled: true, amount: 12, fadeTime: 0.5 }
+    const late = audio('L', 30, { transition: 'overlap' } as Partial<Cue>)
+    const l = setup([music, voice, late])
+    settings().transition = 'crossfade' // ducking must win over the transition
+    const im = rt.trigger(l.cues[0])!
+    rt.trigger(l.cues[1])
+    const hm = handles.get(im.iid)!
+    expect(hm.fades).toEqual([])
+    expect(hm.ducks.at(-1)).toBe(0.25) // -12 dB
+    const il = rt.trigger(l.cues[2])! // starts while ducked
+    expect(handles.get(il.iid)!.ducks.at(-1)).toBe(0.25)
+    await advance(2100)
+    expect(hm.ducks.at(-1)).toBe(1)
   })
 })
 

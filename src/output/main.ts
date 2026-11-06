@@ -6,7 +6,7 @@
  */
 import { MediaVoice } from '../engine/mediaVoice'
 import { VIDEO_CHANNEL, type FromOutput, type ToOutput } from '../engine/videoBridge'
-import type { VideoTarget } from '../types'
+import type { TextStyle, VideoTarget } from '../types'
 import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
 import './output.css'
@@ -30,6 +30,10 @@ function handle(m: ToOutput) {
       play(m)
       break
     case 'stop': {
+      if (texts.has(m.iid)) {
+        hideText(m.iid, m.fade)
+        break
+      }
       const l = layers.get(m.iid)
       if (l) {
         l.explicitStop = true
@@ -41,7 +45,14 @@ function handle(m: ToOutput) {
       layers.get(m.iid)?.voice.fadeTo(m.gain, m.seconds, m.stopWhenDone)
       break
     case 'fadeSpec':
+      if (texts.has(m.iid)) {
+        if (m.spec.opacity !== undefined) setOpacity(texts.get(m.iid)!, m.spec.opacity, m.spec.duration)
+        break
+      }
       layers.get(m.iid)?.voice.fade(m.spec)
+      break
+    case 'text':
+      showText(m.iid, m.text, m.style, m.fadeIn, m.opacity)
       break
     case 'devamp': {
       const iid = m.iid
@@ -61,6 +72,7 @@ function handle(m: ToOutput) {
       layers.get(m.iid)?.voice.seek(m.time)
       break
     case 'clear':
+      texts.forEach((_, iid) => hideText(iid, 0))
       layers.forEach((l) => {
         l.explicitStop = true
         l.voice.stop(0)
@@ -130,6 +142,50 @@ function resolveUrl(file: string): string {
   if (/^(blob:|https?:|data:)/.test(file) || file.startsWith('/')) return file
   if (target === 'obs') return `http://127.0.0.1:${wsPort}/media?path=${encodeURIComponent(file)}`
   return toFileUrl ? toFileUrl(file) : file
+}
+
+// ---------- text layers (titles / lower thirds) ----------
+const texts = new Map<string, HTMLDivElement>()
+
+function setOpacity(el: HTMLElement, value: number, seconds: number) {
+  el.style.transition = `opacity ${Math.max(0, seconds)}s ease`
+  // next frame so the transition runs from the current value
+  requestAnimationFrame(() => (el.style.opacity = String(value)))
+}
+
+function showText(iid: string, text: string, st: TextStyle, fadeIn: number, opacity: number) {
+  hideText(iid, 0)
+  const box = document.createElement('div')
+  box.className = `text-layer pos-${st.position}`
+  box.style.zIndex = String(++z)
+  box.style.textAlign = st.align
+  box.style.setProperty('--dx', `${st.offsetX}%`)
+  box.style.setProperty('--dy', `${st.offsetY}%`)
+  const inner = document.createElement('div')
+  inner.className = 'text-inner'
+  inner.textContent = text
+  inner.style.fontFamily = st.font
+  inner.style.fontSize = `calc(${st.size} * 100vh / 1080)`
+  inner.style.fontWeight = st.bold ? '700' : '400'
+  inner.style.fontStyle = st.italic ? 'italic' : 'normal'
+  inner.style.color = st.color
+  if (st.background) {
+    inner.style.background = st.background
+    inner.style.padding = `calc(${st.size * 0.3} * 100vh / 1080) calc(${st.size * 0.6} * 100vh / 1080)`
+  }
+  box.appendChild(inner)
+  box.style.opacity = '0'
+  stage.appendChild(box)
+  texts.set(iid, box)
+  setOpacity(box, opacity, fadeIn)
+}
+
+function hideText(iid: string, fade: number) {
+  const box = texts.get(iid)
+  if (!box) return
+  texts.delete(iid)
+  setOpacity(box, 0, fade)
+  setTimeout(() => box.remove(), Math.max(0, fade) * 1000 + 50)
 }
 
 // ---------- video layers ----------

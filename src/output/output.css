@@ -45,3 +45,43 @@ html[data-mode='obs'] #app {
   white-space: pre-line;
   text-align: center;
 }
+
+/* text cues */
+.text-layer {
+  position: absolute;
+  max-width: 90%;
+  transform: translate(var(--dx, 0%), var(--dy, 0%));
+  pointer-events: none;
+}
+.text-inner {
+  display: inline-block;
+  white-space: pre-wrap;
+  line-height: 1.2;
+  border-radius: 0.15em;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+.pos-lowerThird {
+  left: 5%;
+  bottom: 10%;
+}
+.pos-center {
+  left: 50%;
+  top: 50%;
+  transform: translate(calc(-50% + var(--dx, 0%)), calc(-50% + var(--dy, 0%)));
+}
+.pos-top {
+  left: 50%;
+  top: 6%;
+  transform: translate(calc(-50% + var(--dx, 0%)), var(--dy, 0%));
+}
+.pos-bottom {
+  left: 50%;
+  bottom: 6%;
+  transform: translate(calc(-50% + var(--dx, 0%)), var(--dy, 0%));
+}
+
+/* the hidden attribute must win over display rules */
+.ident[hidden],
+.overlay[hidden] {
+  display: none !important;
+}

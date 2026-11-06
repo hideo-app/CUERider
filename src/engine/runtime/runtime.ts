@@ -232,6 +232,10 @@ export class Runtime {
     }
     ctl.handle = handle
     handle.onEnded = () => this.finish(ctl, cue, via)
+    if (cue.triggers.duck.enabled && via !== 'preview') {
+      this.duckers.set(inst.iid, { listId: inst.listId, gain: Math.pow(10, -Math.abs(cue.triggers.duck.amount) / 20), fade: cue.triggers.duck.fadeTime })
+      this.applyDucking(inst.listId)
+    } else if (handle.duck) this.applyDuckTo(inst, handle, 0)
     handle
       .start()
       .then(() => {
@@ -366,7 +370,8 @@ export class Runtime {
       if (cue.transition !== 'default') mode = cue.transition
       if (cue.transitionTime > 0) time = cue.transitionTime
     }
-    if (mode === 'overlap') return fadeIn
+    // a ducking cue plays over the others by definition
+    if (mode === 'overlap' || cue.triggers.duck.enabled) return fadeIn
     const self = this.controls.get(iid)?.inst
     const list = this.d.listOf(cue.id)
     const target = isVisualCue(cue) ? cue.target : undefined
@@ -442,6 +447,7 @@ export class Runtime {
     ctl.prewait?.cancel()
     if (cue.continueMode === 'auto-follow' && via !== 'preview' && !ctl.stopped) this.chainNext(cue, inst.parentIid, via)
     this.remove(inst.iid)
+    if (this.duckers.delete(inst.iid)) this.applyDucking(inst.listId)
     if (inst.parentIid) {
       const parent = this.controls.get(inst.parentIid)
       parent?.children.delete(inst.iid)
@@ -457,6 +463,39 @@ export class Runtime {
     if (i >= 0) this.instances.splice(i, 1)
     this.controls.delete(iid)
     this.onChange?.()
+  }
+
+  // ---------------------------------------------------------------- ducking
+  /** cues that duck the others of their list while they play */
+  private duckers = new Map<string, { listId: string; gain: number; fade: number }>()
+
+  /** gain + fade an instance should have right now (1 = not ducked) */
+  private duckFor(inst: Instance): { gain: number; fade: number } {
+    let gain = 1
+    let fade = 0.5
+    for (const [iid, d] of this.duckers) {
+      if (iid === inst.iid || d.listId !== inst.listId) continue
+      if (d.gain < gain) {
+        gain = d.gain
+        fade = d.fade
+      }
+    }
+    return { gain, fade }
+  }
+
+  private applyDuckTo(inst: Instance, handle: Handle, fadeOverride?: number) {
+    if (!handle.duck || this.duckers.has(inst.iid)) return
+    const { gain, fade } = this.duckFor(inst)
+    handle.duck(gain, fadeOverride ?? fade)
+  }
+
+  private applyDucking(listId: string) {
+    const fadeBack = [...this.duckers.values()].find((d) => d.listId === listId)?.fade
+    for (const c of this.controls.values()) {
+      if (c.inst.listId !== listId || !c.handle) continue
+      const { gain, fade } = this.duckFor(c.inst)
+      if (!this.duckers.has(c.inst.iid)) c.handle.duck?.(gain, gain === 1 ? (fadeBack ?? fade) : fade)
+    }
   }
 
   // ---------------------------------------------------------------- post-wait

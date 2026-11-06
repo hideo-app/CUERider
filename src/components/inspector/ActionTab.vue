@@ -8,6 +8,7 @@ import { SILENCE_DB } from '../../utils/format'
 import { flattenAll } from '../../model/tree'
 import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
+import TextEditor from './TextEditor.vue'
 
 const props = defineProps<{ cue: Cue }>()
 const show = useShowStore()
@@ -198,6 +199,9 @@ function setFromTarget() {
     </div>
 
     <p v-if="hasTarget(cue) || cue.type === 'wait'" class="muted small">{{ t(`transport.hint.${cue.type}` as MessageKey) }}</p>
+
+    <!-- TEXT -->
+    <TextEditor v-if="cue.type === 'text'" :cue="cue" />
 
     <!-- NETWORK -->
     <template v-if="cue.type === 'network'">

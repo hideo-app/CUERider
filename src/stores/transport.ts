@@ -12,6 +12,7 @@ import { BUFFER_MAX_SECONDS } from '../engine/bufferVoice'
 import { Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
 import { isSkipped, playheadAfterGo } from '../model/tree'
 import { useShowStore } from './show'
+import { TextProxy } from '../engine/textProxy'
 import { sendNetworkCue } from '../engine/oscControl'
 import { t, type MessageKey } from '../i18n'
 
@@ -103,8 +104,7 @@ export const useTransportStore = defineStore('transport', () => {
           return p
         }
         case 'text':
-          // rendered by the output (phase 6); placeholder keeps the timing
-          return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
+          return new TextProxy(iid, cue, o.fadeIn)
         default:
           return new TimerHandle(0)
       }
