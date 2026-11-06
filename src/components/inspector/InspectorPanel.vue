@@ -1,0 +1,207 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useShowStore, cueTypeLabel } from '../../stores/show'
+import { useTransportStore } from '../../stores/transport'
+import { isMediaCue } from '../../types'
+import { TYPE_ICON } from '../../utils/cueIcons'
+import { t, type MessageKey } from '../../i18n'
+import BasicsTab from './BasicsTab.vue'
+import TriggersTab from './TriggersTab.vue'
+import MediaTab from './MediaTab.vue'
+import ActionTab from './ActionTab.vue'
+
+type Tab = 'basics' | 'triggers' | 'time' | 'levels' | 'action'
+
+const show = useShowStore()
+const transport = useTransportStore()
+const cue = computed(() => show.selected)
+const tab = ref<Tab>('basics')
+
+const tabs = computed<Tab[]>(() => {
+  const c = cue.value
+  if (!c) return []
+  if (isMediaCue(c)) return ['basics', 'triggers', 'time', 'levels']
+  if (c.type === 'memo') return ['basics', 'triggers']
+  return ['basics', 'triggers', 'action']
+})
+
+const actionLabel = computed<MessageKey>(() => {
+  switch (cue.value?.type) {
+    case 'group':
+      return 'insp.tab.mode'
+    case 'text':
+      return 'insp.tab.text'
+    case 'network':
+      return 'insp.tab.network'
+    default:
+      return 'insp.tab.action'
+  }
+})
+
+const TAB_LABEL: Record<Exclude<Tab, 'action'>, MessageKey> = {
+  basics: 'insp.tab.basics',
+  triggers: 'insp.tab.triggers',
+  time: 'insp.tab.time',
+  levels: 'insp.tab.levels',
+}
+
+watch(tabs, (ts) => {
+  if (!ts.includes(tab.value)) tab.value = 'basics'
+})
+
+const isRunning = computed(() => (cue.value ? transport.runningByRef.has(cue.value.id) : false))
+function audition() {
+  if (!cue.value) return
+  if (isRunning.value) transport.stopRef(cue.value.id, 0.3)
+  else transport.preview(cue.value)
+}
+</script>
+
+<template>
+  <aside class="panel inspector">
+    <div class="panel-head">
+      <span>{{ t('insp.title') }}</span>
+      <div class="spacer"></div>
+      <template v-if="cue">
+        <span class="type-pill">{{ TYPE_ICON[cue.type] }} {{ cueTypeLabel(cue.type) }}</span>
+        <button v-if="cue.type !== 'memo'" class="icon" :class="{ stop: isRunning }" @click="audition" :title="isRunning ? t('insp.stop') : t('insp.auditionTitle')">
+          {{ isRunning ? '■ ' + t('insp.stop') : '▶ ' + t('insp.audition') }}
+        </button>
+      </template>
+    </div>
+
+    <div v-if="!cue" class="empty muted">
+      {{ show.selectedIds.length > 1 ? t('insp.multiSelected', { n: show.selectedIds.length }) : t('insp.selectCue') }}
+    </div>
+
+    <template v-else>
+      <div class="tabs">
+        <button v-for="tb in tabs" :key="tb" :class="{ on: tab === tb }" @click="tab = tb">{{ t(tb === 'action' ? actionLabel : TAB_LABEL[tb]) }}</button>
+      </div>
+      <div v-if="!show.canEdit" class="locked">🔒 {{ t('insp.locked') }}</div>
+      <fieldset class="body" :disabled="!show.canEdit">
+        <BasicsTab v-if="tab === 'basics'" :cue="cue" />
+        <TriggersTab v-else-if="tab === 'triggers'" :cue="cue" />
+        <MediaTab v-else-if="(tab === 'time' || tab === 'levels') && isMediaCue(cue)" :cue="cue" :section="tab" />
+        <ActionTab v-else-if="tab === 'action'" :cue="cue" />
+      </fieldset>
+    </template>
+  </aside>
+</template>
+
+<style scoped>
+.inspector {
+  width: 400px;
+  flex-shrink: 0;
+}
+.empty {
+  padding: 30px;
+  text-align: center;
+}
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.tabs button {
+  border-radius: 6px 6px 0 0;
+  border-bottom: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--bg);
+  color: var(--text-2);
+}
+.tabs button.on {
+  background: var(--bg-3);
+  color: var(--text);
+  font-weight: 600;
+}
+.locked {
+  font-size: 11px;
+  color: var(--warn);
+  padding: 6px 12px 0;
+}
+.body {
+  border: none;
+  margin: 0;
+  min-width: 0;
+  padding: 10px 12px 16px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.type-pill {
+  background: var(--bg-4);
+  padding: 2px 8px;
+  border-radius: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+button.stop {
+  background: #3a1d20;
+  border-color: #6b2a2e;
+}
+</style>
+
+<style>
+/* shared by the inspector tabs */
+.insp-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 7px 10px;
+  align-items: center;
+}
+.insp-grid > label:not(.check) {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.insp-grid .check,
+.insp .check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.insp h4 {
+  margin: 10px 0 2px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.insp .inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.insp .slider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.insp .slider input[type='range'] {
+  flex: 1;
+}
+.insp .slider .val {
+  width: 62px;
+  text-align: right;
+  font-size: 12px;
+  font-family: var(--mono);
+}
+.insp .small {
+  font-size: 11px;
+}
+.insp .warn {
+  color: var(--warn);
+  font-size: 11px;
+}
+.insp textarea {
+  width: 100%;
+}
+</style>

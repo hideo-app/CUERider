@@ -1,153 +1,232 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import type { AudioCue, CartSlot, Cue, CueType, Show, ShowSettings, VideoCue } from '../types'
-import { isMediaCue } from '../types'
+import type { AudioCue, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
+import { hasTarget, isGroupCue, isMediaCue } from '../types'
 import { baseName, isVideoFile, uid } from '../utils/format'
 import { confirmDialog, mediaUrl, openShowFile, saveShowFile, setWindowTitle, type PickedFile } from '../platform'
 import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
+import { createCue, createList, emptyShow } from '../model/factory'
+import { migrateShow } from '../model/migrate'
+import { nextFreeNumber, renumber as renumberNumbers } from '../model/numbering'
+import { History } from '../model/history'
+import * as tree from '../model/tree'
+import { validateAll, type Issue } from '../model/validate'
 
 const AUTOSAVE_KEY = 'cuerider.autosave'
 
-export const CUE_COLORS = ['', '#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f']
+export const CUE_COLORS = ['', '#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f', '#8d8d8d']
 
 export function cueTypeLabel(type: CueType): string {
   return t(`cueType.${type}` as MessageKey)
 }
 
-function defaultSettings(): ShowSettings {
-  return {
-    buses: { queue: { deviceId: '', volume: 0 }, cart: { deviceId: '', volume: 0 } },
-    transition: 'crossfade',
-    transitionTime: 2,
-    autoRemovePlayed: false,
-    panicFade: 1.5,
-    goLockMs: 250,
-    cartColumns: 4,
-  }
+function defaultCueName(type: CueType): string {
+  if (type === 'stop') return t('cue.stopAllName')
+  if (type === 'memo') return t('cue.memoName')
+  return cueTypeLabel(type)
 }
 
-const MEDIA_DEFAULTS = { pan: 0, transition: 'default' as const, transitionTime: 0 }
+const migrateNames = () => ({ cueName: defaultCueName, list: t('list.defaultName'), cart: t('cart.defaultName') })
 
-/** brings shows saved by older versions up to date */
-function migrate(data: Show) {
-  const old = data.settings as Partial<ShowSettings> & { masterVolume?: number; outputDeviceId?: string }
-  const def = defaultSettings()
-  const settings: ShowSettings = { ...def, ...old, buses: { ...def.buses, ...(old.buses ?? {}) } }
-  if (!old.buses) settings.buses.queue = { deviceId: old.outputDeviceId ?? '', volume: old.masterVolume ?? 0 }
-  delete (settings as { masterVolume?: number }).masterVolume
-  delete (settings as { outputDeviceId?: string }).outputDeviceId
-  data.settings = settings
-  for (const c of data.cues) {
-    if (isMediaCue(c)) Object.assign(c, { ...MEDIA_DEFAULTS, ...c })
-    if (c.type === 'video' && !c.target) c.target = 'window'
-  }
-}
-
-export function emptyCart(n = 16): CartSlot[] {
-  return Array.from({ length: n }, (_, i) => ({
-    id: uid(),
-    label: '',
-    color: '',
-    file: '',
-    fileName: '',
-    volume: 0,
-    fadeIn: 0,
-    fadeOut: 0.2,
-    loop: false,
-    fileDuration: 0,
-    hotkey: i < 12 ? `F${i + 1}` : '',
-    mode: 'toggle',
-  }))
-}
-
-function emptyShow(): Show {
-  return { app: 'CueRider', version: 1, name: t('show.defaultName'), cues: [], cart: emptyCart(), settings: defaultSettings() }
-}
-
-export function createCue(type: CueType, number: string): Cue {
-  const base = { id: uid(), number, name: '', color: '', preWait: 0, continueMode: 'none' as const, hotkey: '', notes: '', disabled: false }
-  const media = { file: '', fileName: '', volume: 0, startAt: 0, endAt: 0, fadeIn: 0, fadeOut: 0, loop: false, fileDuration: 0, ...MEDIA_DEFAULTS }
-  switch (type) {
-    case 'audio':
-      return { ...base, ...media, type, name: t('cueType.audio') }
-    case 'video':
-      return { ...base, ...media, type, name: t('cueType.video'), fit: 'contain', holdLastFrame: false, target: 'window' }
-    case 'fade':
-      return { ...base, type, name: t('cueType.fade'), targetId: '', duration: 3, targetVolume: -60, stopWhenDone: true }
-    case 'stop':
-      return { ...base, type, name: t('cue.stopAllName'), targetId: '', fadeTime: 1 }
-    case 'wait':
-      return { ...base, type, name: t('cue.waitName'), duration: 5 }
-    case 'memo':
-      return { ...base, type, name: t('cue.memoName') }
-  }
-}
+export type EditMode = 'edit' | 'show'
+export type SelectMode = 'single' | 'toggle' | 'range'
 
 export const useShowStore = defineStore('show', () => {
-  const show = ref<Show>(emptyShow())
+  const show = ref<Show>(emptyShow({ show: t('show.defaultName'), list: t('list.defaultName'), cart: t('cart.defaultName') }))
   const filePath = ref<string | null>(null)
   const dirty = ref(false)
   const selectedIds = ref<string[]>([])
-  const playheadId = ref<string | null>(null)
   const lastError = ref<string>('')
+  const mode = ref<EditMode>('edit')
+  /** runtime-only overrides (QLab "temporary changes"), cleared by Reset */
+  const armOverride = ref<Record<string, boolean>>({})
+  const targetOverride = ref<Record<string, string>>({})
 
-  const cues = computed(() => show.value.cues)
-  const selected = computed<Cue | null>(() => (selectedIds.value.length === 1 ? (cues.value.find((c) => c.id === selectedIds.value[0]) ?? null) : null))
-  const playheadIndex = computed(() => cues.value.findIndex((c) => c.id === playheadId.value))
-  const playheadCue = computed(() => cues.value[playheadIndex.value] ?? null)
+  const canEdit = computed(() => mode.value === 'edit')
 
-  function cueById(id: string) {
-    return cues.value.find((c) => c.id === id)
-  }
+  // ---------- lists ----------
+  const lists = computed(() => show.value.lists)
+  const activeList = computed<CueList>(() => lists.value.find((l) => l.id === show.value.activeListId) ?? lists.value[0])
+  const cues = computed(() => activeList.value.cues)
+  const isCart = computed(() => activeList.value.kind === 'cart')
+  const rows = computed(() => tree.flattenVisible(cues.value))
+  const allCues = computed(() => tree.allCuesOf(lists.value))
 
-  function nextNumber(afterIndex: number): string {
-    const nums = cues.value.map((c) => parseFloat(c.number)).filter((n) => !isNaN(n))
-    const prev = parseFloat(cues.value[afterIndex]?.number ?? '')
-    const next = parseFloat(cues.value[afterIndex + 1]?.number ?? '')
-    if (!isNaN(prev) && !isNaN(next)) {
-      const cand = Math.floor(prev) + 1
-      if (cand < next) return String(cand)
-      const mid = Math.round(((prev + next) / 2) * 10) / 10
-      if (mid > prev && mid < next) return String(mid)
-      return ''
+  function setActiveList(id: string) {
+    if (lists.value.some((l) => l.id === id)) {
+      show.value.activeListId = id
+      selectedIds.value = []
     }
-    if (!isNaN(prev)) return String(Math.floor(prev) + 1)
-    return String((nums.length ? Math.floor(Math.max(...nums)) : 0) + 1)
   }
 
-  function insertIndex(): number {
-    const idxs = selectedIds.value.map((id) => cues.value.findIndex((c) => c.id === id)).filter((i) => i >= 0)
-    return idxs.length ? Math.max(...idxs) : cues.value.length - 1
+  function addList(kind: ListKind) {
+    if (!canEdit.value) return
+    const n = lists.value.filter((l) => l.kind === kind).length + 1
+    const l = createList(kind, `${kind === 'cart' ? t('cart.defaultName') : t('list.defaultName')} ${n}`)
+    lists.value.push(l)
+    setActiveList(l.id)
   }
 
-  function addCue(type: CueType, at = insertIndex()): Cue {
-    const cue = createCue(type, nextNumber(at))
-    // sensible default targets for control cues
-    if (type === 'fade') {
-      const prevMedia = [...cues.value.slice(0, at + 1)].reverse().find(isMediaCue)
-      if (prevMedia) {
-        cue.name = t('cue.fadeOutName', { name: prevMedia.name })
-        ;(cue as { targetId: string }).targetId = prevMedia.id
+  function renameList(id: string, name: string) {
+    const l = lists.value.find((x) => x.id === id)
+    if (l && canEdit.value) l.name = name
+  }
+
+  async function deleteList(id: string) {
+    if (!canEdit.value || lists.value.length <= 1) return
+    const l = lists.value.find((x) => x.id === id)
+    if (!l) return
+    if (l.cues.length && !(await confirmDialog(t('list.confirmDelete', { name: l.name })))) return
+    show.value.lists = lists.value.filter((x) => x.id !== id)
+    if (show.value.activeListId === id) show.value.activeListId = show.value.lists[0].id
+  }
+
+  function moveList(id: string, delta: number) {
+    const i = lists.value.findIndex((l) => l.id === id)
+    const j = i + delta
+    if (i < 0 || j < 0 || j >= lists.value.length) return
+    const arr = show.value.lists
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+
+  // ---------- lookup ----------
+  function cueById(id: string): Cue | null {
+    for (const l of lists.value) {
+      const c = tree.findCue(l.cues, id)
+      if (c) return c
+    }
+    return null
+  }
+
+  function listOfCue(id: string): CueList | null {
+    return tree.listOf(lists.value, id)
+  }
+
+  /** armed state including runtime Arm/Disarm cues */
+  function isArmed(c: Cue): boolean {
+    return armOverride.value[c.id] ?? c.armed
+  }
+
+  /** target including runtime Target cues */
+  function targetOf(c: Cue): string {
+    if (!hasTarget(c)) return ''
+    return targetOverride.value[c.id] ?? c.targetId
+  }
+
+  const selected = computed<Cue | null>(() => (selectedIds.value.length === 1 ? cueById(selectedIds.value[0]) : null))
+  const playheadId = computed(() => activeList.value.playheadId)
+  const playheadCue = computed(() => (playheadId.value ? cueById(playheadId.value) : null))
+
+  // ---------- numbering ----------
+  function usedNumbers(except?: Set<string>): Set<string> {
+    const s = new Set<string>()
+    for (const c of allCues.value) if (c.number && !except?.has(c.id)) s.add(c.number)
+    return s
+  }
+
+  /** number for a cue inserted after `afterId` in the active list */
+  function numberAfter(afterId: string | null): string {
+    if (!show.value.settings.autoNumber) return ''
+    const flat = tree.flattenAll(cues.value).map((r) => r.cue)
+    const idx = afterId ? flat.findIndex((c) => c.id === afterId) : flat.length - 1
+    const prev = [...flat.slice(0, idx + 1)].reverse().find((c) => c.number)?.number
+    const next = flat.slice(idx + 1).find((c) => c.number)?.number
+    return nextFreeNumber(usedNumbers(), prev, next)
+  }
+
+  function isNumberTaken(num: string, exceptId: string): boolean {
+    return !!num && allCues.value.some((c) => c.id !== exceptId && c.number === num)
+  }
+
+  function renumberCues(opts: { start: number; increment: number; selectedOnly: boolean }) {
+    if (!canEdit.value) return
+    const target = tree
+      .flattenAll(cues.value)
+      .map((r) => r.cue)
+      .filter((c) => !opts.selectedOnly || selectedIds.value.includes(c.id))
+    const ids = new Set(target.map((c) => c.id))
+    const nums = renumberNumbers(
+      target.map((c) => c.number),
+      usedNumbers(ids),
+      opts.start,
+      opts.increment,
+    )
+    target.forEach((c, i) => (c.number = nums[i]))
+  }
+
+  // ---------- insertion ----------
+  /** where new cues go: after the last selected cue, at its level */
+  function insertionPoint(): { siblings: Cue[]; index: number; afterId: string | null } {
+    const sel = selectedIds.value.map((id) => tree.locate(cues.value, id)).filter((l): l is tree.Located => !!l)
+    if (sel.length) {
+      const last = sel.sort((a, b) => a.index - b.index)[sel.length - 1]
+      // selected expanded group: insert inside it
+      if (isGroupCue(last.cue) && !last.cue.collapsed && sel.length === 1) return { siblings: last.cue.children, index: last.cue.children.length, afterId: last.cue.children.at(-1)?.id ?? last.cue.id }
+      return { siblings: last.siblings, index: last.index + 1, afterId: lastDescendantId(last.cue) }
+    }
+    return { siblings: cues.value, index: cues.value.length, afterId: tree.flattenAll(cues.value).at(-1)?.cue.id ?? null }
+  }
+
+  function lastDescendantId(c: Cue): string {
+    let cur = c
+    while (isGroupCue(cur) && cur.children.length) cur = cur.children[cur.children.length - 1]
+    return cur.id
+  }
+
+  function firstFreeCell(list: CueList): { r: number; c: number } {
+    for (let r = 0; r < list.rows; r++)
+      for (let c = 0; c < list.cols; c++) if (!list.cues.some((q) => q.cartPos?.r === r && q.cartPos?.c === c)) return { r, c }
+    list.rows = Math.min(15, list.rows + 1)
+    return { r: list.rows - 1, c: 0 }
+  }
+
+  function placeNew(cue: Cue, at?: { r: number; c: number }) {
+    if (isCart.value) {
+      if (isGroupCue(cue)) return false // carts cannot contain groups (QLab)
+      cue.cartPos = at ?? firstFreeCell(activeList.value)
+      cue.continueMode = 'none'
+      cues.value.push(cue)
+      return true
+    }
+    const p = insertionPoint()
+    p.siblings.splice(p.index, 0, cue)
+    return true
+  }
+
+  function addCue(type: CueType, at?: { r: number; c: number }): Cue | null {
+    if (!canEdit.value) return null
+    const cue = createCue(type, isCart.value ? '' : numberAfter(insertionPoint().afterId), defaultCueName)
+    if (isCart.value) cue.number = nextFreeNumber(usedNumbers())
+    // sensible default target: the closest media cue above
+    if (hasTarget(cue)) {
+      const flat = tree.flattenAll(cues.value).map((r) => r.cue)
+      const ip = insertionPoint().afterId
+      const upTo = ip ? flat.slice(0, flat.findIndex((c) => c.id === ip) + 1) : flat
+      const prevMedia = [...upTo].reverse().find(isMediaCue)
+      if (prevMedia && type !== 'stop') {
+        cue.targetId = prevMedia.id
+        if (type === 'fade') cue.name = t('cue.fadeOutName', { name: prevMedia.name })
       }
     }
-    cues.value.splice(at + 1, 0, cue)
+    if (!placeNew(cue, at)) return null
     selectedIds.value = [cue.id]
-    if (!playheadId.value) playheadId.value = cue.id
+    if (!activeList.value.playheadId && !isCart.value) activeList.value.playheadId = cue.id
     return cue
   }
 
-  async function addMediaFiles(files: PickedFile[], forceType?: 'audio' | 'video') {
-    let at = insertIndex()
+  async function addMediaFiles(files: PickedFile[], forceType?: 'audio' | 'video', at?: { r: number; c: number }) {
+    if (!canEdit.value) return
     const added: Cue[] = []
-    for (const f of files) {
+    for (const [i, f] of files.entries()) {
       const type = forceType ?? (isVideoFile(f.name) ? 'video' : 'audio')
-      const cue = createCue(type, nextNumber(at)) as AudioCue | VideoCue
+      const cue = createCue(type, '', defaultCueName) as AudioCue | VideoCue
+      cue.number = isCart.value ? nextFreeNumber(usedNumbers()) : numberAfter(insertionPoint().afterId)
       cue.file = f.file
       cue.fileName = f.name
       cue.name = baseName(f.name)
-      cues.value.splice(at + 1, 0, cue)
-      at++
+      placeNew(cue, i === 0 ? at : undefined)
+      selectedIds.value = [cue.id]
       added.push(cue)
       probeDuration(mediaUrl(f.file), type === 'video').then((d) => {
         const c = cueById(cue.id)
@@ -156,103 +235,256 @@ export const useShowStore = defineStore('show', () => {
     }
     if (added.length) {
       selectedIds.value = added.map((c) => c.id)
-      if (!playheadId.value) playheadId.value = added[0].id
+      if (!activeList.value.playheadId && !isCart.value) activeList.value.playheadId = added[0].id
     }
   }
 
-  async function setCueFile(cue: AudioCue | VideoCue, f: PickedFile) {
+  async function setCueFile(cue: MediaCue, f: PickedFile) {
     cue.file = f.file
     cue.fileName = f.name
-    if (!cue.name || [t('cueType.audio'), t('cueType.video'), 'Audio', 'Video'].includes(cue.name)) cue.name = baseName(f.name)
+    if (!cue.name || cue.name === cueTypeLabel(cue.type)) cue.name = baseName(f.name)
     cue.fileDuration = await probeDuration(mediaUrl(f.file), cue.type === 'video')
   }
 
-  async function setCartFile(slot: CartSlot, f: PickedFile) {
-    slot.file = f.file
-    slot.fileName = f.name
-    if (!slot.label) slot.label = baseName(f.name)
-    slot.fileDuration = await probeDuration(mediaUrl(f.file))
+  // ---------- removal / structure ----------
+  function clearDanglingTargets(removed: Set<string>) {
+    for (const c of allCues.value) {
+      if (hasTarget(c) && removed.has(c.targetId)) c.targetId = ''
+      if (c.type === 'target' && removed.has(c.newTargetId)) c.newTargetId = ''
+    }
   }
 
-  /** remove one cue (used by "auto-remove played"); keeps playhead/selection sane */
-  function removeCue(id: string) {
-    const idx = cues.value.findIndex((c) => c.id === id)
-    if (idx < 0) return
-    cues.value.splice(idx, 1)
-    for (const c of cues.value) {
-      if ((c.type === 'fade' || c.type === 'stop') && c.targetId === id) c.targetId = ''
+  function fixPlayhead(list: CueList, fallbackAfter?: string) {
+    if (list.kind === 'cart') {
+      list.playheadId = null
+      return
     }
+    if (list.playheadId && tree.findCue(list.cues, list.playheadId)) return
+    const stops = tree.playheadStops(list.cues)
+    list.playheadId = (fallbackAfter && stops.find((s) => s.id === fallbackAfter)?.id) || stops[0]?.id || null
+  }
+
+  /** remove one cue anywhere (also used by "auto-remove played", allowed in show mode) */
+  function removeCue(id: string) {
+    const list = listOfCue(id)
+    if (!list) return
+    const wasPlayhead = list.playheadId === id
+    const next = wasPlayhead ? tree.playheadAfterGo(list.cues, id) : null
+    tree.removeCue(list.cues, id)
+    clearDanglingTargets(new Set([id]))
     selectedIds.value = selectedIds.value.filter((x) => x !== id)
-    if (playheadId.value === id) playheadId.value = cues.value[idx]?.id ?? null
+    if (wasPlayhead) list.playheadId = next?.id ?? null
+    fixPlayhead(list)
   }
 
   function deleteSelected() {
-    if (!selectedIds.value.length) return
-    const firstIdx = Math.min(...selectedIds.value.map((id) => cues.value.findIndex((c) => c.id === id)).filter((i) => i >= 0))
-    const removed = new Set(selectedIds.value)
-    show.value.cues = cues.value.filter((c) => !removed.has(c.id))
-    // clear dangling targets
-    for (const c of show.value.cues) {
-      if ((c.type === 'fade' || c.type === 'stop') && removed.has(c.targetId)) c.targetId = ''
+    if (!canEdit.value || !selectedIds.value.length) return
+    const flat = tree.flattenVisible(cues.value).map((r) => r.cue.id)
+    const firstIdx = Math.min(...selectedIds.value.map((id) => flat.indexOf(id)).filter((i) => i >= 0))
+    const removed = new Set<string>()
+    for (const id of selectedIds.value) {
+      const c = tree.removeCue(cues.value, id)
+      if (c) tree.walk([c], (x) => void removed.add(x.id))
     }
-    const next = show.value.cues[Math.min(firstIdx, show.value.cues.length - 1)]
+    clearDanglingTargets(removed)
+    const after = tree.flattenVisible(cues.value)
+    const next = after[Math.min(firstIdx, after.length - 1)]?.cue
     selectedIds.value = next ? [next.id] : []
-    if (playheadId.value && removed.has(playheadId.value)) playheadId.value = next?.id ?? null
+    if (activeList.value.playheadId && removed.has(activeList.value.playheadId)) activeList.value.playheadId = next?.id ?? null
+    fixPlayhead(activeList.value)
+  }
+
+  function cloneCue(c: Cue): Cue {
+    const copy = JSON.parse(JSON.stringify(c)) as Cue
+    tree.walk([copy], (x) => {
+      x.id = uid()
+      x.number = ''
+      x.triggers.hotkey = ''
+    })
+    return copy
   }
 
   function duplicateSelected() {
-    const idxs = selectedIds.value.map((id) => cues.value.findIndex((c) => c.id === id)).filter((i) => i >= 0).sort((a, b) => a - b)
-    if (!idxs.length) return
-    let at = idxs[idxs.length - 1]
+    if (!canEdit.value) return
+    const locs = selectedIds.value.map((id) => tree.locate(cues.value, id)).filter((l): l is tree.Located => !!l)
+    if (!locs.length) return
     const copies: Cue[] = []
-    for (const i of idxs) {
-      const copy = { ...JSON.parse(JSON.stringify(cues.value[i])), id: uid(), number: nextNumber(at), hotkey: '' } as Cue
-      cues.value.splice(at + 1, 0, copy)
-      at++
-      copies.push(copy)
+    for (const l of locs.sort((a, b) => b.index - a.index)) {
+      const copy = cloneCue(l.cue)
+      if (isCart.value) {
+        copy.cartPos = firstFreeCell(activeList.value)
+        cues.value.push(copy)
+      } else l.siblings.splice(l.index + 1, 0, copy)
+      copies.unshift(copy)
     }
+    for (const c of copies) tree.walk([c], (x) => void (x.number = isCart.value ? nextFreeNumber(usedNumbers()) : numberAfter(prevFlatId(x.id))))
     selectedIds.value = copies.map((c) => c.id)
   }
 
-  function moveCues(ids: string[], toIndex: number) {
-    const moving = cues.value.filter((c) => ids.includes(c.id))
-    const before = cues.value.slice(0, toIndex).filter((c) => !ids.includes(c.id))
-    const after = cues.value.slice(toIndex).filter((c) => !ids.includes(c.id))
-    show.value.cues = [...before, ...moving, ...after]
+  function prevFlatId(id: string): string | null {
+    const flat = tree.flattenAll(cues.value).map((r) => r.cue.id)
+    const i = flat.indexOf(id)
+    return i > 0 ? flat[i - 1] : null
+  }
+
+  /** Ctrl+0 with a selection: wrap it in a new Group cue */
+  function groupSelected(): GroupCue | null {
+    if (!canEdit.value || isCart.value || !selectedIds.value.length) return null
+    const g = createCue('group', '', defaultCueName) as GroupCue
+    const first = selectedIds.value.map((id) => tree.locate(cues.value, id)).filter(Boolean)[0]
+    if (!tree.groupCues(cues.value, selectedIds.value, g)) {
+      lastError.value = t('list.groupSameLevel')
+      return null
+    }
+    g.number = numberAfter(first ? prevFlatId(g.id) : null)
+    selectedIds.value = [g.id]
+    return g
+  }
+
+  function ungroupSelected() {
+    if (!canEdit.value) return
+    for (const id of selectedIds.value) tree.ungroup(cues.value, id)
+  }
+
+  function moveCues(ids: string[], refId: string | null, where: 'before' | 'after' | 'inside') {
+    if (!canEdit.value) return
+    tree.moveCues(cues.value, ids, refId, where)
   }
 
   function moveSelectedBy(delta: number) {
-    const idxs = selectedIds.value.map((id) => cues.value.findIndex((c) => c.id === id)).sort((a, b) => a - b)
-    if (!idxs.length) return
-    const target = delta < 0 ? Math.max(0, idxs[0] + delta) : Math.min(cues.value.length, idxs[idxs.length - 1] + 1 + delta)
-    moveCues([...selectedIds.value], target)
+    if (!canEdit.value || selectedIds.value.length !== 1) return
+    const loc = tree.locate(cues.value, selectedIds.value[0])
+    if (!loc) return
+    const j = loc.index + delta
+    if (j < 0 || j >= loc.siblings.length) return
+    loc.siblings.splice(loc.index, 1)
+    loc.siblings.splice(j, 0, loc.cue)
   }
 
-  function renumberAll() {
-    let n = 1
-    for (const c of cues.value) if (c.type !== 'memo') c.number = String(n++)
+  // ---------- cart ----------
+  function cueAtCell(list: CueList, r: number, c: number): Cue | undefined {
+    return list.cues.find((q) => q.cartPos?.r === r && q.cartPos?.c === c)
   }
 
-  function select(id: string, mode: 'single' | 'toggle' | 'range' = 'single') {
-    if (mode === 'toggle') {
+  /** move a cart cue to a cell, swapping with whatever is there */
+  function moveInCart(id: string, r: number, c: number) {
+    if (!canEdit.value) return
+    const cue = activeList.value.cues.find((q) => q.id === id)
+    if (!cue) return
+    const other = cueAtCell(activeList.value, r, c)
+    if (other && other !== cue) other.cartPos = cue.cartPos ? { ...cue.cartPos } : firstFreeCell(activeList.value)
+    cue.cartPos = { r, c }
+  }
+
+  function resizeCart(rowsN: number, colsN: number) {
+    const l = activeList.value
+    if (l.kind !== 'cart' || !canEdit.value) return
+    l.rows = Math.max(1, Math.min(15, rowsN))
+    l.cols = Math.max(1, Math.min(15, colsN))
+    // cues outside the new grid move to free cells
+    for (const q of l.cues) if (!q.cartPos || q.cartPos.r >= l.rows || q.cartPos.c >= l.cols) q.cartPos = undefined
+    for (const q of l.cues) if (!q.cartPos) q.cartPos = firstFreeCell(l)
+  }
+
+  // ---------- selection & playhead ----------
+  function select(id: string, how: SelectMode = 'single') {
+    if (how === 'toggle') {
       selectedIds.value = selectedIds.value.includes(id) ? selectedIds.value.filter((x) => x !== id) : [...selectedIds.value, id]
-    } else if (mode === 'range' && selectedIds.value.length) {
-      const a = cues.value.findIndex((c) => c.id === selectedIds.value[selectedIds.value.length - 1])
-      const b = cues.value.findIndex((c) => c.id === id)
+    } else if (how === 'range' && selectedIds.value.length) {
+      const flat = rows.value.map((r) => r.cue.id)
+      const a = flat.indexOf(selectedIds.value[selectedIds.value.length - 1])
+      const b = flat.indexOf(id)
       const [lo, hi] = a < b ? [a, b] : [b, a]
-      selectedIds.value = cues.value.slice(lo, hi + 1).map((c) => c.id)
+      selectedIds.value = flat.slice(lo, hi + 1)
     } else selectedIds.value = [id]
   }
 
-  function setPlayhead(id: string | null) {
-    playheadId.value = id
+  function moveSelection(delta: number) {
+    const flat = rows.value.map((r) => r.cue.id)
+    if (!flat.length) return
+    const cur = flat.indexOf(selectedIds.value[selectedIds.value.length - 1] ?? '')
+    const i = cur < 0 ? 0 : Math.max(0, Math.min(flat.length - 1, cur + delta))
+    selectedIds.value = [flat[i]]
+  }
+
+  function setPlayhead(id: string | null, list: CueList = activeList.value) {
+    if (list.kind === 'cart') return
+    list.playheadId = id
   }
 
   function movePlayhead(delta: number) {
-    if (!cues.value.length) return
-    const i = playheadIndex.value < 0 ? 0 : Math.max(0, Math.min(cues.value.length - 1, playheadIndex.value + delta))
-    playheadId.value = cues.value[i].id
-    selectedIds.value = [cues.value[i].id]
+    const stops = tree.playheadStops(cues.value)
+    if (!stops.length) return
+    const cur = stops.findIndex((c) => c.id === playheadId.value)
+    const i = cur < 0 ? 0 : Math.max(0, Math.min(stops.length - 1, cur + delta))
+    setPlayhead(stops[i].id)
+    selectedIds.value = [stops[i].id]
+  }
+
+  /** "=" / "-": jump to the next / previous cue sequence (first cue after a chain) */
+  function movePlayheadSequence(delta: number) {
+    const stops = tree.playheadStops(cues.value)
+    const seqStarts = stops.filter((c, i) => {
+      if (i === 0) return true
+      const loc = tree.locate(cues.value, c.id)
+      if (!loc || loc.index === 0) return true
+      return loc.siblings[loc.index - 1].continueMode === 'none'
+    })
+    if (!seqStarts.length) return
+    const curIdx = stops.findIndex((c) => c.id === playheadId.value)
+    const target =
+      delta > 0
+        ? seqStarts.find((s) => stops.indexOf(s) > curIdx)
+        : [...seqStarts].reverse().find((s) => stops.indexOf(s) < curIdx)
+    if (target) {
+      setPlayhead(target.id)
+      selectedIds.value = [target.id]
+    }
+  }
+
+  // ---------- show mode ----------
+  function setMode(m: EditMode) {
+    mode.value = m
+  }
+
+  function resetRuntimeOverrides() {
+    armOverride.value = {}
+    targetOverride.value = {}
+  }
+
+  // ---------- broken cues ----------
+  /** media files reported missing by the desktop app */
+  const missingFiles = ref(new Set<string>())
+  const issues = computed<Map<string, Issue[]>>(() => validateAll(lists.value, { findCue: cueById, missingFiles: missingFiles.value }))
+  const issueCount = computed(() => issues.value.size)
+
+  // ---------- undo / redo ----------
+  const history = new History(JSON.stringify(show.value))
+  let restoring = false
+  let historyTimer: ReturnType<typeof setTimeout> | null = null
+
+  function applySnapshot(json: string | null) {
+    if (!json) return
+    restoring = true
+    const ids = selectedIds.value
+    show.value = JSON.parse(json)
+    selectedIds.value = ids.filter((id) => cueById(id))
+    queueMicrotask(() => (restoring = false))
+  }
+
+  function undo() {
+    if (!canEdit.value) return
+    if (historyTimer) flushHistory()
+    applySnapshot(history.undo())
+  }
+  function redo() {
+    if (!canEdit.value) return
+    applySnapshot(history.redo())
+  }
+  function flushHistory() {
+    if (historyTimer) clearTimeout(historyTimer)
+    historyTimer = null
+    history.record(JSON.stringify(show.value))
   }
 
   // ---------- file ops ----------
@@ -261,14 +493,18 @@ export const useShowStore = defineStore('show', () => {
   }
 
   function load(json: string, path: string | null) {
-    const data = JSON.parse(json) as Show
-    if (data.app !== 'CueRider' || !Array.isArray(data.cues)) throw new Error(t('show.invalidFile'))
-    migrate(data)
-    if (!Array.isArray(data.cart) || !data.cart.length) data.cart = emptyCart()
+    let data: Show
+    try {
+      data = migrateShow(JSON.parse(json), migrateNames())
+    } catch {
+      throw new Error(t('show.invalidFile'))
+    }
     show.value = data
     filePath.value = path
-    selectedIds.value = data.cues[0] ? [data.cues[0].id] : []
-    playheadId.value = data.cues.find((c) => !c.disabled)?.id ?? null
+    for (const l of data.lists) fixPlayhead(l)
+    selectedIds.value = activeList.value.playheadId ? [activeList.value.playheadId] : []
+    resetRuntimeOverrides()
+    history.reset(JSON.stringify(show.value))
     queueMicrotask(() => (dirty.value = false))
   }
 
@@ -278,10 +514,11 @@ export const useShowStore = defineStore('show', () => {
 
   async function newShow() {
     if (!(await confirmDiscard())) return
-    show.value = emptyShow()
+    show.value = emptyShow({ show: t('show.defaultName'), list: t('list.defaultName'), cart: t('cart.defaultName') })
     filePath.value = null
     selectedIds.value = []
-    playheadId.value = null
+    resetRuntimeOverrides()
+    history.reset(JSON.stringify(show.value))
     queueMicrotask(() => (dirty.value = false))
   }
 
@@ -303,7 +540,7 @@ export const useShowStore = defineStore('show', () => {
       const res = await openShowFile()
       if (res) load(res.json, res.path)
     } catch (e) {
-      lastError.value = t('show.openFailed', { error: String(e) })
+      lastError.value = t('show.openFailed', { error: String((e as Error).message ?? e) })
     }
   }
 
@@ -324,6 +561,10 @@ export const useShowStore = defineStore('show', () => {
     show,
     () => {
       dirty.value = true
+      if (!restoring) {
+        if (historyTimer) clearTimeout(historyTimer)
+        historyTimer = setTimeout(flushHistory, 300)
+      }
       if (autosaveTimer) clearTimeout(autosaveTimer)
       autosaveTimer = setTimeout(() => {
         try {
@@ -343,29 +584,62 @@ export const useShowStore = defineStore('show', () => {
 
   return {
     show,
+    lists,
+    activeList,
     cues,
+    rows,
+    allCues,
+    isCart,
     filePath,
     dirty,
     selectedIds,
     selected,
     playheadId,
-    playheadIndex,
     playheadCue,
     lastError,
+    mode,
+    canEdit,
+    armOverride,
+    targetOverride,
+    missingFiles,
+    issues,
+    issueCount,
+    setActiveList,
+    addList,
+    renameList,
+    deleteList,
+    moveList,
     cueById,
+    listOfCue,
+    isArmed,
+    targetOf,
+    usedNumbers,
+    isNumberTaken,
+    renumberCues,
     addCue,
     addMediaFiles,
     setCueFile,
-    setCartFile,
-    deleteSelected,
     removeCue,
+    deleteSelected,
     duplicateSelected,
+    groupSelected,
+    ungroupSelected,
     moveCues,
     moveSelectedBy,
-    renumberAll,
+    cueAtCell,
+    moveInCart,
+    resizeCart,
+    firstFreeCell,
     select,
+    moveSelection,
     setPlayhead,
     movePlayhead,
+    movePlayheadSequence,
+    fixPlayhead,
+    setMode,
+    resetRuntimeOverrides,
+    undo,
+    redo,
     newShow,
     save,
     open,

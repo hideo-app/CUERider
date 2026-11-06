@@ -1,0 +1,132 @@
+/**
+ * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
+ * Every cue is filled with current defaults, so files from older builds keep working.
+ */
+import type { Cue, CueList, CueType, GroupCue, SecondTrigger, Show } from '../types'
+import { createCue, createList, defaultSettings, defaultTriggers, type NameFn } from './factory'
+import { uid } from '../utils/format'
+
+type Raw = Record<string, unknown>
+
+const KNOWN: CueType[] = ['audio', 'video', 'text', 'group', 'fade', 'start', 'stop', 'pause', 'load', 'reset', 'devamp', 'goto', 'target', 'arm', 'disarm', 'wait', 'memo', 'network']
+
+export interface MigrateNames {
+  cueName: NameFn
+  list: string
+  cart: string
+}
+
+function isObj(v: unknown): v is Raw {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** recursively fill missing keys of `target` from `defaults` (objects only, arrays kept as-is) */
+function fill<T>(defaults: T, raw: unknown): T {
+  if (!isObj(defaults) || !isObj(raw)) return (raw === undefined ? defaults : (raw as T))
+  const out: Raw = { ...defaults }
+  for (const [k, v] of Object.entries(raw)) {
+    const d = (defaults as Raw)[k]
+    out[k] = isObj(d) && isObj(v) ? fill(d, v) : v
+  }
+  return out as T
+}
+
+export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
+  const type = (KNOWN.includes(raw.type as CueType) ? raw.type : 'memo') as CueType
+  const base = createCue(type, String(raw.number ?? ''), names.cueName)
+  const c = fill(base, raw) as Cue & Raw
+
+  // ---- v1 → v2 field renames ----
+  if (typeof raw.hotkey === 'string' && !(isObj(raw.triggers) && raw.triggers.hotkey)) c.triggers.hotkey = raw.hotkey
+  if (typeof raw.disabled === 'boolean' && raw.armed === undefined) {
+    c.armed = !raw.disabled
+    // v1 "disabled" meant "skipped by GO"
+    c.skipIfDisarmed = raw.disabled
+  }
+  if ((type === 'audio' || type === 'video') && typeof raw.loop === 'boolean' && raw.playCount === undefined) {
+    ;(c as Raw).playCount = raw.loop ? 0 : 1
+  }
+  if (type === 'fade' && typeof raw.targetVolume === 'number' && !isObj(raw.level)) {
+    ;(c as Raw).level = { enabled: true, value: raw.targetVolume }
+  }
+  for (const k of ['hotkey', 'disabled', 'loop', 'targetVolume']) delete (c as Raw)[k]
+
+  if (type === 'group') {
+    const g = c as GroupCue
+    g.children = (Array.isArray(raw.children) ? raw.children : []).filter(isObj).map((ch) => normalizeCue(ch, names))
+  }
+  if (!c.id) c.id = uid()
+  c.triggers = fill(defaultTriggers(), c.triggers)
+  return c
+}
+
+const CART_MODE: Record<string, SecondTrigger> = { toggle: 'panic', restart: 'hardStopRestart', overlap: 'newInstance' }
+
+/** v1 jingle slots → audio cues in a cart list */
+function cartFromV1(slots: Raw[], cols: number, names: MigrateNames): CueList {
+  const cart = createList('cart', names.cart)
+  cart.cols = Math.max(1, Math.min(15, cols || 4))
+  cart.rows = Math.max(1, Math.min(15, Math.ceil(slots.length / cart.cols) || 4))
+  slots.forEach((s, i) => {
+    if (!s.file) return
+    const cue = normalizeCue(
+      {
+        type: 'audio',
+        name: s.label || s.fileName,
+        file: s.file,
+        fileName: s.fileName,
+        volume: s.volume,
+        fadeIn: s.fadeIn,
+        fileDuration: s.fileDuration,
+        color: s.color,
+        playCount: s.loop ? 0 : 1,
+      },
+      names,
+    )
+    cue.triggers.hotkey = String(s.hotkey ?? '')
+    cue.triggers.secondTrigger = CART_MODE[String(s.mode)] ?? 'panic'
+    cue.cartPos = { r: Math.floor(i / cart.cols), c: i % cart.cols }
+    cart.cues.push(cue)
+  })
+  return cart
+}
+
+export function migrateShow(data: unknown, names: MigrateNames): Show {
+  if (!isObj(data) || data.app !== 'CueRider') throw new Error('not a CueRider show')
+  const settingsRaw = isObj(data.settings) ? data.settings : {}
+  const settings = fill(defaultSettings(), settingsRaw)
+  // v1 had masterVolume / outputDeviceId before buses existed
+  if (!isObj(settingsRaw.buses) && (settingsRaw.outputDeviceId !== undefined || settingsRaw.masterVolume !== undefined)) {
+    settings.buses.queue = { deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0) }
+  }
+  for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
+
+  let lists: CueList[]
+  if (Array.isArray(data.lists)) {
+    lists = data.lists.filter(isObj).map((l) => {
+      const kind = l.kind === 'cart' ? 'cart' : 'list'
+      const base = createList(kind, String(l.name ?? (kind === 'cart' ? names.cart : names.list)))
+      return {
+        ...base,
+        ...l,
+        kind,
+        id: String(l.id ?? base.id),
+        cues: (Array.isArray(l.cues) ? l.cues : []).filter(isObj).map((c) => normalizeCue(c, names)),
+        rows: Number(l.rows ?? base.rows),
+        cols: Number(l.cols ?? base.cols),
+        playheadId: (l.playheadId as string | null) ?? null,
+      } as CueList
+    })
+  } else {
+    // v1: one flat list + optional jingle cart
+    const main = createList('list', names.list)
+    main.cues = (Array.isArray(data.cues) ? data.cues : []).filter(isObj).map((c) => normalizeCue(c, names))
+    main.playheadId = main.cues.find((c) => !(c.skipIfDisarmed && !c.armed))?.id ?? null
+    lists = [main]
+    const slots = (Array.isArray(data.cart) ? data.cart : []).filter(isObj)
+    lists.push(slots.some((s) => s.file) ? cartFromV1(slots, Number(settingsRaw.cartColumns ?? 4), names) : createList('cart', names.cart))
+  }
+  if (!lists.length) lists.push(createList('list', names.list))
+  const activeListId = lists.some((l) => l.id === data.activeListId) ? String(data.activeListId) : lists[0].id
+  return { app: 'CueRider', version: 2, name: String(data.name ?? ''), lists, activeListId, settings }
+}

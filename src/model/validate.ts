@@ -1,0 +1,85 @@
+/**
+ * "Broken cue" checks (QLab shows a red ✕ with the reason).
+ * Returns i18n keys + params so the UI can translate them.
+ */
+import type { Cue, CueList, GroupCue } from '../types'
+import { hasTarget, isGroupCue, isMediaCue } from '../types'
+import { walk } from './tree'
+
+export interface Issue {
+  key:
+    | 'warn.noFile'
+    | 'warn.fileMissing'
+    | 'warn.noTarget'
+    | 'warn.targetMissing'
+    | 'warn.targetType'
+    | 'warn.fadeNoParam'
+    | 'warn.timelineContinue'
+    | 'warn.crossfadeTooLong'
+    | 'warn.duplicateNumber'
+    | 'warn.emptyGroup'
+    | 'warn.badSlices'
+    | 'warn.networkIncomplete'
+  params?: Record<string, string | number>
+}
+
+export interface ValidateContext {
+  findCue(id: string): Cue | null
+  /** files known not to exist (filled asynchronously by the desktop app) */
+  missingFiles: Set<string>
+}
+
+function length(c: Cue): number {
+  if (!isMediaCue(c)) return 0
+  const end = c.endAt > 0 ? c.endAt : c.fileDuration
+  return Math.max(0, end - c.startAt) / (c.rate || 1)
+}
+
+export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContext, numberCount: Map<string, number>): Issue[] {
+  const out: Issue[] = []
+  if (c.number && (numberCount.get(c.number) ?? 0) > 1) out.push({ key: 'warn.duplicateNumber', params: { n: c.number } })
+
+  if (isMediaCue(c)) {
+    if (!c.file) out.push({ key: 'warn.noFile' })
+    else if (ctx.missingFiles.has(c.file)) out.push({ key: 'warn.fileMissing', params: { file: c.fileName } })
+    const end = c.endAt > 0 ? c.endAt : c.fileDuration
+    if (c.slices.some((s) => s.time <= c.startAt || (end > 0 && s.time >= end))) out.push({ key: 'warn.badSlices' })
+    const counts = [c.firstSlicePlayCount, ...c.slices.map((s) => s.playCount)]
+    if (c.slices.length && counts.every((n) => n === 0)) out.push({ key: 'warn.badSlices' })
+  }
+
+  if (hasTarget(c) && !(c.type === 'stop' || c.type === 'pause')) {
+    if (!c.targetId) out.push({ key: 'warn.noTarget' })
+  }
+  if (hasTarget(c) && c.targetId) {
+    const t = ctx.findCue(c.targetId)
+    if (!t) out.push({ key: 'warn.targetMissing' })
+    else {
+      const needsMedia = c.type === 'devamp' || c.type === 'load'
+      const fadeable = isMediaCue(t) || t.type === 'text' || t.type === 'group'
+      if ((needsMedia && !isMediaCue(t)) || (c.type === 'fade' && !fadeable)) out.push({ key: 'warn.targetType' })
+    }
+  }
+  if (c.type === 'fade' && !c.level.enabled && !c.pan.enabled && !c.rate.enabled && !c.opacity.enabled) out.push({ key: 'warn.fadeNoParam' })
+
+  if (parent?.mode === 'timeline' && c.continueMode !== 'none') out.push({ key: 'warn.timelineContinue' })
+  if (parent?.mode === 'playlist' && parent.crossfade && isMediaCue(c) && length(c) > 0 && length(c) <= parent.crossfadeTime)
+    out.push({ key: 'warn.crossfadeTooLong' })
+
+  if (isGroupCue(c) && !c.children.length) out.push({ key: 'warn.emptyGroup' })
+  if (c.type === 'network' && (c.protocol === 'osc' ? !c.host || !c.address : !/^https?:\/\/.+/.test(c.url))) out.push({ key: 'warn.networkIncomplete' })
+  return out
+}
+
+/** issues for every cue of the workspace */
+export function validateAll(lists: CueList[], ctx: ValidateContext): Map<string, Issue[]> {
+  const numberCount = new Map<string, number>()
+  for (const l of lists) walk(l.cues, (c) => void (c.number && numberCount.set(c.number, (numberCount.get(c.number) ?? 0) + 1)))
+  const out = new Map<string, Issue[]>()
+  for (const l of lists)
+    walk(l.cues, (c, parent) => {
+      const issues = validateCue(c, parent, ctx, numberCount)
+      if (issues.length) out.set(c.id, issues)
+    })
+  return out
+}

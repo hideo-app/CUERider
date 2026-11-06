@@ -1,0 +1,125 @@
+<script setup lang="ts">
+import type { Cue, SecondTrigger } from '../../types'
+import { t, type MessageKey } from '../../i18n'
+import HotkeyInput from '../HotkeyInput.vue'
+
+defineProps<{ cue: Cue }>()
+
+const SECOND: SecondTrigger[] = ['nothing', 'panic', 'stop', 'hardStop', 'hardStopRestart', 'devamp', 'newInstance']
+const DAYS = [1, 2, 3, 4, 5, 6, 0]
+
+function toggleDay(days: number[], d: number) {
+  const i = days.indexOf(d)
+  if (i >= 0) days.splice(i, 1)
+  else days.push(d)
+}
+</script>
+
+<template>
+  <div class="insp">
+    <div class="insp-grid">
+      <label>{{ t('insp.hotkey') }}</label>
+      <HotkeyInput v-model="cue.triggers.hotkey" />
+      <label></label>
+      <label class="check"><input type="checkbox" v-model="cue.triggers.onRelease" /> {{ t('trig.onRelease') }}</label>
+      <label>{{ t('trig.second') }}</label>
+      <select v-model="cue.triggers.secondTrigger">
+        <option v-for="s in SECOND" :key="s" :value="s">{{ t(`trig.second.${s}` as MessageKey) }}</option>
+      </select>
+    </div>
+    <p class="muted small">{{ t('trig.secondHint') }}</p>
+
+    <h4>MIDI</h4>
+    <div class="insp-grid">
+      <label></label>
+      <label class="check"><input type="checkbox" v-model="cue.triggers.midi.enabled" /> {{ t('trig.midiEnable') }}</label>
+      <template v-if="cue.triggers.midi.enabled">
+        <label>{{ t('trig.midiMessage') }}</label>
+        <select v-model="cue.triggers.midi.kind">
+          <option value="noteOn">Note On</option>
+          <option value="noteOff">Note Off</option>
+          <option value="cc">Control Change</option>
+          <option value="pc">Program Change</option>
+        </select>
+        <label>{{ t('trig.midiChannel') }}</label>
+        <select v-model.number="cue.triggers.midi.channel">
+          <option :value="0">{{ t('trig.any') }}</option>
+          <option v-for="ch in 16" :key="ch" :value="ch">{{ ch }}</option>
+        </select>
+        <label>{{ cue.triggers.midi.kind === 'cc' ? t('trig.midiController') : cue.triggers.midi.kind === 'pc' ? t('trig.midiProgram') : t('trig.midiNote') }}</label>
+        <div class="inline">
+          <input type="number" min="-1" max="127" v-model.number="cue.triggers.midi.data1" style="width: 80px" />
+          <span class="muted small">-1 = {{ t('trig.any') }}</span>
+        </div>
+        <template v-if="cue.triggers.midi.kind !== 'pc'">
+          <label>{{ cue.triggers.midi.kind === 'cc' ? t('trig.midiValue') : t('trig.midiVelocity') }}</label>
+          <div class="inline">
+            <select v-model="cue.triggers.midi.data2Op" style="width: 90px">
+              <option value="any">{{ t('trig.any') }}</option>
+              <option value="eq">=</option>
+              <option value="gt">&gt;</option>
+              <option value="lt">&lt;</option>
+            </select>
+            <input v-if="cue.triggers.midi.data2Op !== 'any'" type="number" min="0" max="127" v-model.number="cue.triggers.midi.data2" style="width: 80px" />
+          </div>
+        </template>
+        <slot name="midi-learn"></slot>
+      </template>
+    </div>
+
+    <h4>{{ t('trig.wallClock') }}</h4>
+    <div class="insp-grid">
+      <label></label>
+      <label class="check"><input type="checkbox" v-model="cue.triggers.wallClock.enabled" /> {{ t('trig.wallClockEnable') }}</label>
+      <template v-if="cue.triggers.wallClock.enabled">
+        <label>{{ t('trig.time') }}</label>
+        <input type="time" step="1" v-model="cue.triggers.wallClock.time" style="width: 130px" />
+        <label>{{ t('trig.days') }}</label>
+        <div class="days">
+          <button
+            v-for="d in DAYS"
+            :key="d"
+            class="day"
+            :class="{ on: cue.triggers.wallClock.days.includes(d) }"
+            @click="toggleDay(cue.triggers.wallClock.days, d)"
+          >
+            {{ t(`day.${d}` as MessageKey) }}
+          </button>
+        </div>
+        <label></label>
+        <span class="muted small">{{ cue.triggers.wallClock.days.length ? '' : t('trig.everyDay') }}</span>
+      </template>
+    </div>
+
+    <h4>{{ t('trig.duck') }}</h4>
+    <div class="insp-grid">
+      <label></label>
+      <label class="check"><input type="checkbox" v-model="cue.triggers.duck.enabled" /> {{ t('trig.duckEnable') }}</label>
+      <template v-if="cue.triggers.duck.enabled">
+        <label>{{ t('trig.duckAmount') }}</label>
+        <div class="slider">
+          <input type="range" min="1" max="40" step="1" v-model.number="cue.triggers.duck.amount" />
+          <span class="val">-{{ cue.triggers.duck.amount }} dB</span>
+        </div>
+        <label>{{ t('trig.duckFade') }}</label>
+        <input type="number" min="0" max="10" step="0.1" v-model.number="cue.triggers.duck.fadeTime" style="width: 80px" />
+      </template>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.days {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.day {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.day.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+</style>

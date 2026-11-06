@@ -87,8 +87,6 @@ function identify() {
         <div class="col"><TimeInput v-model="s.panicFade" /><span class="muted small">{{ t('settings.panicHint') }}</span></div>
         <label>{{ t('settings.goLock') }}</label>
         <div class="row"><input type="number" min="0" max="2000" step="50" v-model.number="s.goLockMs" style="width: 90px" /> ms</div>
-        <label>{{ t('settings.cartColumns') }}</label>
-        <input type="number" min="2" max="8" v-model.number="s.cartColumns" style="width: 90px" />
       </div>
 
       <h4>{{ t('cueType.video') }}</h4>

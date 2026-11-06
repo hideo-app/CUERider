@@ -1,53 +1,108 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
+import type { Cue, CueType } from './types'
 import { eventToHotkey } from './utils/format'
-import { fileToPicked, onNativeFileDrop } from './platform'
+import { fileToPicked, onNativeFileDrop, pickMediaFiles } from './platform'
 import { videoBridge } from './engine/videoBridge'
 import { t } from './i18n'
 import TopBar from './components/TopBar.vue'
+import ListTabs from './components/ListTabs.vue'
 import CueList from './components/CueList.vue'
-import Inspector from './components/Inspector.vue'
+import CartGrid from './components/CartGrid.vue'
+import InspectorPanel from './components/inspector/InspectorPanel.vue'
 import ActiveCues from './components/ActiveCues.vue'
-import CartWall from './components/CartWall.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
+import RenumberDialog from './components/dialogs/RenumberDialog.vue'
+import WarningsDialog from './components/dialogs/WarningsDialog.vue'
+import LoadToTimeDialog from './components/dialogs/LoadToTimeDialog.vue'
 
 const show = useShowStore()
 const transport = useTransportStore()
-const settingsOpen = ref(false)
+const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | null>(null)
 const dropping = ref(false)
+const inspectorOpen = ref(true)
+
+// ---------- bottom dock: a cart next to the On air panel ----------
+const carts = computed(() => show.lists.filter((l) => l.kind === 'cart'))
+const dockCartId = ref<string | null>(null)
+const dockCarts = computed(() => carts.value.filter((c) => c.id !== show.activeList.id))
+const dockCart = computed(() => dockCarts.value.find((c) => c.id === dockCartId.value) ?? dockCarts.value[0] ?? null)
+
+// ---------- keyboard (QLab defaults, Ctrl instead of ⌘) ----------
+const NEW_CUE: Record<string, CueType> = { 'Ctrl+0': 'group', 'Ctrl+1': 'audio', 'Ctrl+3': 'video', 'Ctrl+5': 'text', 'Ctrl+7': 'fade', 'Ctrl+8': 'network' }
+
+function cueForHotkey(hk: string): Cue | undefined {
+  if (!hk) return undefined
+  // the active list first, then every other list/cart (QLab hotkeys work everywhere)
+  return show.allCues.find((c) => c.triggers.hotkey === hk && show.listOfCue(c.id)?.id === show.activeList.id) ?? show.allCues.find((c) => c.triggers.hotkey === hk)
+}
+
+async function newCue(type: CueType) {
+  if (!show.canEdit) return
+  if (type === 'audio' || type === 'video') {
+    const files = await pickMediaFiles(type)
+    if (files.length) show.addMediaFiles(files, type)
+  } else if (type === 'group' && show.selectedIds.length) show.groupSelected()
+  else show.addCue(type)
+}
 
 /** returns true if the hotkey was handled */
-function handleHotkey(hk: string): boolean {
+function handleHotkey(hk: string, repeat = false): boolean {
   switch (hk) {
     case 'Space':
-      transport.go()
+      if (!repeat) transport.go()
       return true
     case 'Escape':
-      transport.stopAll()
+      if (!repeat) transport.panic()
       return true
   }
-  // per-cue and cart hotkeys take precedence over the remaining built-ins
-  const cue = show.cues.find((c) => c.hotkey === hk)
+  const cue = cueForHotkey(hk)
   if (cue) {
-    transport.fire(cue)
+    if (!repeat) transport.triggerCue(cue)
     return true
   }
-  const slot = show.show.cart.find((s) => s.hotkey === hk && s.file)
-  if (slot) {
-    transport.fireCart(slot)
+  if (NEW_CUE[hk]) {
+    newCue(NEW_CUE[hk])
     return true
   }
   switch (hk) {
+    case 'BracketLeft':
+      transport.pauseAll()
+      return true
+    case 'BracketRight':
+      transport.resumeAll()
+      return true
     case 'P':
-      transport.togglePauseAll()
+      transport.togglePauseSelected()
+      return true
+    case 'S':
+      transport.panicSelected()
+      return true
+    case 'V':
+      transport.previewSelected()
+      return true
+    case 'L':
+      transport.loadSelected()
       return true
     case 'ArrowUp':
-      show.movePlayhead(-1)
+      show.moveSelection(-1)
       return true
     case 'ArrowDown':
+      show.moveSelection(1)
+      return true
+    case 'Ctrl+Shift+ArrowUp':
+      show.movePlayhead(-1)
+      return true
+    case 'Ctrl+Shift+ArrowDown':
       show.movePlayhead(1)
+      return true
+    case 'Equal':
+      show.movePlayheadSequence(1)
+      return true
+    case 'Minus':
+      show.movePlayheadSequence(-1)
       return true
     case 'Alt+ArrowUp':
       show.moveSelectedBy(-1)
@@ -64,6 +119,13 @@ function handleHotkey(hk: string): boolean {
     case 'Ctrl+D':
       show.duplicateSelected()
       return true
+    case 'Ctrl+Z':
+      show.undo()
+      return true
+    case 'Ctrl+Shift+Z':
+    case 'Ctrl+Y':
+      show.redo()
+      return true
     case 'Ctrl+S':
       show.save()
       return true
@@ -77,40 +139,80 @@ function handleHotkey(hk: string): boolean {
       show.newShow()
       return true
     case 'Ctrl+A':
-      show.selectedIds = show.cues.map((c) => c.id)
+      show.selectedIds = show.rows.map((r) => r.cue.id)
+      return true
+    case 'Ctrl+R':
+      if (show.canEdit) dialog.value = 'renumber'
+      return true
+    case 'Ctrl+T':
+      if (show.canEdit) dialog.value = 'loadTime'
+      return true
+    case 'Ctrl+I':
+      inspectorOpen.value = !inspectorOpen.value
+      return true
+    case 'Ctrl+B':
+      dialog.value = 'warnings'
+      return true
+    case 'Ctrl+Comma':
+      dialog.value = 'settings'
+      return true
+    case 'Ctrl+Shift+BracketRight':
+      show.setMode('show')
+      return true
+    case 'Ctrl+Shift+BracketLeft':
+      show.setMode('edit')
       return true
   }
   return false
 }
 
+function isTyping(el: HTMLElement): boolean {
+  return (
+    (el.tagName === 'INPUT' && !(el as HTMLInputElement).readOnly && !['range', 'checkbox', 'radio'].includes((el as HTMLInputElement).type)) ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT'
+  )
+}
+
 function onKeydown(e: KeyboardEvent) {
-  const t = e.target as HTMLElement
-  const typing = (t.tagName === 'INPUT' && !(t as HTMLInputElement).readOnly && !['range', 'checkbox'].includes((t as HTMLInputElement).type)) || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'
-  if (typing) {
-    if (e.key === 'Escape') t.blur()
-    // allow save while editing a field
+  const el = e.target instanceof HTMLElement ? e.target : document.body
+  if (dialog.value && e.key === 'Escape') {
+    dialog.value = null
+    return
+  }
+  if (isTyping(el)) {
+    if (e.key === 'Escape') el.blur()
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') {
       e.preventDefault()
-      t.blur()
+      el.blur()
       show.save(e.shiftKey)
     }
     return
   }
-  if (t.classList.contains('hotkey')) return // HotkeyInput is capturing
-  if (e.repeat && e.code === 'Space') {
-    e.preventDefault()
-    return
-  }
+  if (el.classList.contains('hotkey')) return // HotkeyInput is capturing
   const hk = eventToHotkey(e)
   if (!hk) return
-  if (handleHotkey(hk)) {
+  if (handleHotkey(hk, e.repeat)) {
     e.preventDefault()
     // keep Space from "clicking" a focused button
     if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
   }
 }
 
-// browser-mode drag & drop (in Tauri the native handler gives real paths)
+function onKeyup(e: KeyboardEvent) {
+  if (e.target instanceof HTMLElement && isTyping(e.target)) return
+  const cue = cueForHotkey(eventToHotkey(e))
+  if (cue?.triggers.onRelease) transport.releaseCue(cue)
+}
+
+// ---------- drag & drop of files ----------
+function cellAt(x: number, y: number): { r: number; c: number } | undefined {
+  const el = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('[data-cell]')
+  if (!el) return undefined
+  const [r, c] = el.dataset.cell!.split(',').map(Number)
+  return { r, c }
+}
+
 function onDragOver(e: DragEvent) {
   if (e.dataTransfer?.types.includes('Files')) {
     e.preventDefault()
@@ -121,7 +223,7 @@ function onDrop(e: DragEvent) {
   e.preventDefault()
   dropping.value = false
   const files = Array.from(e.dataTransfer?.files ?? [])
-  if (files.length) show.addMediaFiles(files.map(fileToPicked))
+  if (files.length) show.addMediaFiles(files.map(fileToPicked), undefined, show.isCart ? cellAt(e.clientX, e.clientY) : undefined)
 }
 
 let unlistenDrop: (() => void) | null = null
@@ -130,39 +232,86 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
   if (show.dirty) e.preventDefault()
 }
 
+watch(
+  () => show.lastError,
+  (err) => {
+    if (err) {
+      transport.notify(err)
+      show.lastError = ''
+    }
+  },
+)
+
 onMounted(async () => {
   show.restoreAutosave()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('keyup', onKeyup)
   window.addEventListener('beforeunload', onBeforeUnload)
   videoBridge().onKey = (hk) => handleHotkey(hk)
-  unlistenDrop = await onNativeFileDrop((paths) => show.addMediaFiles(paths.map((p) => ({ file: p, name: p.split(/[\\/]/).pop() ?? p }))))
+  unlistenDrop = await onNativeFileDrop((paths, x, y) =>
+    show.addMediaFiles(
+      paths.map((p) => ({ file: p, name: p.split(/[\\/]/).pop() ?? p })),
+      undefined,
+      show.isCart ? cellAt(x, y) : undefined,
+    ),
+  )
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('keyup', onKeyup)
   window.removeEventListener('beforeunload', onBeforeUnload)
   unlistenDrop?.()
 })
 </script>
 
 <template>
-  <div class="app" @dragover="onDragOver" @dragleave.self="dropping = false" @drop="onDrop">
-    <TopBar @settings="settingsOpen = true" />
+  <div class="app" :class="{ 'show-mode': !show.canEdit }" @dragover="onDragOver" @dragleave.self="dropping = false" @drop="onDrop">
+    <TopBar @settings="dialog = 'settings'" />
     <main class="main">
-      <CueList />
-      <Inspector />
+      <div class="lists">
+        <ListTabs />
+        <CartGrid v-if="show.isCart" :list="show.activeList" />
+        <CueList v-else @renumber="dialog = 'renumber'" />
+      </div>
+      <InspectorPanel v-if="inspectorOpen && show.canEdit" />
     </main>
-    <footer class="bottom">
+    <section class="bottom">
       <ActiveCues />
-      <CartWall />
+      <CartGrid v-if="dockCart" :list="dockCart" compact class="dock">
+        <template #title>
+          <select class="dock-select" :value="dockCart.id" @change="dockCartId = ($event.target as HTMLSelectElement).value">
+            <option v-for="c in dockCarts" :key="c.id" :value="c.id">▦ {{ c.name }}</option>
+          </select>
+        </template>
+      </CartGrid>
+    </section>
+    <footer class="footer">
+      <div class="mode">
+        <button :class="{ on: show.canEdit }" @click="show.setMode('edit')" :title="t('mode.editTitle')">✎ {{ t('mode.edit') }}</button>
+        <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle')">▶ {{ t('mode.show') }}</button>
+      </div>
+      <template v-if="show.canEdit">
+        <button class="ghost" @click="show.undo()" :title="t('footer.undo') + ' (Ctrl+Z)'">↶</button>
+        <button class="ghost" @click="show.redo()" :title="t('footer.redo') + ' (Ctrl+Shift+Z)'">↷</button>
+        <button class="ghost" @click="inspectorOpen = !inspectorOpen" :title="t('footer.inspector') + ' (Ctrl+I)'">▤ {{ t('insp.title') }}</button>
+      </template>
+      <div class="spacer"></div>
+      <button class="ghost" :class="{ bad: show.issueCount }" @click="dialog = 'warnings'" :title="t('warn.title') + ' (Ctrl+B)'">
+        {{ show.issueCount ? '✕ ' + t('footer.broken', { n: show.issueCount }) : '✓ ' + t('footer.noBroken') }}
+      </button>
+      <button class="ghost" @click="transport.resetWorkspace()" :title="t('footer.resetTitle')">↺ {{ t('footer.reset') }}</button>
+      <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
 
-    <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
+    <SettingsDialog v-if="dialog === 'settings'" @close="dialog = null" />
+    <RenumberDialog v-if="dialog === 'renumber'" @close="dialog = null" />
+    <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" />
+    <LoadToTimeDialog v-if="dialog === 'loadTime'" @close="dialog = null" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 
     <div class="toasts">
-      <div v-for="t in transport.toasts" :key="t.id" class="toast" :class="t.kind">{{ t.text }}</div>
-      <div v-if="show.lastError" class="toast error" @click="show.lastError = ''">{{ show.lastError }}</div>
+      <div v-for="toast in transport.toasts" :key="toast.id" class="toast" :class="toast.kind">{{ toast.text }}</div>
     </div>
   </div>
 </template>
@@ -180,12 +329,72 @@ onBeforeUnmount(() => {
   padding: 8px 8px 0;
   min-height: 0;
 }
+.lists {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
 .bottom {
-  height: 270px;
+  height: 250px;
   display: flex;
   gap: 8px;
   padding: 8px;
   flex-shrink: 0;
+}
+.dock {
+  flex: 0 0 520px;
+}
+.dock-select {
+  padding: 1px 6px;
+  font-size: 12px;
+  text-transform: none;
+}
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: 12px;
+}
+.footer .mode {
+  display: flex;
+}
+.footer .mode button {
+  border-radius: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.footer .mode button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.footer .mode button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.footer .mode button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.ghost {
+  background: none;
+  border-color: transparent;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.ghost.bad {
+  color: var(--stop);
+}
+.badge-show {
+  background: var(--go-dark);
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
 }
 .drop-hint {
   position: fixed;
@@ -202,7 +411,7 @@ onBeforeUnmount(() => {
 .toasts {
   position: fixed;
   right: 14px;
-  bottom: 14px;
+  bottom: 40px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -219,6 +428,5 @@ onBeforeUnmount(() => {
 .toast.error {
   background: #3a1d20;
   border-color: #6b2a2e;
-  cursor: pointer;
 }
 </style>

@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest'
+import { migrateShow } from './migrate'
+import type { AudioCue, FadeCue, GroupCue } from '../types'
+
+const names = { cueName: (t: string) => t, list: 'Main', cart: 'Cart' }
+
+/** shape written by CueRider 0.1 (v1) */
+const v1 = {
+  app: 'CueRider',
+  version: 1,
+  name: 'Mattina',
+  cues: [
+    { id: 'a', number: '1', name: 'Theme', type: 'audio', color: '', preWait: 0, continueMode: 'auto-continue', hotkey: 'Q', notes: '', disabled: false, file: 'C:\\s.wav', fileName: 's.wav', volume: -3, startAt: 0, endAt: 0, fadeIn: 0, fadeOut: 0, loop: true, fileDuration: 30, pan: 0, transition: 'default', transitionTime: 0 },
+    { id: 'f', number: '2', name: 'Fade', type: 'fade', color: '', preWait: 0, continueMode: 'none', hotkey: '', notes: '', disabled: true, targetId: 'a', duration: 3, targetVolume: -20, stopWhenDone: false },
+  ],
+  cart: [
+    { id: 's1', label: 'Jingle', color: '#8e4ec6', file: 'C:\\j.wav', fileName: 'j.wav', volume: 0, fadeIn: 0, fadeOut: 0.2, loop: false, fileDuration: 5, hotkey: 'F1', mode: 'toggle' },
+    { id: 's2', label: '', color: '', file: '', fileName: '', volume: 0, fadeIn: 0, fadeOut: 0.2, loop: false, fileDuration: 0, hotkey: 'F2', mode: 'toggle' },
+    { id: 's3', label: 'Risata', color: '', file: 'C:\\r.wav', fileName: 'r.wav', volume: 0, fadeIn: 0, fadeOut: 0.2, loop: false, fileDuration: 2, hotkey: 'F3', mode: 'restart' },
+  ],
+  settings: { buses: { queue: { deviceId: 'dev5', volume: -2 }, cart: { deviceId: 'dev6', volume: 0 } }, transition: 'crossfade', transitionTime: 1.5, autoRemovePlayed: true, panicFade: 1.5, goLockMs: 250, cartColumns: 4 },
+}
+
+describe('migrateShow', () => {
+  it('converts a v1 show to a workspace with a list and a cart', () => {
+    const s = migrateShow(v1, names)
+    expect(s.version).toBe(2)
+    expect(s.lists.map((l) => l.kind)).toEqual(['list', 'cart'])
+    const [main, cart] = s.lists
+    expect(main.cues).toHaveLength(2)
+    expect(main.playheadId).toBe('a')
+    expect(s.activeListId).toBe(main.id)
+
+    const a = main.cues[0] as AudioCue
+    expect(a.triggers.hotkey).toBe('Q')
+    expect(a.playCount).toBe(0) // loop → infinite
+    expect(a.rate).toBe(1)
+    expect(a.armed).toBe(true)
+    expect('hotkey' in a).toBe(false)
+    expect('loop' in a).toBe(false)
+
+    const f = main.cues[1] as FadeCue
+    expect(f.level).toEqual({ enabled: true, value: -20 })
+    expect(f.armed).toBe(false)
+    expect(f.skipIfDisarmed).toBe(true)
+
+    // empty slots are dropped, positions kept
+    expect(cart.cues).toHaveLength(2)
+    expect(cart.cues[0].triggers.hotkey).toBe('F1')
+    expect(cart.cues[0].triggers.secondTrigger).toBe('panic')
+    expect(cart.cues[1].cartPos).toEqual({ r: 0, c: 2 })
+    expect(cart.cues[1].triggers.secondTrigger).toBe('hardStopRestart')
+
+    expect(s.settings.buses.queue.deviceId).toBe('dev5')
+    expect(s.settings.autoRemovePlayed).toBe(true)
+    expect(s.settings.osc.port).toBe(53000)
+    expect('cartColumns' in s.settings).toBe(false)
+  })
+
+  it('maps the oldest v1 settings (master volume + single device)', () => {
+    const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [], cart: [], settings: { masterVolume: -6, outputDeviceId: 'old' } }, names)
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6 })
+  })
+
+  it('round-trips v2 and fills new fields in nested groups', () => {
+    const s = migrateShow(v1, names)
+    const g = { id: 'g', type: 'group', name: 'G', number: '3', children: [{ id: 'k', type: 'audio', name: 'kid' }] }
+    s.lists[0].cues.push(g as never)
+    const again = migrateShow(JSON.parse(JSON.stringify(s)), names)
+    const grp = again.lists[0].cues[2] as GroupCue
+    expect(grp.mode).toBe('timeline')
+    expect((grp.children[0] as AudioCue).slices).toEqual([])
+    expect(again.lists[0].id).toBe(s.lists[0].id)
+  })
+
+  it('rejects other files', () => {
+    expect(() => migrateShow({ foo: 1 }, names)).toThrow()
+  })
+})

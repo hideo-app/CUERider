@@ -105,11 +105,15 @@ export async function setWindowTitle(title: string) {
 }
 
 /** Subscribe to OS file drops (Tauri gives real paths; browser handled by DOM events) */
-export async function onNativeFileDrop(cb: (paths: string[]) => void): Promise<() => void> {
+export async function onNativeFileDrop(cb: (paths: string[], x: number, y: number) => void): Promise<() => void> {
   if (!isTauri) return () => {}
   const { getCurrentWebview } = await import('@tauri-apps/api/webview')
   return getCurrentWebview().onDragDropEvent((ev) => {
-    if (ev.payload.type === 'drop') cb(ev.payload.paths)
+    if (ev.payload.type === 'drop') {
+      // physical → CSS pixels
+      const r = window.devicePixelRatio || 1
+      cb(ev.payload.paths, ev.payload.position.x / r, ev.payload.position.y / r)
+    }
   })
 }
 

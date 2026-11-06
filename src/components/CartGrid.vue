@@ -1,0 +1,265 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { Cue, CueList } from '../types'
+import { isMediaCue } from '../types'
+import { useShowStore } from '../stores/show'
+import { useTransportStore } from '../stores/transport'
+import { formatTime } from '../utils/format'
+import { TYPE_ICON } from '../utils/cueIcons'
+import { pickMediaFiles } from '../platform'
+import { t } from '../i18n'
+
+const props = withDefaults(defineProps<{ list: CueList; compact?: boolean }>(), { compact: false })
+const show = useShowStore()
+const transport = useTransportStore()
+
+const cells = computed(() => {
+  const out: { r: number; c: number; cue: Cue | undefined }[] = []
+  for (let r = 0; r < props.list.rows; r++) for (let c = 0; c < props.list.cols; c++) out.push({ r, c, cue: show.cueAtCell(props.list, r, c) })
+  return out
+})
+
+function run(cue: Cue) {
+  return transport.runningByRef.get(cue.id)
+}
+function frac(cue: Cue) {
+  const r = run(cue)
+  return r?.duration ? Math.min(1, r.elapsed / r.duration) : 0
+}
+function length(cue: Cue) {
+  if (!isMediaCue(cue)) return 0
+  const end = cue.endAt > 0 ? cue.endAt : cue.fileDuration
+  return Math.max(0, end - cue.startAt) / (cue.rate || 1)
+}
+
+function ensureActive() {
+  if (show.activeList.id !== props.list.id) show.setActiveList(props.list.id)
+}
+
+// press = play (show mode, or anywhere with the ▶ button); release = second trigger if "on release"
+function press(cue: Cue) {
+  transport.triggerCue(cue)
+}
+function release(cue: Cue) {
+  transport.releaseCue(cue)
+}
+
+async function onCellDown(e: MouseEvent, cell: { r: number; c: number; cue: Cue | undefined }) {
+  if (e.button !== 0) return
+  if (!cell.cue) {
+    if (!show.canEdit) return
+    ensureActive()
+    const files = await pickMediaFiles('any', false)
+    if (files.length) show.addMediaFiles(files, undefined, { r: cell.r, c: cell.c })
+    return
+  }
+  if (show.canEdit) {
+    ensureActive()
+    show.select(cell.cue.id)
+    startDrag(e, cell.cue)
+  } else press(cell.cue)
+}
+
+function onCellUp(cell: { cue: Cue | undefined }) {
+  if (cell.cue && !show.canEdit) release(cell.cue)
+}
+
+// ---------- drag between cells (edit mode) ----------
+const dragging = ref<string | null>(null)
+const over = ref<string | null>(null)
+let moved = false
+
+function startDrag(e: MouseEvent, cue: Cue) {
+  dragging.value = cue.id
+  moved = false
+  const sx = e.clientX
+  const sy = e.clientY
+  const move = (ev: MouseEvent) => {
+    if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 6) moved = true
+    const el = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-cell]')
+    over.value = el?.dataset.cell ?? null
+  }
+  const up = () => {
+    window.removeEventListener('mousemove', move)
+    if (moved && over.value) {
+      const [r, c] = over.value.split(',').map(Number)
+      show.moveInCart(cue.id, r, c)
+    }
+    dragging.value = null
+    over.value = null
+  }
+  window.addEventListener('mousemove', move)
+  window.addEventListener('mouseup', up, { once: true })
+}
+
+function resize(rows: number, cols: number) {
+  ensureActive()
+  show.resizeCart(rows, cols)
+}
+</script>
+
+<template>
+  <section class="panel cart" :class="{ compact }">
+    <div class="panel-head">
+      <slot name="title">
+        <span>{{ list.name }}</span>
+      </slot>
+      <div class="spacer"></div>
+      <template v-if="show.canEdit">
+        <span class="muted">{{ t('cart.grid') }}</span>
+        <input class="num" type="number" min="1" max="15" :value="list.rows" @change="resize(+($event.target as HTMLInputElement).value, list.cols)" :title="t('cart.rows')" />
+        ×
+        <input class="num" type="number" min="1" max="15" :value="list.cols" @change="resize(list.rows, +($event.target as HTMLInputElement).value)" :title="t('cart.cols')" />
+      </template>
+    </div>
+    <div class="grid" :style="{ gridTemplateColumns: `repeat(${list.cols}, 1fr)`, gridTemplateRows: compact ? undefined : `repeat(${list.rows}, 1fr)` }">
+      <div
+        v-for="cell in cells"
+        :key="cell.r + ',' + cell.c"
+        :data-cell="cell.r + ',' + cell.c"
+        class="cell"
+        :class="{
+          empty: !cell.cue,
+          playing: cell.cue && !!run(cell.cue),
+          selected: cell.cue && show.selectedIds.includes(cell.cue.id),
+          over: over === cell.r + ',' + cell.c,
+          dragging: cell.cue && dragging === cell.cue.id,
+          broken: cell.cue && show.issues.has(cell.cue.id),
+          disarmed: cell.cue && !show.isArmed(cell.cue),
+        }"
+        :style="{ '--c': cell.cue?.color || '#3a3f4b', '--p': cell.cue ? frac(cell.cue) : 0 }"
+        @mousedown="onCellDown($event, cell)"
+        @mouseup="onCellUp(cell)"
+        @mouseleave="onCellUp(cell)"
+        :title="cell.cue ? cell.cue.notes || cell.cue.name : show.canEdit ? t('cart.emptyTitle') : ''"
+      >
+        <template v-if="cell.cue">
+          <span class="fill"></span>
+          <span class="top">
+            <span class="ico">{{ TYPE_ICON[cell.cue.type] }}</span>
+            <span class="label">{{ cell.cue.name }}</span>
+            <button v-if="show.canEdit" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')">▶</button>
+          </span>
+          <span class="meta">
+            <kbd v-if="cell.cue.triggers.hotkey">{{ cell.cue.triggers.hotkey }}</kbd>
+            <span class="mono" v-if="run(cell.cue) && run(cell.cue)!.duration">-{{ formatTime(Math.max(0, run(cell.cue)!.duration - run(cell.cue)!.elapsed), false) }}</span>
+            <span class="mono" v-else-if="length(cell.cue)">{{ formatTime(length(cell.cue), false) }}</span>
+            <span v-if="isMediaCue(cell.cue) && cell.cue.playCount === 0">⟲</span>
+            <span v-if="show.issues.has(cell.cue.id)" class="x">✕</span>
+          </span>
+        </template>
+        <span v-else class="plus">{{ show.canEdit ? '+' : '' }}</span>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.cart {
+  flex: 1;
+  min-width: 0;
+}
+.num {
+  width: 52px;
+  padding: 2px 4px;
+}
+.grid {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  overflow: auto;
+}
+.compact .grid {
+  grid-auto-rows: 58px;
+}
+.cell {
+  position: relative;
+  overflow: hidden;
+  min-height: 54px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c) 35%, var(--bg-3));
+  border: 1px solid color-mix(in srgb, var(--c) 70%, var(--line));
+  cursor: pointer;
+  user-select: none;
+}
+.cell:hover {
+  filter: brightness(1.15);
+}
+.cell.empty {
+  background: var(--bg);
+  border-style: dashed;
+  color: var(--text-3);
+  align-items: center;
+  justify-content: center;
+}
+.cell.playing {
+  border-color: #7dffb0;
+  box-shadow: 0 0 0 1px #7dffb0 inset;
+}
+.cell.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cell.over {
+  outline: 2px dashed var(--accent);
+}
+.cell.dragging {
+  opacity: 0.5;
+}
+.cell.broken {
+  border-color: var(--stop);
+}
+.cell.disarmed {
+  opacity: 0.45;
+}
+.fill {
+  position: absolute;
+  inset: 0;
+  width: calc(var(--p) * 100%);
+  background: rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+}
+.top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ico {
+  font-size: 11px;
+  opacity: 0.7;
+}
+.label {
+  flex: 1;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.play {
+  padding: 0 6px;
+  font-size: 10px;
+  background: rgba(0, 0, 0, 0.3);
+}
+.meta {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.x {
+  color: var(--stop);
+  font-weight: 700;
+}
+.plus {
+  font-size: 18px;
+}
+</style>

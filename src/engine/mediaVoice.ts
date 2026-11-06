@@ -11,6 +11,8 @@ export interface VoiceOptions {
   fadeOut: number
   loop: boolean
   pan: number
+  /** start this many seconds after startAt (Load to time) */
+  offset?: number
 }
 
 /**
@@ -100,7 +102,8 @@ export class MediaVoice implements Handle {
       this.el.addEventListener('loadedmetadata', ok)
       this.el.addEventListener('error', ko)
     })
-    if (this.opts.startAt > 0) this.el.currentTime = this.opts.startAt
+    const from = this.opts.startAt + (this.opts.offset ?? 0)
+    if (from > 0) this.el.currentTime = from
     const now = this.ctx.currentTime
     const g = this.gain.gain
     g.cancelScheduledValues(now)

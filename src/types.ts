@@ -1,4 +1,9 @@
-/** audio bus: the cue list ("Queue", e.g. ch5 MUSIC) or the instant cart ("Instant", e.g. ch6) */
+/**
+ * CueRider workspace model (v2), modelled on QLab 5:
+ * a workspace holds cue lists and carts; cues form a tree (Group cues have children).
+ */
+
+/** audio bus: "Queue" (queue, e.g. ch5 MUSIC) or "Instant" (cart, e.g. ch6) */
 export type BusId = 'queue' | 'cart'
 
 export interface BusSettings {
@@ -6,31 +11,109 @@ export interface BusSettings {
   volume: number
 }
 
-/** what happens to queue media already playing when a new one is started with GO / hotkey */
+/** what happens to same-kind media already playing when a new one is started with GO / hotkey */
 export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
 
-/** where a video cue is shown */
+/** where a video / text cue is shown */
 export type VideoTarget = 'window' | 'obs'
 
-export type CueType = 'audio' | 'video' | 'fade' | 'stop' | 'wait' | 'memo'
+export type CueType =
+  | 'audio'
+  | 'video'
+  | 'text'
+  | 'group'
+  | 'fade'
+  | 'start'
+  | 'stop'
+  | 'pause'
+  | 'load'
+  | 'reset'
+  | 'devamp'
+  | 'goto'
+  | 'target'
+  | 'arm'
+  | 'disarm'
+  | 'wait'
+  | 'memo'
+  | 'network'
 
-/** none = stop here · auto-continue = fire next cue right after this one starts · auto-follow = fire next when this one ends */
+/** none = stop here · auto-continue = fire next after post-wait · auto-follow = fire next when this one ends */
 export type ContinueMode = 'none' | 'auto-continue' | 'auto-follow'
+
+/** what a trigger does while the cue is already running (QLab "second trigger") */
+export type SecondTrigger = 'nothing' | 'panic' | 'stop' | 'hardStop' | 'hardStopRestart' | 'devamp' | 'newInstance'
+
+export type MidiKind = 'noteOn' | 'noteOff' | 'cc' | 'pc'
+export type CompareOp = 'any' | 'eq' | 'gt' | 'lt'
+
+export interface MidiTrigger {
+  enabled: boolean
+  kind: MidiKind
+  /** 0 = any channel, 1–16 */
+  channel: number
+  /** note / controller / program number; -1 = any */
+  data1: number
+  data2Op: CompareOp
+  data2: number
+}
+
+export interface WallClockTrigger {
+  enabled: boolean
+  /** "HH:MM:SS" (24h) */
+  time: string
+  /** 0 = Sunday … 6 = Saturday; empty = every day */
+  days: number[]
+}
+
+export interface DuckSettings {
+  enabled: boolean
+  /** reduction in dB (positive number = how much the others go down) */
+  amount: number
+  fadeTime: number
+}
+
+export interface Triggers {
+  hotkey: string
+  /** releasing the hotkey counts as a second trigger (hold-to-play) */
+  onRelease: boolean
+  secondTrigger: SecondTrigger
+  midi: MidiTrigger
+  wallClock: WallClockTrigger
+  duck: DuckSettings
+}
+
+export interface CuePos {
+  r: number
+  c: number
+}
 
 export interface CueBase {
   id: string
+  /** QLab-style: free text, unique in the workspace, may be empty */
   number: string
   name: string
   type: CueType
   color: string
-  /** seconds to wait before the action starts */
-  preWait: number
-  continueMode: ContinueMode
-  /** single-key or combo hotkey (e.g. "1", "Shift+A") that fires this cue directly */
-  hotkey: string
   notes: string
-  /** if true, cue is skipped by GO and chains */
-  disabled: boolean
+  preWait: number
+  /** only meaningful with auto-continue: next cue fires this long after the action starts */
+  postWait: number
+  continueMode: ContinueMode
+  /** disarmed cues skip their action (sequences still continue) */
+  armed: boolean
+  /** disarmed + skip = removed from sequences entirely */
+  skipIfDisarmed: boolean
+  flagged: boolean
+  triggers: Triggers
+  /** position in a cart grid */
+  cartPos?: CuePos
+}
+
+export interface Slice {
+  /** seconds from the start of the file */
+  time: number
+  /** 0 = skip, -1 = infinite, n = play n times */
+  playCount: number
 }
 
 export interface MediaCueFields {
@@ -39,17 +122,29 @@ export interface MediaCueFields {
   fileName: string
   /** gain in dB, 0 = unity */
   volume: number
+  /** post-fader trim in dB (not affected by fades) */
+  trim: number
   /** seconds, trim in */
   startAt: number
   /** seconds, trim out (0 = end of file) */
   endAt: number
   fadeIn: number
   fadeOut: number
-  loop: boolean
+  /** 1 = play once, n = n times, 0 = infinite loop */
+  playCount: number
+  /** slice markers inside [startAt, endAt]; the first slice starts at startAt */
+  slices: Slice[]
+  /** play count of the first slice (startAt → first marker) */
+  firstSlicePlayCount: number
+  /** playback rate 0.03…33 */
+  rate: number
+  preservePitch: boolean
   /** detected file duration in seconds */
   fileDuration: number
   /** -1 left … 0 centre … 1 right */
   pan: number
+  /** 'auto' = the list's default bus (list → queue, cart → cart) */
+  bus: BusId | 'auto'
   /** 'default' = use the show setting */
   transition: TransitionMode | 'default'
   /** seconds; 0 = use the show setting */
@@ -68,22 +163,122 @@ export interface VideoCue extends CueBase, MediaCueFields {
   /** keep last frame visible when the video ends */
   holdLastFrame: boolean
   target: VideoTarget
+  /** 0…1 */
+  opacity: number
+}
+
+export type TextPosition = 'lowerThird' | 'center' | 'top' | 'bottom'
+export type TextAlign = 'left' | 'center' | 'right'
+
+export interface TextStyle {
+  font: string
+  size: number
+  bold: boolean
+  italic: boolean
+  color: string
+  /** '' = no box */
+  background: string
+  align: TextAlign
+  position: TextPosition
+  /** percent offsets from the preset position */
+  offsetX: number
+  offsetY: number
+}
+
+export interface TextCue extends CueBase {
+  type: 'text'
+  text: string
+  style: TextStyle
+  /** 0 = until stopped */
+  duration: number
+  fadeIn: number
+  fadeOut: number
+  target: VideoTarget
+  opacity: number
+}
+
+export type GroupMode = 'timeline' | 'playlist' | 'startFirstEnter' | 'startFirst' | 'random'
+
+export interface GroupCue extends CueBase {
+  type: 'group'
+  mode: GroupMode
+  children: Cue[]
+  collapsed: boolean
+  /** playlist options */
+  shuffle: boolean
+  loop: boolean
+  crossfade: boolean
+  crossfadeTime: number
+}
+
+export type FadeCurve = 'scurve' | 'linear' | 'parametric'
+
+export interface FadeParam<T = number> {
+  enabled: boolean
+  value: T
 }
 
 export interface FadeCue extends CueBase {
   type: 'fade'
   targetId: string
   duration: number
-  /** target level in dB; -Infinity is represented by -60 or lower */
-  targetVolume: number
+  curve: FadeCurve
+  /** parametric curve shape 0…1 (0.5 ≈ equal power) */
+  intensity: number
+  /** relative: dB added to the current level / multiplicative opacity */
+  relative: boolean
+  level: FadeParam
+  pan: FadeParam
+  rate: FadeParam
+  opacity: FadeParam
   stopWhenDone: boolean
 }
 
-export interface StopCue extends CueBase {
-  type: 'stop'
-  /** '' = stop everything */
+/** cues that act on another cue */
+export interface TargetCueBase extends CueBase {
+  /** '' = for stop: everything; otherwise required */
   targetId: string
+}
+
+export interface StopCue extends TargetCueBase {
+  type: 'stop'
   fadeTime: number
+}
+export interface StartCue extends TargetCueBase {
+  type: 'start'
+}
+export interface PauseCue extends TargetCueBase {
+  type: 'pause'
+}
+export interface LoadCue extends TargetCueBase {
+  type: 'load'
+  /** seconds; negative = from the end */
+  loadTime: number
+}
+export interface ResetCue extends TargetCueBase {
+  type: 'reset'
+}
+export interface DevampCue extends TargetCueBase {
+  type: 'devamp'
+  /** slice = leave the current slice loop · cue = ignore slices, play to the end */
+  devampMode: 'slice' | 'cue'
+  /** start the next cue when the target reaches the end of the current slice */
+  startNext: boolean
+  /** with startNext: stop the target at the end of the slice */
+  stopTarget: boolean
+}
+export interface GotoCue extends TargetCueBase {
+  type: 'goto'
+}
+export interface TargetChangeCue extends TargetCueBase {
+  type: 'target'
+  newTargetId: string
+}
+export interface ArmCue extends TargetCueBase {
+  type: 'arm'
+}
+export interface DisarmCue extends TargetCueBase {
+  type: 'disarm'
 }
 
 export interface WaitCue extends CueBase {
@@ -95,24 +290,57 @@ export interface MemoCue extends CueBase {
   type: 'memo'
 }
 
-export type Cue = AudioCue | VideoCue | FadeCue | StopCue | WaitCue | MemoCue
+export type NetworkProtocol = 'osc' | 'http'
+
+export interface NetworkCue extends CueBase {
+  type: 'network'
+  protocol: NetworkProtocol
+  host: string
+  port: number
+  /** OSC address, e.g. /cue/1/start */
+  address: string
+  /** OSC arguments, space separated: numbers become floats/ints, others strings */
+  args: string
+  url: string
+  method: 'GET' | 'POST' | 'PUT'
+  body: string
+}
+
+export type TransportCue = StartCue | StopCue | PauseCue | LoadCue | ResetCue | DevampCue | GotoCue | TargetChangeCue | ArmCue | DisarmCue
+
+export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue
 export type MediaCue = AudioCue | VideoCue
+/** cues shown on the video outputs */
+export type VisualCue = VideoCue | TextCue
 
-export type CartMode = 'toggle' | 'restart' | 'overlap'
+export type ListKind = 'list' | 'cart'
 
-export interface CartSlot {
+export interface CueList {
   id: string
-  label: string
-  color: string
-  file: string
-  fileName: string
-  volume: number
-  fadeIn: number
-  fadeOut: number
-  loop: boolean
-  fileDuration: number
-  hotkey: string
-  mode: CartMode
+  name: string
+  kind: ListKind
+  cues: Cue[]
+  playheadId: string | null
+  /** cart grid size */
+  rows: number
+  cols: number
+}
+
+export interface OscSettings {
+  enabled: boolean
+  port: number
+  /** '' = no passcode */
+  passcode: string
+}
+
+export interface MidiSettings {
+  enabled: boolean
+  /** '' = all inputs */
+  inputId: string
+  /** optional workspace-level MIDI controls */
+  go: MidiTrigger
+  stop: MidiTrigger
+  pause: MidiTrigger
 }
 
 export interface ShowSettings {
@@ -122,22 +350,47 @@ export interface ShowSettings {
   transitionTime: number
   /** remove cues from the list once they have played */
   autoRemovePlayed: boolean
-  /** fade used by Stop All (seconds) */
+  /** fade used by panic / Stop All (seconds) */
   panicFade: number
-  /** if true GO is ignored for this many ms after a press (double-GO protection) */
+  /** GO is ignored for this many ms after a press (double-GO protection) */
   goLockMs: number
-  cartColumns: number
+  /** give new cues the next free number */
+  autoNumber: boolean
+  /** newest running cues at the top of the On air panel */
+  activeNewestFirst: boolean
+  osc: OscSettings
+  midi: MidiSettings
 }
 
 export interface Show {
   app: 'CueRider'
-  version: 1
+  version: 2
   name: string
-  cues: Cue[]
-  cart: CartSlot[]
+  lists: CueList[]
+  activeListId: string
   settings: ShowSettings
 }
 
+export const MEDIA_TYPES: CueType[] = ['audio', 'video']
+export const TARGETING_TYPES: CueType[] = ['fade', 'start', 'stop', 'pause', 'load', 'reset', 'devamp', 'goto', 'target', 'arm', 'disarm']
+
 export function isMediaCue(c: Cue): c is MediaCue {
   return c.type === 'audio' || c.type === 'video'
+}
+
+export function isVisualCue(c: Cue): c is VisualCue {
+  return c.type === 'video' || c.type === 'text'
+}
+
+export function isGroupCue(c: Cue): c is GroupCue {
+  return c.type === 'group'
+}
+
+export function hasTarget(c: Cue): c is FadeCue | TransportCue {
+  return TARGETING_TYPES.includes(c.type)
+}
+
+/** cues whose action has a duration (show progress, can be paused) */
+export function hasDuration(c: Cue): boolean {
+  return isMediaCue(c) || c.type === 'text' || c.type === 'wait' || c.type === 'fade' || c.type === 'group'
 }

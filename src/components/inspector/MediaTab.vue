@@ -1,0 +1,199 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { MediaCue } from '../../types'
+import { useShowStore } from '../../stores/show'
+import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
+import { formatTime, SILENCE_DB } from '../../utils/format'
+import { pickMediaFiles } from '../../platform'
+import { t } from '../../i18n'
+import TimeInput from '../TimeInput.vue'
+
+const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
+const show = useShowStore()
+
+const effectiveTransition = computed(() => (props.cue.transition !== 'default' ? props.cue.transition : show.show.settings.transition))
+const fileEnd = computed(() => (props.cue.endAt > 0 ? props.cue.endAt : props.cue.fileDuration))
+const effectiveLength = computed(() => Math.max(0, fileEnd.value - props.cue.startAt) / (props.cue.rate || 1))
+const infinite = computed({
+  get: () => props.cue.playCount === 0,
+  set: (v: boolean) => (props.cue.playCount = v ? 0 : 1),
+})
+
+async function replaceFile() {
+  const [f] = await pickMediaFiles(props.cue.type, false)
+  if (f) show.setCueFile(props.cue, f)
+}
+
+function dbLabel(v: number) {
+  return v <= SILENCE_DB ? '-∞ dB' : `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`
+}
+
+function addSlice() {
+  const s = props.cue.slices
+  const last = s.length ? s[s.length - 1].time : props.cue.startAt
+  const time = Math.min(fileEnd.value - 0.05, last + Math.max(1, (fileEnd.value - last) / 2))
+  s.push({ time: Math.round(time * 100) / 100, playCount: 1 })
+}
+
+function sortSlices() {
+  props.cue.slices.sort((a, b) => a.time - b.time)
+}
+</script>
+
+<template>
+  <div class="insp">
+    <template v-if="section === 'time'">
+      <div class="file-row">
+        <div class="file-name" :title="cue.file">{{ cue.fileName || t('insp.noFile') }}</div>
+        <button @click="replaceFile">{{ t('common.choose') }}</button>
+      </div>
+      <div class="muted small" v-if="cue.fileDuration">
+        {{ t('insp.fileDuration') }} <span class="mono">{{ formatTime(cue.fileDuration) }}</span> · {{ t('insp.inUse') }}
+        <span class="mono">{{ formatTime(effectiveLength) }}</span>
+      </div>
+      <slot name="waveform"></slot>
+      <div class="insp-grid">
+        <label>{{ t('insp.start') }}</label>
+        <TimeInput v-model="cue.startAt" />
+        <label>{{ t('insp.end') }}</label>
+        <div class="inline"><TimeInput v-model="cue.endAt" /><span class="muted small">{{ t('insp.endHint') }}</span></div>
+        <label>Fade in</label>
+        <TimeInput v-model="cue.fadeIn" />
+        <label>Fade out</label>
+        <TimeInput v-model="cue.fadeOut" />
+        <label>{{ t('insp.playCount') }}</label>
+        <div class="inline">
+          <input type="number" min="1" max="999" :disabled="infinite" :value="cue.playCount || 1" @change="cue.playCount = Math.max(1, +($event.target as HTMLInputElement).value)" style="width: 70px" />
+          <label class="check"><input type="checkbox" v-model="infinite" /> {{ t('insp.infiniteLoop') }}</label>
+        </div>
+        <label>{{ t('insp.rate') }}</label>
+        <div class="inline">
+          <input type="number" min="0.03" max="33" step="0.01" v-model.number="cue.rate" style="width: 80px" />
+          <label class="check"><input type="checkbox" v-model="cue.preservePitch" /> {{ t('insp.preservePitch') }}</label>
+        </div>
+      </div>
+
+      <h4>{{ t('insp.slices') }}</h4>
+      <p class="muted small">{{ t('insp.slicesHint') }}</p>
+      <table v-if="cue.slices.length" class="slices">
+        <thead>
+          <tr>
+            <th>{{ t('insp.sliceFrom') }}</th>
+            <th>{{ t('insp.slicePlays') }}</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">{{ formatTime(cue.startAt) }}</td>
+            <td><input type="number" min="-1" max="999" v-model.number="cue.firstSlicePlayCount" /></td>
+            <td></td>
+          </tr>
+          <tr v-for="(s, i) in cue.slices" :key="i">
+            <td><TimeInput v-model="s.time" @update:model-value="sortSlices" /></td>
+            <td><input type="number" min="-1" max="999" v-model.number="s.playCount" /></td>
+            <td><button class="icon" @click="cue.slices.splice(i, 1)">×</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="inline">
+        <button @click="addSlice" :disabled="!cue.fileDuration">＋ {{ t('insp.addSlice') }}</button>
+        <span class="muted small">{{ t('insp.slicePlaysHint') }}</span>
+      </div>
+    </template>
+
+    <template v-else>
+      <div class="insp-grid">
+        <label>{{ t('insp.volume') }}</label>
+        <div class="slider">
+          <input type="range" min="-60" max="12" step="0.5" v-model.number="cue.volume" @dblclick="cue.volume = 0" />
+          <span class="val">{{ dbLabel(cue.volume) }}</span>
+        </div>
+        <label>{{ t('insp.trim') }}</label>
+        <div class="slider">
+          <input type="range" min="-24" max="12" step="0.5" v-model.number="cue.trim" @dblclick="cue.trim = 0" />
+          <span class="val">{{ dbLabel(cue.trim) }}</span>
+        </div>
+        <label>{{ t('insp.pan') }}</label>
+        <div class="slider">
+          <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
+          <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
+        </div>
+        <template v-if="cue.type === 'audio'">
+          <label>{{ t('insp.output') }}</label>
+          <select v-model="cue.bus">
+            <option value="auto">{{ t('insp.outputAuto') }}</option>
+            <option value="queue">{{ t('bus.queue') }}</option>
+            <option value="cart">{{ t('bus.cart') }}</option>
+          </select>
+        </template>
+        <label>{{ t('insp.transition') }}</label>
+        <select v-model="cue.transition">
+          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(show.show.settings.transition) }) }}</option>
+          <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
+        </select>
+        <template v-if="effectiveTransition === 'crossfade' || effectiveTransition === 'fadeout'">
+          <label>{{ t('insp.transitionTime') }}</label>
+          <div class="inline">
+            <TimeInput v-model="cue.transitionTime" />
+            <span class="muted small">{{ t('insp.transitionTimeHint', { time: formatTime(show.show.settings.transitionTime) }) }}</span>
+          </div>
+        </template>
+        <template v-if="cue.type === 'video'">
+          <label>{{ t('insp.target') }}</label>
+          <select v-model="cue.target">
+            <option value="window">{{ t('insp.targetWindow') }}</option>
+            <option value="obs">{{ t('insp.targetObs') }}</option>
+          </select>
+          <label>{{ t('insp.fit') }}</label>
+          <select v-model="cue.fit">
+            <option value="contain">{{ t('insp.fitContain') }}</option>
+            <option value="cover">{{ t('insp.fitCover') }}</option>
+            <option value="fill">{{ t('insp.fitFill') }}</option>
+          </select>
+          <label>{{ t('insp.opacity') }}</label>
+          <div class="slider">
+            <input type="range" min="0" max="1" step="0.01" v-model.number="cue.opacity" />
+            <span class="val">{{ Math.round(cue.opacity * 100) }}%</span>
+          </div>
+          <label></label>
+          <label class="check"><input type="checkbox" v-model="cue.holdLastFrame" /> {{ t('insp.holdLastFrame') }}</label>
+        </template>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.file-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.file-name {
+  flex: 1;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slices {
+  width: 100%;
+  border-collapse: collapse;
+}
+.slices th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.slices td {
+  padding: 2px 4px 2px 0;
+}
+.slices input[type='number'] {
+  width: 70px;
+}
+</style>

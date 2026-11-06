@@ -5,16 +5,22 @@ import { formatTime, parseTime } from '../utils/format'
 const props = withDefaults(defineProps<{ modelValue: number; placeholder?: string; min?: number }>(), { min: 0 })
 const emit = defineEmits<{ 'update:modelValue': [number] }>()
 
-const text = ref(formatTime(props.modelValue))
+const fmt = (v: number) => (v < 0 ? '-' : '') + formatTime(Math.abs(v))
+const parse = (s: string) => {
+  const str = s.trim()
+  return str.startsWith('-') ? -parseTime(str.slice(1)) : parseTime(str)
+}
+
+const text = ref(fmt(props.modelValue))
 watch(
   () => props.modelValue,
-  (v) => (text.value = formatTime(v)),
+  (v) => (text.value = fmt(v)),
 )
 
 function commit() {
-  const v = Math.max(props.min, parseTime(text.value))
+  const v = Math.max(props.min, parse(text.value))
   emit('update:modelValue', v)
-  text.value = formatTime(v)
+  text.value = fmt(v)
 }
 </script>
 

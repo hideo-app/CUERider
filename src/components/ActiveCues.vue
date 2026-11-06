@@ -2,8 +2,10 @@
 import { useTransportStore, type RunningCue } from '../stores/transport'
 import { formatTime } from '../utils/format'
 import { t } from '../i18n'
+import { useShowStore } from '../stores/show'
 
 const transport = useTransportStore()
+const show = useShowStore()
 
 function frac(r: RunningCue) {
   if (r.state === 'prewait') return r.prewaitDuration ? r.prewaitElapsed / r.prewaitDuration : 0
@@ -29,7 +31,7 @@ function warn(r: RunningCue) {
       <span>{{ t('active.title') }}</span>
       <span class="muted">{{ transport.running.length }}</span>
       <div class="spacer"></div>
-      <button class="icon" :disabled="!transport.running.length" @click="transport.stopAll()">{{ t('top.stopAll') }}</button>
+      <button class="icon" :disabled="!transport.running.length" @click="transport.panic()">{{ t('top.stopAll') }}</button>
     </div>
     <div class="list">
       <div v-if="!transport.running.length" class="empty muted">{{ t('active.empty') }}</div>
@@ -37,7 +39,7 @@ function warn(r: RunningCue) {
         v-for="r in transport.running"
         :key="r.iid"
         class="item"
-        :class="[r.state, { warn: warn(r) }]"
+        :class="[r.state, { warn: warn(r), child: !!r.parentIid }]"
         :style="{ '--p': frac(r), '--c': r.color || 'var(--accent)' }"
       >
         <div class="bar"></div>
@@ -48,7 +50,7 @@ function warn(r: RunningCue) {
           @mousedown="scrub($event, r)"
         ></div>
         <div class="row">
-          <span class="num mono">{{ r.source === 'cart' ? '🎵' : r.number }}</span>
+          <span class="num mono">{{ r.fromCart ? '▦' : r.number }}</span>
           <span class="name">{{ r.name }}</span>
           <span class="state" v-if="r.state === 'prewait'">{{ t('active.prewait') }}</span>
           <span class="state" v-else-if="r.state === 'paused'">{{ t('active.paused') }}</span>
@@ -57,14 +59,14 @@ function warn(r: RunningCue) {
           <span class="time mono">
             {{ formatTime(r.state === 'prewait' ? r.prewaitElapsed : r.elapsed) }}
           </span>
-          <span class="rem mono">{{ r.duration || r.state === 'prewait' ? '-' + formatTime(Math.max(0, remaining(r))) : '∞' }}</span>
+          <span class="rem mono">{{ r.duration || r.state === 'prewait' ? '-' + formatTime(Math.max(0, remaining(r))) : r.type === 'group' ? '' : '∞' }}</span>
           <template v-if="r.seekable && r.state !== 'prewait'">
             <button class="icon" @click="transport.seekInstance(r.iid, 0)" :title="t('active.restart')">⏮</button>
             <button class="icon" @click="transport.nudgeInstance(r.iid, -10)" :title="t('active.back10')">-10</button>
             <button class="icon" @click="transport.nudgeInstance(r.iid, 10)" :title="t('active.fwd10')">+10</button>
           </template>
           <button class="icon" @click="transport.togglePauseInstance(r.iid)" :title="r.state === 'paused' ? t('top.resume') : t('top.pause')">{{ r.state === 'paused' ? '▶' : '❚❚' }}</button>
-          <button class="icon" @click="transport.stopInstance(r.iid, 1)" :title="t('active.fadeOut1')">◢</button>
+          <button class="icon" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')">◢</button>
           <button class="icon" @click="transport.stopInstance(r.iid, 0)" :title="t('active.stopNow')">■</button>
         </div>
       </div>
@@ -116,6 +118,10 @@ function warn(r: RunningCue) {
 .scrub:hover {
   height: 10px;
   opacity: 1;
+}
+.item.child {
+  margin-left: 16px;
+  opacity: 0.85;
 }
 .item.prewait .bar {
   background: rgba(255, 197, 61, 0.2);

@@ -19,7 +19,7 @@ const timer = setInterval(() => (clock.value = new Date()), 250)
 onBeforeUnmount(() => clearInterval(timer))
 const clockText = computed(() => clock.value.toLocaleTimeString(intlLocale.value, { hour12: false }))
 
-const standby = computed(() => show.playheadCue)
+const standby = computed(() => (show.isCart ? show.selected : show.playheadCue))
 const goFlash = ref(false)
 function go() {
   transport.go()
@@ -30,7 +30,9 @@ function go() {
 
 <template>
   <header class="topbar">
-    <button class="go" :class="{ flash: goFlash }" :disabled="!standby" @click="go" :title="t('top.goTitle')">GO</button>
+    <button class="go" :class="{ flash: goFlash, preview: show.isCart }" :disabled="!standby" @click="go" :title="show.isCart ? t('top.previewTitle') : t('top.goTitle')">
+      {{ show.isCart ? t('top.preview') : 'GO' }}
+    </button>
 
     <div class="standby">
       <div class="label">{{ t('top.standby') }} <kbd>{{ t('key.space') }}</kbd></div>
@@ -43,9 +45,9 @@ function go() {
     </div>
 
     <div class="transport">
-      <button class="danger big" @click="transport.stopAll()" :title="t('top.stopAllTitle')">■ {{ t('top.stopAll') }} <kbd>Esc</kbd></button>
+      <button class="danger big" @click="transport.panic()" :title="t('top.stopAllTitle')">■ {{ t('top.stopAll') }} <kbd>Esc</kbd></button>
       <button class="big" :class="{ active: transport.allPaused }" @click="transport.togglePauseAll()" :title="t('top.pauseTitle')">
-        {{ transport.allPaused ? '▶ ' + t('top.resume') : '❚❚ ' + t('top.pause') }} <kbd>P</kbd>
+        {{ transport.allPaused ? '▶ ' + t('top.resume') : '❚❚ ' + t('top.pause') }} <kbd>{{ transport.allPaused ? ']' : '[' }}</kbd>
       </button>
     </div>
 
@@ -108,6 +110,11 @@ function go() {
 }
 .go:hover:not(:disabled) {
   background: var(--go);
+}
+.go.preview {
+  font-size: 18px;
+  background: #3b2a5c;
+  border-color: #8e4ec6;
 }
 .go.flash {
   background: #7dffb0;

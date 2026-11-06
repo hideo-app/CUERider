@@ -1,0 +1,799 @@
+/**
+ * Playback runtime, modelled on QLab 5 (pure TypeScript, dependencies injected so it
+ * can be unit-tested with fake handles and fake timers).
+ *
+ * Timing: pre-wait → action. The post-wait starts with the action; auto-continue fires
+ * the next cue after the post-wait, auto-follow when the action ends.
+ */
+import type { Cue, CueList, GroupCue, ShowSettings, TransitionMode, VideoTarget } from '../../types'
+import { isGroupCue, isMediaCue, isVisualCue } from '../../types'
+import { Timer, TimerHandle, type FadeSpec, type Handle } from '../handle'
+import { isSkipped, locate } from '../../model/tree'
+
+export type RunState = 'prewait' | 'running' | 'paused' | 'stopping'
+
+/** how a cue was started */
+export type FireVia = 'go' | 'trigger' | 'chain' | 'child' | 'preview' | 'transport'
+
+export interface Instance {
+  iid: string
+  cueId: string
+  listId: string
+  /** group instance this one belongs to */
+  parentIid: string | null
+  type: Cue['type']
+  number: string
+  name: string
+  color: string
+  state: RunState
+  elapsed: number
+  duration: number
+  prewaitElapsed: number
+  prewaitDuration: number
+  loop: boolean
+  seekable: boolean
+  fromCart: boolean
+  preview: boolean
+  videoTarget?: VideoTarget
+}
+
+export interface MediaStartOptions {
+  fadeIn: number
+  /** seconds from the trimmed start (Load to time) */
+  offset: number
+}
+
+export interface RuntimeDeps {
+  findCue(id: string): Cue | null
+  listOf(id: string): CueList | null
+  isArmed(c: Cue): boolean
+  targetOf(c: Cue): string
+  settings(): ShowSettings
+  /** media / text cues; throws if the cue cannot play */
+  createHandle(cue: Cue, iid: string, opts: MediaStartOptions): Handle
+  setArm(id: string, armed: boolean): void
+  setTarget(id: string, target: string): void
+  setPlayhead(list: CueList, id: string): void
+  sendNetwork(cue: Cue): void
+  /** a top-level list cue finished playing (auto-remove) */
+  played(cue: Cue): void
+  notify(msg: string, cue?: Cue): void
+  /** reactive wrapper for new instances (Vue `reactive`), identity in tests */
+  track<T extends object>(o: T): T
+  random?(): number
+}
+
+interface Control {
+  inst: Instance
+  handle: Handle | null
+  prewait: Timer | null
+  /** pending post-wait timers started by this instance (they outlive the instance) */
+  timers: Set<Timer>
+  /** stopped by the operator: no auto-follow */
+  stopped: boolean
+  /** group started with GO/trigger: its first media child applies the transition */
+  transitionArmed?: boolean
+  /** live children (group instances) */
+  children: Set<string>
+  /** group: called when a child ends */
+  onChildEnd?: (child: Instance) => void
+  ended: boolean
+}
+
+let seq = 0
+const newIid = () => `i${Date.now().toString(36)}${(seq++).toString(36)}`
+
+export class Runtime {
+  readonly instances: Instance[] = []
+  private controls = new Map<string, Control>()
+  /** Load cues: cueId → load time */
+  readonly loaded = new Map<string, number>()
+  /** random groups: ids already played in the current round */
+  private randomPlayed = new Map<string, Set<string>>()
+  paused = false
+  onChange?: () => void
+  private readonly d: RuntimeDeps
+
+  constructor(deps: RuntimeDeps) {
+    this.d = deps
+  }
+
+  // ---------------------------------------------------------------- queries
+  running(cueId: string): Instance[] {
+    return this.instances.filter((i) => i.cueId === cueId)
+  }
+
+  isRunning(cueId: string): boolean {
+    return this.instances.some((i) => i.cueId === cueId && i.state !== 'stopping')
+  }
+
+  handleOf(iid: string): Handle | null {
+    return this.controls.get(iid)?.handle ?? null
+  }
+
+  // ---------------------------------------------------------------- firing
+  /**
+   * Start a cue. Applies the QLab second-trigger rules when the cue is already running.
+   * Returns the new instance, or null if nothing started.
+   */
+  trigger(cue: Cue, via: FireVia = 'trigger', parentIid: string | null = null): Instance | null {
+    const live = this.instances.filter((i) => i.cueId === cue.id && i.state !== 'stopping' && !i.preview)
+    if (live.length && via !== 'preview') {
+      const st = cue.triggers.secondTrigger
+      switch (st) {
+        case 'nothing':
+          // a paused cue is resumed by a new start (QLab Start cue semantics)
+          if (live.some((i) => i.state === 'paused')) live.forEach((i) => this.resume(i.iid))
+          return null
+        case 'panic':
+          live.forEach((i) => this.stop(i.iid, this.d.settings().panicFade))
+          return null
+        case 'stop':
+          live.forEach((i) => this.stop(i.iid, 0))
+          return null
+        case 'hardStop':
+          live.forEach((i) => this.stop(i.iid, 0))
+          return null
+        case 'hardStopRestart':
+          live.forEach((i) => this.stop(i.iid, 0))
+          break
+        case 'devamp':
+          live.forEach((i) => this.controls.get(i.iid)?.handle?.devamp?.('cue'))
+          return null
+        case 'newInstance':
+          break
+      }
+    }
+    return this.fire(cue, via, parentIid)
+  }
+
+  /** second trigger on key release (hold-to-play) */
+  release(cue: Cue) {
+    if (!cue.triggers.onRelease) return
+    const live = this.instances.filter((i) => i.cueId === cue.id && i.state !== 'stopping')
+    const st = cue.triggers.secondTrigger === 'nothing' ? 'stop' : cue.triggers.secondTrigger
+    for (const i of live) this.stop(i.iid, st === 'panic' ? this.d.settings().panicFade : 0)
+  }
+
+  private fire(cue: Cue, via: FireVia, parentIid: string | null): Instance | null {
+    const list = this.d.listOf(cue.id)
+    if (!list) return null
+    const armed = this.d.isArmed(cue)
+    if (!armed && cue.skipIfDisarmed) {
+      // removed from sequences entirely: pass the chain on
+      if (via === 'chain' || via === 'child') this.chainNext(cue, parentIid, via)
+      return null
+    }
+    const inst: Instance = this.d.track({
+      iid: newIid(),
+      cueId: cue.id,
+      listId: list.id,
+      parentIid,
+      type: cue.type,
+      number: cue.number,
+      name: cue.name,
+      color: cue.color,
+      state: 'running',
+      elapsed: 0,
+      duration: 0,
+      prewaitElapsed: 0,
+      prewaitDuration: cue.preWait,
+      loop: isMediaCue(cue) ? cue.playCount === 0 : false,
+      seekable: isMediaCue(cue),
+      fromCart: list.kind === 'cart',
+      preview: via === 'preview',
+      videoTarget: isVisualCue(cue) ? cue.target : undefined,
+    } satisfies Instance)
+    const ctl: Control = { inst, handle: null, prewait: null, timers: new Set(), children: new Set(), ended: false, stopped: false }
+    this.controls.set(inst.iid, ctl)
+    this.instances.push(inst)
+    if (parentIid) this.controls.get(parentIid)?.children.add(inst.iid)
+
+    const begin = () => this.startAction(cue, ctl, via, armed)
+    if (cue.preWait > 0) {
+      inst.state = 'prewait'
+      ctl.prewait = new Timer(cue.preWait, begin)
+      ctl.prewait.start()
+      if (this.paused) {
+        ctl.prewait.pause()
+        inst.state = 'paused'
+      }
+    } else begin()
+    this.onChange?.()
+    return inst
+  }
+
+  private startAction(cue: Cue, ctl: Control, via: FireVia, armed: boolean) {
+    const inst = ctl.inst
+    ctl.prewait = null
+    if (ctl.ended) return
+    inst.state = 'running'
+
+    // post-wait / auto-continue: counted from the start of the action
+    if (cue.continueMode === 'auto-continue' && via !== 'preview') this.schedulePostWait(ctl, cue, via)
+
+    if (!armed) {
+      // disarmed: no action, but sequences go on
+      this.finish(ctl, cue, via)
+      return
+    }
+
+    let handle: Handle | null = null
+    try {
+      handle = this.action(cue, ctl, via)
+    } catch (e) {
+      this.d.notify(String((e as Error).message ?? e), cue)
+      this.finish(ctl, cue, via)
+      return
+    }
+    if (!handle) {
+      this.finish(ctl, cue, via)
+      return
+    }
+    ctl.handle = handle
+    handle.onEnded = () => this.finish(ctl, cue, via)
+    handle
+      .start()
+      .then(() => {
+        if (this.paused && !ctl.ended) {
+          handle!.pause()
+          inst.state = 'paused'
+        }
+      })
+      .catch((e) => {
+        this.d.notify(String((e as Error).message ?? e), cue)
+        handle!.onEnded = undefined
+        handle!.stop(0)
+        this.finish(ctl, cue, via)
+      })
+  }
+
+  /** what the cue does; returns a handle for cues with a duration */
+  private action(cue: Cue, ctl: Control, via: FireVia): Handle | null {
+    const iid = ctl.inst.iid
+    switch (cue.type) {
+      case 'audio':
+      case 'video':
+      case 'text': {
+        let fadeIn = 'fadeIn' in cue ? cue.fadeIn : 0
+        let transition = via === 'go' || via === 'trigger'
+        const parent = ctl.inst.parentIid ? this.controls.get(ctl.inst.parentIid) : undefined
+        if (!transition && parent?.transitionArmed) {
+          transition = true
+          if (parent.inst.type === 'group' && !this.isTimeline(parent)) parent.transitionArmed = false
+        }
+        if (transition) fadeIn = this.applyTransition(cue, iid, fadeIn)
+        const offset = this.loaded.get(cue.id) ?? 0
+        this.loaded.delete(cue.id)
+        return this.d.createHandle(cue, iid, { fadeIn, offset })
+      }
+      case 'group':
+        if (via === 'go' || via === 'trigger') {
+          ctl.transitionArmed = true
+          // timeline: every child started at once may transition; then disarm
+          setTimeout(() => (ctl.transitionArmed = false), 0)
+        }
+        return this.groupHandle(cue, ctl)
+      case 'fade': {
+        const spec: FadeSpec = {
+          duration: cue.duration,
+          curve: cue.curve,
+          intensity: cue.intensity,
+          relative: cue.relative,
+          level: cue.level.enabled ? cue.level.value : undefined,
+          pan: cue.pan.enabled ? cue.pan.value : undefined,
+          rate: cue.rate.enabled ? cue.rate.value : undefined,
+          opacity: cue.opacity.enabled ? cue.opacity.value : undefined,
+          stopWhenDone: cue.stopWhenDone,
+        }
+        const target = this.d.targetOf(cue)
+        if (!target) this.d.notify('fade-no-target', cue)
+        for (const t of target ? this.targetInstances(target, iid) : []) {
+          const c = this.controls.get(t.iid)
+          if (!c?.handle) continue
+          if (c.handle.fade) c.handle.fade(spec)
+          else if (spec.level !== undefined) c.handle.fadeTo(Math.pow(10, spec.level / 20), spec.duration, spec.stopWhenDone)
+          else if (spec.stopWhenDone) c.handle.stop(spec.duration)
+          if (spec.stopWhenDone) t.state = 'stopping'
+        }
+        return new TimerHandle(cue.duration)
+      }
+      case 'start': {
+        const t = this.d.findCue(this.d.targetOf(cue))
+        if (t) {
+          const paused = this.running(t.id).filter((i) => i.state === 'paused')
+          if (paused.length) paused.forEach((i) => this.resume(i.iid))
+          else this.trigger(t, 'transport')
+        }
+        return null
+      }
+      case 'stop': {
+        const target = this.d.targetOf(cue)
+        for (const t of this.targetInstances(target, iid)) this.stop(t.iid, cue.fadeTime)
+        return cue.fadeTime > 0 ? new TimerHandle(cue.fadeTime) : null
+      }
+      case 'pause':
+        for (const t of this.targetInstances(this.d.targetOf(cue), iid)) this.pause(t.iid)
+        return null
+      case 'load': {
+        const t = this.d.findCue(this.d.targetOf(cue))
+        if (t) this.load(t, cue.loadTime)
+        return null
+      }
+      case 'reset': {
+        const t = this.d.findCue(this.d.targetOf(cue))
+        if (t) this.resetCue(t)
+        return null
+      }
+      case 'devamp': {
+        const targets = this.targetInstances(this.d.targetOf(cue), iid)
+        for (const t of targets) {
+          const h = this.controls.get(t.iid)?.handle
+          if (!h?.devamp) continue
+          h.devamp(cue.devampMode, () => {
+            if (cue.startNext) this.chainNext(cue, ctl.inst.parentIid, 'chain')
+            if (cue.startNext && cue.stopTarget) this.stop(t.iid, 0)
+          })
+        }
+        return null
+      }
+      case 'goto': {
+        const target = this.d.targetOf(cue)
+        const list = this.d.listOf(target)
+        if (list) this.d.setPlayhead(list, target)
+        return null
+      }
+      case 'target':
+        if (cue.targetId) this.d.setTarget(cue.targetId, cue.newTargetId)
+        return null
+      case 'arm':
+      case 'disarm':
+        if (cue.targetId) this.d.setArm(this.d.targetOf(cue), cue.type === 'arm')
+        return null
+      case 'wait':
+        return new TimerHandle(cue.duration)
+      case 'network':
+        this.d.sendNetwork(cue)
+        return null
+      case 'memo':
+        return null
+    }
+  }
+
+  /**
+   * QLab "fade & stop others" / CueRider transitions: a new audio/video/text started with
+   * GO or a trigger fades out same-kind cues of the same list (videos/text: same output).
+   */
+  private applyTransition(cue: Cue, iid: string, fadeIn: number): number {
+    if (!isMediaCue(cue) && cue.type !== 'text') return fadeIn
+    const s = this.d.settings()
+    let mode: TransitionMode = s.transition
+    let time = s.transitionTime
+    if (isMediaCue(cue)) {
+      if (cue.transition !== 'default') mode = cue.transition
+      if (cue.transitionTime > 0) time = cue.transitionTime
+    }
+    if (mode === 'overlap') return fadeIn
+    const self = this.controls.get(iid)?.inst
+    const list = this.d.listOf(cue.id)
+    const target = isVisualCue(cue) ? cue.target : undefined
+    const others = this.instances.filter(
+      (i) =>
+        i.iid !== iid &&
+        !i.preview &&
+        i.type === cue.type &&
+        i.listId === list?.id &&
+        !i.fromCart &&
+        i.videoTarget === target &&
+        // never fade siblings started by the same group
+        !(self?.parentIid && i.parentIid === self.parentIid) &&
+        (i.state === 'running' || i.state === 'paused'),
+    )
+    if (!others.length) return fadeIn
+    for (const o of others) this.stop(o.iid, mode === 'cut' ? 0 : time)
+    return mode === 'crossfade' && fadeIn <= 0 ? time : fadeIn
+  }
+
+  private isTimeline(ctl: Control): boolean {
+    const g = this.d.findCue(ctl.inst.cueId)
+    return !!g && isGroupCue(g) && g.mode === 'timeline'
+  }
+
+  private targetInstances(targetId: string, exceptIid: string): Instance[] {
+    if (!targetId) return this.instances.filter((i) => i.iid !== exceptIid && !i.parentIid)
+    return this.instances.filter((i) => i.iid !== exceptIid && i.cueId === targetId)
+  }
+
+  /** start the next cue of the sequence (same level) */
+  private chainNext(cue: Cue, parentIid: string | null, via: FireVia) {
+    if (via === 'preview') return
+    const list = this.d.listOf(cue.id)
+    if (!list || list.kind === 'cart') return
+    const loc = locate(list.cues, cue.id)
+    if (!loc) return
+    // timeline / playlist / random groups drive their own children
+    if (loc.parent && loc.parent.mode !== 'startFirst' && loc.parent.mode !== 'startFirstEnter') return
+    for (let i = loc.index + 1; i < loc.siblings.length; i++) {
+      const next = loc.siblings[i]
+      if (isSkipped(next)) continue
+      this.trigger(next, parentIid ? 'child' : 'chain', parentIid)
+      return
+    }
+  }
+
+  private finish(ctl: Control, cue: Cue, via: FireVia) {
+    if (ctl.ended) return
+    ctl.ended = true
+    const inst = ctl.inst
+    ctl.prewait?.cancel()
+    if (cue.continueMode === 'auto-follow' && via !== 'preview' && !ctl.stopped) this.chainNext(cue, inst.parentIid, via)
+    this.remove(inst.iid)
+    if (inst.parentIid) {
+      const parent = this.controls.get(inst.parentIid)
+      parent?.children.delete(inst.iid)
+      parent?.onChildEnd?.(inst)
+      this.maybeEndGroup(inst.parentIid)
+    } else if (!inst.preview && !inst.fromCart) {
+      this.d.played(cue)
+    }
+  }
+
+  private remove(iid: string) {
+    const i = this.instances.findIndex((x) => x.iid === iid)
+    if (i >= 0) this.instances.splice(i, 1)
+    this.controls.delete(iid)
+    this.onChange?.()
+  }
+
+  // ---------------------------------------------------------------- post-wait
+  /** pending post-waits (and zero-delay chains) per group instance, so groups do not end early */
+  private pending = new Map<string, number>()
+  private allPostWaits = new Set<Timer>()
+
+  private schedulePostWait(ctl: Control, cue: Cue, via: FireVia) {
+    const parent = ctl.inst.parentIid
+    if (parent) this.pending.set(parent, (this.pending.get(parent) ?? 0) + 1)
+    const done = () => {
+      if (parent) this.pending.set(parent, (this.pending.get(parent) ?? 1) - 1)
+      this.chainNext(cue, parent, via)
+      this.maybeEndGroup(parent)
+    }
+    const cancel = () => {
+      if (parent) this.pending.set(parent, (this.pending.get(parent) ?? 1) - 1)
+      this.maybeEndGroup(parent)
+    }
+    if (cue.postWait <= 0) {
+      queueMicrotask(() => (ctl.stopped ? cancel() : done()))
+      return
+    }
+    const t: Timer = new Timer(cue.postWait, () => {
+      ctl.timers.delete(t)
+      this.allPostWaits.delete(t)
+      done()
+    })
+    ;(t as Timer & { onCancel?: () => void }).onCancel = cancel
+    ctl.timers.add(t)
+    this.allPostWaits.add(t)
+    t.start()
+    if (this.paused) t.pause()
+  }
+
+  private cancelPostWaits(timers: Iterable<Timer>) {
+    for (const t of [...timers]) {
+      if (!this.allPostWaits.has(t)) continue
+      this.allPostWaits.delete(t)
+      t.cancel()
+      ;(t as Timer & { onCancel?: () => void }).onCancel?.()
+    }
+  }
+
+  // ---------------------------------------------------------------- groups
+  private maybeEndGroup(parentIid: string | null) {
+    if (!parentIid) return
+    const ctl = this.controls.get(parentIid)
+    if (!ctl || ctl.ended) return
+    const waiting = this.pending.get(parentIid) ?? 0
+    if (ctl.children.size === 0 && waiting <= 0 && !(this.groupBusy.get(parentIid)?.() ?? false)) {
+      ;(ctl.handle as GroupHandle | null)?.complete()
+    }
+  }
+
+  /** extra "still busy" checks per group (e.g. playlist with more items) */
+  private groupBusy = new Map<string, () => boolean>()
+
+  private groupHandle(group: GroupCue, ctl: Control): Handle {
+    const kids = () => group.children.filter((c) => !isSkipped(c) && this.d.isArmed(c))
+    const iid = ctl.inst.iid
+    const h = new GroupHandle(() => {
+      for (const child of [...ctl.children]) this.stop(child, 0)
+    })
+    h.fadeAll = (fade) => {
+      for (const child of [...ctl.children]) this.stop(child, fade)
+    }
+    h.pauseAll = () => ctl.children.forEach((c) => this.pause(c))
+    h.resumeAll = () => ctl.children.forEach((c) => this.resume(c))
+
+    h.begin = () => {
+      const children = kids()
+      if (!children.length) return h.complete()
+      switch (group.mode) {
+        case 'timeline':
+          // all at once; their pre-waits count from the group start
+          for (const c of children) this.fire(c, 'child', iid)
+          break
+        case 'startFirst':
+        case 'startFirstEnter':
+          this.trigger(children[0], 'child', iid)
+          break
+        case 'random': {
+          const played = this.randomPlayed.get(group.id) ?? new Set<string>()
+          let pool = children.filter((c) => !played.has(c.id) && !this.isRunning(c.id))
+          if (!pool.length) {
+            played.clear()
+            pool = children.filter((c) => !this.isRunning(c.id))
+          }
+          if (!pool.length) return h.complete()
+          const pick = pool[Math.floor((this.d.random ?? Math.random)() * pool.length)]
+          played.add(pick.id)
+          this.randomPlayed.set(group.id, played)
+          this.fire(pick, 'child', iid)
+          break
+        }
+        case 'playlist':
+          this.runPlaylist(group, ctl, h)
+          break
+      }
+      // nothing actually started (all instant cues) → done
+      queueMicrotask(() => this.maybeEndGroup(iid))
+    }
+    return h
+  }
+
+  private runPlaylist(group: GroupCue, ctl: Control, h: GroupHandle) {
+    const iid = ctl.inst.iid
+    let order = group.children.filter((c) => !isSkipped(c) && this.d.isArmed(c))
+    if (group.shuffle) order = shuffle(order, this.d.random ?? Math.random)
+    let index = 0
+    let crossfadeStarted = false
+    let current: Instance | null = null
+    const playAt = (i: number, fadeIn?: number) => {
+      if (i >= order.length) {
+        if (!group.loop) return false
+        if (group.shuffle) order = shuffle(order, this.d.random ?? Math.random)
+        i = 0
+      }
+      index = i
+      crossfadeStarted = false
+      const child = order[index]
+      const inst = this.fire(fadeIn !== undefined && isMediaCue(child) ? ({ ...child, fadeIn } as Cue) : child, 'child', iid)
+      current = inst
+      return true
+    }
+    this.groupBusy.set(iid, () => index < order.length - 1 || group.loop)
+    ctl.onChildEnd = (child) => {
+      if (child !== current) return
+      if (!crossfadeStarted && !h.stopped) playAt(index + 1)
+    }
+    // crossfade: start the next one before the current ends
+    h.onTick = () => {
+      if (!group.crossfade || !current || crossfadeStarted || h.stopped) return
+      const left = current.duration > 0 ? current.duration - current.elapsed : Infinity
+      if (current.state === 'running' && left <= group.crossfadeTime) {
+        crossfadeStarted = true
+        const prev = current
+        if (playAt(index + 1, group.crossfadeTime)) this.stop(prev.iid, Math.max(0.05, left))
+      }
+    }
+    playAt(0)
+  }
+
+  // ---------------------------------------------------------------- transport
+  stop(iid: string, fade = 0) {
+    const ctl = this.controls.get(iid)
+    if (!ctl) return
+    const inst = ctl.inst
+    ctl.stopped = true
+    this.cancelPostWaits(ctl.timers)
+    ctl.timers.clear()
+    if (!ctl.handle) {
+      // still in pre-wait (or instant): just drop it
+      this.finishSilently(ctl)
+      return
+    }
+    if (ctl.handle.paused) fade = 0
+    inst.state = 'stopping'
+    if (ctl.handle instanceof GroupHandle) {
+      ctl.handle.stopped = true
+      if (fade > 0) ctl.handle.fadeAll?.(fade)
+      else ctl.handle.stop()
+      if (ctl.children.size === 0) ctl.handle.complete()
+      return
+    }
+    ctl.handle.stop(fade)
+  }
+
+  /** stop without running continue/follow chains */
+  private finishSilently(ctl: Control) {
+    if (ctl.ended) return
+    ctl.ended = true
+    ctl.prewait?.cancel()
+    const inst = ctl.inst
+    for (const child of [...ctl.children]) this.stop(child, 0)
+    this.remove(inst.iid)
+    if (inst.parentIid) {
+      this.controls.get(inst.parentIid)?.children.delete(inst.iid)
+      this.maybeEndGroup(inst.parentIid)
+    }
+  }
+
+  pause(iid: string) {
+    const ctl = this.controls.get(iid)
+    if (!ctl || ctl.inst.state === 'stopping') return
+    ctl.prewait?.pause()
+    ctl.timers.forEach((t) => t.pause())
+    if (ctl.handle instanceof GroupHandle) ctl.handle.pauseAll?.()
+    ctl.handle?.pause()
+    ctl.inst.state = 'paused'
+  }
+
+  resume(iid: string) {
+    const ctl = this.controls.get(iid)
+    if (!ctl || ctl.inst.state !== 'paused') return
+    ctl.timers.forEach((t) => t.resume())
+    if (ctl.prewait) {
+      ctl.prewait.resume()
+      ctl.inst.state = 'prewait'
+      return
+    }
+    if (ctl.handle instanceof GroupHandle) ctl.handle.resumeAll?.()
+    ctl.handle?.resume()
+    ctl.inst.state = 'running'
+  }
+
+  togglePause(iid: string) {
+    const i = this.instances.find((x) => x.iid === iid)
+    if (!i) return
+    if (i.state === 'paused') this.resume(iid)
+    else this.pause(iid)
+  }
+
+  seek(iid: string, t: number) {
+    const ctl = this.controls.get(iid)
+    if (!ctl?.handle?.seek || ctl.inst.state === 'stopping') return
+    const max = ctl.inst.duration > 0 ? ctl.inst.duration : Infinity
+    const to = Math.max(0, Math.min(t, max))
+    ctl.handle.seek(to)
+    ctl.inst.elapsed = to
+  }
+
+  /** stop all instances of a cue */
+  stopCue(cueId: string, fade = 0) {
+    for (const i of this.instances.filter((x) => x.cueId === cueId)) this.stop(i.iid, fade)
+  }
+
+  /** Panic: fade out and stop everything; a second panic during the fade hard-stops */
+  panic(fade: number) {
+    this.paused = false
+    // pending chains of cues that already ended must not fire after a panic
+    this.cancelPostWaits(this.allPostWaits)
+    for (const i of [...this.instances]) if (!i.parentIid) this.stop(i.iid, fade)
+  }
+
+  pauseAll() {
+    this.paused = true
+    this.allPostWaits.forEach((t) => t.pause())
+    for (const i of this.instances) if (!i.parentIid && i.state !== 'stopping') this.pause(i.iid)
+  }
+
+  resumeAll() {
+    this.paused = false
+    this.allPostWaits.forEach((t) => t.resume())
+    for (const i of this.instances) if (!i.parentIid && i.state === 'paused') this.resume(i.iid)
+  }
+
+  load(cue: Cue, time: number) {
+    if (!isMediaCue(cue)) return
+    const end = cue.endAt > 0 ? cue.endAt : cue.fileDuration
+    const len = Math.max(0, end - cue.startAt)
+    const t = time < 0 ? Math.max(0, len + time) : Math.min(time, len)
+    this.loaded.set(cue.id, t)
+    this.onChange?.()
+  }
+
+  /** Reset cue: stop and discard temporary changes */
+  resetCue(cue: Cue) {
+    this.stopCue(cue.id, 0)
+    this.loaded.delete(cue.id)
+    if (isGroupCue(cue)) this.randomPlayed.delete(cue.id)
+    this.onChange?.()
+  }
+
+  /** Reset workspace: hard stop everything and forget runtime state */
+  resetAll() {
+    this.panic(0)
+    this.loaded.clear()
+    this.randomPlayed.clear()
+    this.onChange?.()
+  }
+
+  /** periodic update of elapsed/duration (call ~30 times per second) */
+  tick() {
+    for (const ctl of this.controls.values()) {
+      const i = ctl.inst
+      if (ctl.prewait) i.prewaitElapsed = ctl.prewait.elapsed
+      const h = ctl.handle
+      if (h) {
+        h.tick()
+        i.elapsed = h.elapsed
+        if (h.duration > 0) i.duration = h.duration
+      }
+    }
+  }
+
+  /** for "set from target" / relative fades */
+  currentLevel(cueId: string): number | undefined {
+    const i = this.instances.find((x) => x.cueId === cueId)
+    return i ? this.controls.get(i.iid)?.handle?.levelDb : undefined
+  }
+}
+
+/** container handle for a Group cue: elapsed runs while any child does */
+export class GroupHandle implements Handle {
+  private watch = new Timer(Infinity, () => {})
+  private done = false
+  stopped = false
+  onEnded?: () => void
+  begin: () => void = () => {}
+  onTick?: () => void
+  fadeAll?: (fade: number) => void
+  pauseAll?: () => void
+  resumeAll?: () => void
+  private readonly stopChildren: () => void
+
+  constructor(stopChildren: () => void) {
+    this.stopChildren = stopChildren
+  }
+
+  get elapsed() {
+    return this.watch.elapsed
+  }
+  get duration() {
+    return 0
+  }
+  get paused() {
+    return this.watch.paused
+  }
+  async start() {
+    this.watch.start()
+    this.begin()
+  }
+  stop() {
+    this.stopped = true
+    this.stopChildren()
+  }
+  fadeTo() {}
+  pause() {
+    this.watch.pause()
+  }
+  resume() {
+    this.watch.resume()
+  }
+  tick() {
+    this.onTick?.()
+  }
+  complete() {
+    if (this.done) return
+    this.done = true
+    this.watch.cancel()
+    this.onEnded?.()
+  }
+}
+
+function shuffle<T>(arr: T[], rnd: () => number): T[] {
+  const a = [...arr]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1))
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
+}

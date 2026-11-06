@@ -11,8 +11,32 @@ export interface Handle {
   resume(): void
   /** optional: jump to a position in seconds (media only) */
   seek?(t: number): void
+  /** optional: QLab-style fade of several parameters (media / visual cues) */
+  fade?(spec: FadeSpec): void
+  /** optional: leave the current loop (slice or whole cue); `onSliceEnd` fires when it is left */
+  devamp?(mode: 'slice' | 'cue', onSliceEnd?: () => void): void
+  /** optional: extra gain for ducking (1 = none), applied with its own ramp */
+  duck?(gain: number, seconds: number): void
+  /** current values, for "relative" fades and "set from target" */
+  readonly levelDb?: number
   tick(): void
   onEnded?: () => void
+}
+
+export type FadeCurveKind = 'scurve' | 'linear' | 'parametric'
+
+export interface FadeSpec {
+  duration: number
+  curve: FadeCurveKind
+  intensity: number
+  relative: boolean
+  /** dB */
+  level?: number
+  pan?: number
+  rate?: number
+  /** 0…1 */
+  opacity?: number
+  stopWhenDone: boolean
 }
 
 /** Pausable countdown timer based on performance.now() */
@@ -47,6 +71,8 @@ export class Timer {
 
   private schedule() {
     const remaining = Math.max(0, this.duration - this.accumulated)
+    // setTimeout overflows above ~24.8 days: treat as "runs until stopped"
+    if (!isFinite(remaining) || remaining > 2_000_000) return
     this.timeout = setTimeout(() => {
       this.done = true
       this.cb()
@@ -86,8 +112,9 @@ export class TimerHandle implements Handle {
   get elapsed() {
     return this.timer.elapsed
   }
+  /** 0 = runs until stopped */
   get duration() {
-    return this.timer.duration
+    return isFinite(this.timer.duration) ? this.timer.duration : 0
   }
   get paused() {
     return this.timer.paused
