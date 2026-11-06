@@ -5,6 +5,7 @@ import { computed, watch } from 'vue'
 import type { MediaCue } from '../../types'
 import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
+import { isWebTarget } from '../../types'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
 import { formatDb, formatTime } from '../../utils/format'
 import { pickMediaFiles } from '../../platform'
@@ -138,10 +139,10 @@ function sortSlices() {
         <div class="out-col">
           <BusSelect
             v-model="cue.bus"
-            :auto-label="cue.type === 'video' && cue.target === 'obs' ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-            :embed-label="cue.type === 'video' && cue.target === 'obs' ? t('insp.outputEmbed') : undefined"
+            :auto-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+            :embed-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputEmbed') : undefined"
           />
-          <span v-if="cue.type === 'video' && cue.target === 'obs' && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
+          <span v-if="cue.type === 'video' && isWebTarget(cue.target) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
         </div>
         <label>{{ t('insp.transition') }}</label>
         <select v-model="cue.transition">
@@ -159,7 +160,7 @@ function sortSlices() {
           <label>{{ t('insp.target') }}</label>
           <select v-model="cue.target">
             <option value="window">{{ t('insp.targetWindow') }}</option>
-            <option value="obs">{{ t('insp.targetObs') }}</option>
+            <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
           </select>
           <label>{{ t('insp.fit') }}</label>
           <select v-model="cue.fit">

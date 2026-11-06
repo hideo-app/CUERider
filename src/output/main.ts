@@ -1,7 +1,8 @@
 /**
  * Video output, driven by the operator window. Same page, two modes:
  * - window: CueRider's own output window (BroadcastChannel)
- * - obs:    OBS Browser Source at http://127.0.0.1:<port>/obs (WebSocket, `?ws=<port>`)
+ * - web:    a web output in any browser, http://127.0.0.1:<port>/out/<id>
+ *           (WebSocket, `?ws=<port>&out=<id>`): an OBS Browser Source, a second PC…
  * Vanilla TS – no framework needed here.
  */
 import { MediaVoice } from '../engine/mediaVoice'
@@ -13,9 +14,11 @@ import { t } from '../i18n'
 import { ensurePlatformReady, isTauri, mediaUrl } from '../platform'
 import './output.css'
 
-const wsPort = new URLSearchParams(location.search).get('ws')
-const target: VideoTarget = wsPort ? 'obs' : 'window'
-document.documentElement.dataset.mode = target
+const params = new URLSearchParams(location.search)
+const wsPort = params.get('ws')
+/** a web output answers to its own id ('obs' = the first output of older shows) */
+const target: VideoTarget = wsPort ? params.get('out') || 'obs' : 'window'
+document.documentElement.dataset.mode = wsPort ? 'web' : 'window'
 
 // ---------- transport ----------
 type Send = (m: FromOutput) => void
@@ -91,7 +94,7 @@ function handle(m: ToOutput) {
       clearHeld()
       break
     case 'identify':
-      ident.textContent = `${m.text}\n${target === 'obs' ? 'OBS' : t('output.window')}`
+      ident.textContent = `${m.text}\n${m.names?.[target] ?? (target === 'window' ? t('output.window') : target)}`
       ident.hidden = false
       setTimeout(() => (ident.hidden = true), 2500)
       break
@@ -104,7 +107,7 @@ function handle(m: ToOutput) {
 // media paths must be convertible before the first 'play' can arrive
 await ensurePlatformReady()
 
-if (target === 'obs') {
+if (wsPort) {
   // opened in a normal browser (not inside OBS): the page is transparent by design,
   // so show a small connection badge instead of an apparently broken white page
   const badge = 'obsstudio' in window ? null : document.createElement('div')
@@ -115,7 +118,7 @@ if (target === 'obs') {
   const setStatus = (connected: boolean) => {
     if (!badge) return
     badge.classList.toggle('on', connected)
-    badge.textContent = `${t('output.obsBadge')} · ${t(connected ? 'output.obsConnected' : 'output.obsWaiting')}`
+    badge.textContent = `${t('output.webBadge', { id: target })} · ${t(connected ? 'output.obsConnected' : 'output.obsWaiting')}`
   }
   setStatus(false)
   const connect = () => {

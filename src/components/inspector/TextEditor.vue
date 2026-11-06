@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useShowStore } from '../../stores/show'
 import { computed } from 'vue'
 import type { TextCue, TextPosition } from '../../types'
 import { t, type MessageKey } from '../../i18n'
+const show = useShowStore()
 import TimeInput from '../TimeInput.vue'
 
 const props = defineProps<{ cue: TextCue }>()
@@ -88,7 +90,7 @@ const previewStyle = computed(() => {
       <label>{{ t('insp.target') }}</label>
       <select v-model="cue.target">
         <option value="window">{{ t('insp.targetWindow') }}</option>
-        <option value="obs">{{ t('insp.targetObs') }}</option>
+        <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
       </select>
     </div>
   </div>

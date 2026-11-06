@@ -36,9 +36,9 @@
 }
 
 /* OBS browser source: transparent when nothing is playing */
-html[data-mode='obs'],
-html[data-mode='obs'] body,
-html[data-mode='obs'] #app {
+html[data-mode='web'],
+html[data-mode='web'] body,
+html[data-mode='web'] #app {
   background: transparent !important;
 }
 .ident {
@@ -80,7 +80,7 @@ html[data-mode='obs'] #app {
   transform: translate(calc(-50% + var(--dx, 0%)), var(--dy, 0%));
 }
 
-/* OBS page opened in a normal browser: connection status */
+/* web output opened in a normal browser: connection status */
 .obs-badge {
   position: fixed;
   left: 12px;

@@ -6,8 +6,8 @@ import { t } from '../i18n'
 
 export const VIDEO_CHANNEL = 'cuerider-video'
 
-/** shown in errors before the OBS server port is known (default port of obs.rs) */
-const OBS_FALLBACK_URL = 'http://127.0.0.1:7531/obs'
+/** the web output server's port before it is known (default port of obs.rs) */
+const WEB_FALLBACK_PORT = 7531
 
 /** voice options without the URL: each output resolves the file path its own way */
 export type OutputVoiceOptions = Omit<VoiceOptions, 'url'>
@@ -30,7 +30,8 @@ export type ToOutput =
   | ({ t: 'seek'; time: number } & Targeted)
   | { t: 'clear' }
   | { t: 'ping' }
-  | { t: 'identify'; text: string }
+  /** each output shows the show name and its own name for a moment */
+  | { t: 'identify'; text: string; names: Record<string, string> }
   /** device + volume of every bus, for the sound of videos in the output window */
   | { t: 'buses'; buses: BusOutputs }
 
@@ -57,19 +58,21 @@ export interface LinkedOutput {
 
 /**
  * Main-window side of the video outputs:
- * - "window": the CueRider output window, over BroadcastChannel
- * - "obs":    an OBS Browser Source pointing at the local server, over WebSocket
+ * - "window":   the CueRider output window, over BroadcastChannel
+ * - web output: any browser page on the local server (/out/<id>), over WebSocket; every
+ *               page gets every message and keeps those for its own id
  */
 class VideoBridge {
   private ch = new BroadcastChannel(VIDEO_CHANNEL)
   private ws: WebSocket | null = null
   private proxies = new Map<string, VideoProxy>()
   private linked = new Map<string, LinkedOutput>()
-  private waiters: Record<VideoTarget, (() => void)[]> = { window: [], obs: [] }
+  private waiters: Record<VideoTarget, (() => void)[]> = {}
   private lastBuses: ToOutput | null = null
-  ready: Record<VideoTarget, boolean> = { window: false, obs: false }
-  /** port of the local server for OBS (0 = not available) */
-  obsPort = 0
+  /** outputs that answered (window, web output ids) */
+  ready: Record<VideoTarget, boolean> = {}
+  /** port of the local web output server (0 = not available) */
+  webPort = 0
   /** keyboard shortcuts pressed while the output window has focus */
   onKey?: (hotkey: string) => void
   /** connection changes (for the UI) */
@@ -78,20 +81,20 @@ class VideoBridge {
   constructor() {
     this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
     this.post({ t: 'ping' })
-    if (isTauri) this.connectObs()
+    if (isTauri) this.connectWeb()
   }
 
-  private async connectObs() {
-    if (!this.obsPort) {
+  private async connectWeb() {
+    if (!this.webPort) {
       try {
-        this.obsPort = await tauriInvoke<number>('obs_server_port')
+        this.webPort = await tauriInvoke<number>('obs_server_port')
       } catch {
         return
       }
       this.onStatus?.()
-      if (!this.obsPort) return
+      if (!this.webPort) return
     }
-    const ws = new WebSocket(`ws://127.0.0.1:${this.obsPort}/ws`)
+    const ws = new WebSocket(`ws://127.0.0.1:${this.webPort}/ws`)
     ws.onopen = () => ws.send(JSON.stringify({ t: 'ping' } satisfies ToOutput))
     ws.onmessage = (ev) => {
       try {
@@ -102,14 +105,15 @@ class VideoBridge {
     }
     ws.onclose = () => {
       this.ws = null
-      if (this.ready.obs) this.outputGone('obs')
-      setTimeout(() => this.connectObs(), 2000)
+      for (const target of Object.keys(this.ready)) if (target !== 'window' && this.ready[target]) this.outputGone(target)
+      setTimeout(() => this.connectWeb(), 2000)
     }
     this.ws = ws
   }
 
-  get obsUrl(): string {
-    return this.obsPort ? `http://127.0.0.1:${this.obsPort}/obs` : ''
+  /** address of a web output's page ('' in the browser build) */
+  webUrl(id: string, port = this.webPort): string {
+    return port ? `http://127.0.0.1:${port}/out/${encodeURIComponent(id)}` : ''
   }
 
   private outputGone(target: VideoTarget) {
@@ -124,7 +128,7 @@ class VideoBridge {
     switch (m.t) {
       case 'ready': {
         this.ready[m.target] = true
-        this.waiters[m.target].splice(0).forEach((f) => f())
+        ;(this.waiters[m.target] ?? []).splice(0).forEach((f) => f())
         if (this.lastBuses) this.post(this.lastBuses)
         const playing = new Set(m.playing ?? [])
         ;[...this.linked.values()].filter((p) => p.target === m.target).forEach((p) => p.remoteReady(playing))
@@ -178,12 +182,12 @@ class VideoBridge {
         clearTimeout(to)
         resolve(true)
       }
-      this.waiters[target].push(ok)
+      ;(this.waiters[target] ??= []).push(ok)
       const iv = setInterval(() => this.post({ t: 'ping' }), 300)
       const to = setTimeout(
         () => {
           clearInterval(iv)
-          this.waiters[target] = this.waiters[target].filter((f) => f !== ok)
+          this.waiters[target] = (this.waiters[target] ?? []).filter((f) => f !== ok)
           resolve(this.ready[target])
         },
         1500,
@@ -212,10 +216,13 @@ class VideoBridge {
     this.linked.delete(iid)
   }
 
-  /** notice shown when a cue starts while OBS is not connected */
+  /** names of the outputs, for messages (set by the show store) */
+  outputName: (target: VideoTarget) => string = (target) => target
+
   /** notice shown when a cue starts while its output is not there */
   waitingMessage(target: VideoTarget): string {
-    return target === 'obs' ? t('err.obsWaiting', { url: this.obsUrl || OBS_FALLBACK_URL }) : t('err.outputWaiting')
+    if (target === 'window') return t('err.outputWaiting')
+    return t('err.webWaiting', { name: this.outputName(target), url: this.webUrl(target) || this.webUrl(target, WEB_FALLBACK_PORT) })
   }
 }
 

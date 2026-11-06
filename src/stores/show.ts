@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
-import { busIds, CART_BUS, FIXED_BUSES, hasTarget, isBusId, isGroupCue, isMediaCue, MAX_BUSES, QUEUE_BUS } from '../types'
+import { busIds, CART_BUS, FIXED_BUSES, hasTarget, isBusId, isGroupCue, isMediaCue, isWebTarget, MAX_BUSES, QUEUE_BUS, WINDOW_TARGET } from '../types'
 import { baseName, isVideoFile, uid } from '../utils/format'
 import {
   askSaveChanges,
@@ -127,6 +127,31 @@ export const useShowStore = defineStore('show', () => {
     if (show.value.settings.videoBus === id) show.value.settings.videoBus = 'auto'
     const { [id]: _gone, ...rest } = show.value.settings.buses
     show.value.settings.buses = rest
+  }
+
+  // ---------- web outputs ----------
+  /** name of an output: the window, or a web output (custom name or "Web output N") */
+  function targetName(target: string): string {
+    if (target === WINDOW_TARGET) return t('insp.targetWindow')
+    const outs = show.value.settings.webOutputs
+    const i = outs.findIndex((o) => o.id === target)
+    if (i < 0) return target
+    return outs[i].name.trim() || t('webOut.default', { n: i + 1 })
+  }
+
+  function addWebOutput(): string {
+    const id = `out-${uid().slice(0, 6)}`
+    show.value.settings.webOutputs.push({ id, name: '' })
+    return id
+  }
+
+  /** removes a web output: cues on it (and the default) go to the first other one, or the window */
+  function removeWebOutput(id: string) {
+    const s = show.value.settings
+    s.webOutputs = s.webOutputs.filter((o) => o.id !== id)
+    const to = s.webOutputs[0]?.id ?? WINDOW_TARGET
+    for (const c of allCues.value) if ((c.type === 'video' || c.type === 'text') && c.target === id) c.target = to
+    if (s.videoTarget === id) s.videoTarget = to
   }
 
   function setActiveList(id: string) {
@@ -307,7 +332,7 @@ export const useShowStore = defineStore('show', () => {
   function withCueDefaults(cue: Cue): Cue {
     const s = show.value.settings
     if (cue.type === 'video' || cue.type === 'text') cue.target = s.videoTarget
-    if (cue.type === 'video') cue.bus = s.videoBus === 'embed' && s.videoTarget !== 'obs' ? 'auto' : s.videoBus
+    if (cue.type === 'video') cue.bus = s.videoBus === 'embed' && !isWebTarget(s.videoTarget) ? 'auto' : s.videoBus
     return cue
   }
 
@@ -1071,6 +1096,9 @@ export const useShowStore = defineStore('show', () => {
     canAddBus,
     addBus,
     removeBus,
+    targetName,
+    addWebOutput,
+    removeWebOutput,
     isCart,
     filePath,
     dirty,

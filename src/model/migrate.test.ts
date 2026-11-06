@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { migrateShow } from './migrate'
-import type { AudioCue, FadeCue, GroupCue } from '../types'
+import type { AudioCue, FadeCue, GroupCue, VideoCue } from '../types'
 
 const names = { cueName: (t: string) => t, list: 'Main', cart: 'Cart' }
 
@@ -146,6 +146,28 @@ describe('migrateShow', () => {
     expect(s.lists[0].bus).toBe('queue')
     expect((s.lists[0].cues as AudioCue[]).map((c) => c.bus)).toEqual(['auto', 'bus-x1'])
     expect(s.settings.videoBus).toBe('auto')
+  })
+
+  it('keeps the OBS output of older shows as the first web output', () => {
+    const old = migrateShow(
+      { app: 'CueRider', version: 2, name: 'x', lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'v', type: 'video', target: 'obs' }] }], settings: { videoTarget: 'obs' } },
+      names,
+    )
+    expect(old.settings.webOutputs).toEqual([{ id: 'obs', name: '' }])
+    expect(old.settings.videoTarget).toBe('obs')
+    expect((old.lists[0].cues[0] as VideoCue).target).toBe('obs')
+    const many = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'v', type: 'video', target: 'gone' }, { id: 'w', type: 'video', target: 'out-b' }] }],
+        settings: { webOutputs: [{ id: 'out-a', name: 'Streaming' }, { id: 'out-b', name: 'Ledwall' }, { id: 'bad id!' }] },
+      },
+      names,
+    )
+    expect(many.settings.webOutputs.map((o) => o.id)).toEqual(['out-a', 'out-b'])
+    expect((many.lists[0].cues as VideoCue[]).map((c) => c.target)).toEqual(['out-a', 'out-b'])
   })
 
   it('rejects other files', () => {

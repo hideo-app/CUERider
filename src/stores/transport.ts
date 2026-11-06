@@ -626,6 +626,9 @@ export const useTransportStore = defineStore('transport', () => {
       }
     },
   )
+  // output names in notices ("Ledwall not connected…")
+  videoBridge().outputName = (target) => showStore.targetName(target)
+
   // the output window plays video sound on the bus devices: keep it informed
   watch(
     () => Object.fromEntries(busIds(settings.value).map((id) => [id, { sinkId: settings.value.buses[id].deviceId, volumeDb: settings.value.buses[id].volume }])),

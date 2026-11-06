@@ -2,7 +2,7 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { busIds, CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, QUEUE_BUS, type BusSettings, type ShowSettings, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { busIds, CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, QUEUE_BUS, type BusSettings, type ShowSettings, type WebOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
 import { createCue, createList, defaultBus, defaultSettings, type NameFn } from './factory'
 import { uid } from '../utils/format'
 
@@ -140,6 +140,31 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !known(settings.videoBus)) settings.videoBus = 'auto'
 }
 
+/**
+ * Web outputs: a list of { id, name } (older shows had one "OBS" output, id 'obs', which
+ * stays the first). Video / text cues and the default target pointing to an output the
+ * show does not have go to the first web output, or to the output window if there is none.
+ */
+function fixTargets(settings: ShowSettings, raw: Raw, lists: CueList[]) {
+  const outs: WebOutput[] = []
+  if (Array.isArray(raw.webOutputs)) {
+    for (const o of raw.webOutputs)
+      if (isObj(o) && typeof o.id === 'string' && /^[\w-]+$/.test(o.id) && !outs.some((x) => x.id === o.id))
+        outs.push({ id: o.id, name: typeof o.name === 'string' ? o.name : '' })
+  } else outs.push({ id: FIRST_WEB_OUTPUT, name: '' })
+  settings.webOutputs = outs
+  const fallback = outs[0]?.id ?? WINDOW_TARGET
+  const fix = (t: unknown) => (t === WINDOW_TARGET || outs.some((o) => o.id === t) ? (t as string) : fallback)
+  settings.videoTarget = settings.videoTarget === WINDOW_TARGET ? WINDOW_TARGET : fix(settings.videoTarget)
+  const visit = (cues: Cue[]) => {
+    for (const c of cues) {
+      if ((c.type === 'video' || c.type === 'text') && 'target' in c) c.target = fix(c.target)
+      if (isGroupCue(c)) visit(c.children)
+    }
+  }
+  for (const l of lists) visit(l.cues)
+}
+
 export function migrateShow(data: unknown, names: MigrateNames): Show {
   if (!isObj(data) || data.app !== 'CueRider') throw new Error('not a CueRider show')
   const settingsRaw = isObj(data.settings) ? data.settings : {}
@@ -161,7 +186,6 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   if (oldBuffer > 0)
     for (const r of [...busIds(settings).map((id) => settings.buses[id]), settings.audition])
       if (/^asio:/i.test(r.nativeDevice) && !settings.audioBuffers[r.nativeDevice]) settings.audioBuffers[r.nativeDevice] = oldBuffer
-  if (settings.videoTarget !== 'window' && settings.videoTarget !== 'obs') settings.videoTarget = 'window'
 
 
   let lists: CueList[]
@@ -192,6 +216,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   }
   if (!lists.length) lists.push(createList('list', names.list))
   fixBuses(settings, settingsRaw, lists)
+  fixTargets(settings, settingsRaw, lists)
   const activeListId = lists.some((l) => l.id === data.activeListId) ? String(data.activeListId) : lists[0].id
   return { app: 'CueRider', version: 2, name: String(data.name ?? ''), lists, activeListId, settings }
 }

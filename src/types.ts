@@ -48,7 +48,24 @@ export interface BusSettings extends NativeRouting {
 export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
 
 /** where a video / text cue is shown */
-export type VideoTarget = 'window' | 'obs'
+/**
+ * where a video / text cue is shown: CueRider's output window ('window') or one of the
+ * show's web outputs, by id (a page any browser can show: an OBS Browser Source, a second PC…)
+ */
+export type VideoTarget = string
+export const WINDOW_TARGET = 'window'
+/** id of the first web output: older shows called it "OBS" and their cues point to it */
+export const FIRST_WEB_OUTPUT = 'obs'
+
+export interface WebOutput {
+  id: string
+  /** '' = default name ("Web output 1", …) */
+  name: string
+}
+
+export function isWebTarget(target: VideoTarget): boolean {
+  return target !== WINDOW_TARGET
+}
 
 export const CUE_TYPES = [
   'audio',
@@ -461,6 +478,8 @@ export interface ShowSettings {
   activeNewestFirst: boolean
   /** destination given to new video and text cues */
   videoTarget: VideoTarget
+  /** web outputs (pages served by CueRider at /out/<id>), in order */
+  webOutputs: WebOutput[]
   /** sound output given to new video cues ('embed' = inside OBS, for OBS targets) */
   videoBus: BusId | 'auto' | 'embed'
   osc: OscSettings

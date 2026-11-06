@@ -13,7 +13,7 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, type BusId, type MidiTrigger, type NativeRouting } from '../types'
+import { CART_BUS, FIXED_BUSES, isWebTarget, type BusId, type MidiTrigger, type NativeRouting } from '../types'
 import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
@@ -109,17 +109,22 @@ function setRate(device: string, rate: number) {
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
 
 const bridge = videoBridge()
-const obsUrl = ref(bridge.obsUrl)
-const obsConnected = ref(bridge.ready.obs)
-bridge.onStatus = () => {
-  obsUrl.value = bridge.obsUrl
-  obsConnected.value = bridge.ready.obs
+/** bumped when an output connects / leaves, so URLs and dots refresh */
+const outputsTick = ref(0)
+bridge.onStatus = () => outputsTick.value++
+function webUrl(id: string): string {
+  void outputsTick.value
+  return bridge.webUrl(id)
 }
-const copied = ref(false)
-async function copyObsUrl() {
-  await navigator.clipboard.writeText(obsUrl.value)
-  copied.value = true
-  setTimeout(() => (copied.value = false), 1500)
+function webConnected(id: string): boolean {
+  void outputsTick.value
+  return !!bridge.ready[id]
+}
+const copied = ref('')
+async function copyUrl(id: string) {
+  await navigator.clipboard.writeText(webUrl(id))
+  copied.value = id
+  setTimeout(() => (copied.value = ''), 1500)
 }
 const osc = ref<Awaited<ReturnType<typeof oscStatus>>>(null)
 async function refreshOsc() {
@@ -152,7 +157,9 @@ function describe(tr: MidiTrigger) {
 }
 
 function identify() {
-  bridge.post({ t: 'identify', text: show.show.name })
+  const names: Record<string, string> = { window: show.targetName('window') }
+  for (const o of s.value.webOutputs) names[o.id] = show.targetName(o.id)
+  bridge.post({ t: 'identify', text: show.show.name, names })
 }
 
 const BUS_HINT: Partial<Record<BusId, MessageKey>> = { queue: 'settings.queueHint', cart: 'settings.cartHint' }
@@ -419,7 +426,7 @@ function onToggle(sec: Section, e: Event) {
             <div class="col">
               <select v-model="s.videoTarget">
                 <option value="window">{{ t('insp.targetWindow') }}</option>
-                <option value="obs">{{ t('insp.targetObs') }}</option>
+                <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
               </select>
               <span class="muted small">{{ t('settings.videoTargetHint') }}</span>
             </div>
@@ -429,23 +436,32 @@ function onToggle(sec: Section, e: Event) {
             <div class="col">
               <BusSelect
                 v-model="s.videoBus"
-                :auto-label="s.videoTarget === 'obs' ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-                :embed-label="s.videoTarget === 'obs' ? t('insp.outputEmbed') : undefined"
+                :auto-label="isWebTarget(s.videoTarget) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+                :embed-label="isWebTarget(s.videoTarget) ? t('insp.outputEmbed') : undefined"
               />
               <span class="muted small">{{ t('settings.videoBusHint') }}</span>
             </div>
           </div>
-          <div class="field">
-            <label>{{ t('settings.obsSource') }}</label>
+          <div class="field wide">
+            <label>{{ t('settings.webOutputs') }}</label>
             <div class="col">
-              <div v-if="obsUrl" class="row wrap">
-                <code class="url">{{ obsUrl }}</code>
-                <button class="small-btn" @click="copyObsUrl">{{ copied ? t('settings.copied') : t('settings.copy') }}</button>
-                <span class="dot" :class="{ on: obsConnected }"></span>
-                <span class="small" :class="obsConnected ? 'ok' : 'muted'">{{ obsConnected ? t('settings.connected') : t('settings.notConnected') }}</span>
+              <div v-for="(o, i) in s.webOutputs" :key="o.id" class="web-out">
+                <input v-model="o.name" class="web-name" :placeholder="t('webOut.default', { n: i + 1 })" :aria-label="t('settings.webOutputName')" />
+                <template v-if="webUrl(o.id)">
+                  <code class="url">{{ webUrl(o.id) }}</code>
+                  <button class="small-btn" @click="copyUrl(o.id)">{{ copied === o.id ? t('settings.copied') : t('settings.copy') }}</button>
+                  <span class="dot" :class="{ on: webConnected(o.id) }"></span>
+                  <span class="small" :class="webConnected(o.id) ? 'ok' : 'muted'">{{ webConnected(o.id) ? t('settings.connected') : t('settings.notConnected') }}</span>
+                </template>
+                <button type="button" class="icon remove" :title="t('settings.removeWebOutput')" :aria-label="t('settings.removeWebOutput')" @click="show.removeWebOutput(o.id)">
+                  <Trash2 :size="14" />
+                </button>
               </div>
-              <span v-else class="muted small">{{ t('settings.desktopOnly') }}</span>
-              <span class="muted small">{{ t('settings.obsHint') }}</span>
+              <div class="row">
+                <button type="button" class="small-btn add-web" @click="show.addWebOutput()"><Plus :size="13" /> {{ t('settings.addWebOutput') }}</button>
+                <span v-if="!webUrl(s.webOutputs[0]?.id ?? 'x') && !isTauri" class="muted small">{{ t('settings.desktopOnly') }}</span>
+              </div>
+              <span class="muted small">{{ t('settings.webHint') }}</span>
             </div>
           </div>
           <div class="field">
@@ -632,6 +648,26 @@ details > :not(summary) {
 }
 .bus-name .remove:hover {
   color: var(--warn);
+}
+.web-out {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.web-out .web-name {
+  width: 170px;
+}
+.web-out .remove {
+  padding: 4px;
+  color: var(--text-3);
+  margin-left: auto;
+}
+.web-out .remove:hover {
+  color: var(--warn);
+}
+.add-web {
+  gap: 6px;
 }
 .add-bus {
   margin-top: 10px;
