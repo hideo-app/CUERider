@@ -36,11 +36,20 @@ function reveal(id: string) {
 <template>
   <Modal :title="t('warn.title')" :width="560" @close="emit('close')">
     <p v-if="!rows.length" class="muted">{{ t('warn.none') }}</p>
-    <div v-for="r in rows" :key="r.id" class="row" @click="reveal(r.id)">
+    <div
+      v-for="r in rows"
+      :key="r.id"
+      class="row"
+      role="button"
+      tabindex="0"
+      @click="reveal(r.id)"
+      @keydown.enter.prevent="reveal(r.id)"
+      @keydown.space.prevent.stop="reveal(r.id)"
+    >
       <div class="head">
         <span class="list muted">{{ r.list }}</span>
         <span class="label">{{ r.label }}</span>
-        <Flag v-if="r.flagged" class="flag" :size="14" />
+        <span v-if="r.flagged" :title="t('insp.flagged')"><Flag class="flag" :size="14" role="img" aria-hidden="false" :aria-label="t('insp.flagged')" /></span>
       </div>
       <div v-for="(i, k) in r.issues" :key="k" class="issue"><CircleX :size="13" /> {{ i }}</div>
     </div>

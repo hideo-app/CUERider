@@ -103,6 +103,7 @@ function toggleDay(days: number[], d: number) {
             :key="d"
             class="day"
             :class="{ on: cue.triggers.wallClock.days.includes(d) }"
+            :aria-pressed="cue.triggers.wallClock.days.includes(d)"
             @click="toggleDay(cue.triggers.wallClock.days, d)"
           >
             {{ t(`day.${d}` as MessageKey) }}
@@ -147,7 +148,8 @@ function toggleDay(days: number[], d: number) {
   border-color: var(--warn);
 }
 .day.on {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #fff;
 }
 </style>

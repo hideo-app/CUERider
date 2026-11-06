@@ -55,10 +55,12 @@ watch(tabs, (ts) => {
   if (!ts.includes(tab.value)) tab.value = 'basics'
 })
 
-const isRunning = computed(() => (cue.value ? transport.runningByRef.has(cue.value.id) : false))
+/** only this cue's previews: the button must never stop the cue on air */
+const previews = computed(() => (cue.value ? transport.running.filter((i) => i.cueId === cue.value!.id && i.preview) : []))
+const isRunning = computed(() => previews.value.length > 0)
 function audition() {
   if (!cue.value) return
-  if (isRunning.value) transport.stopRef(cue.value.id, 0.3)
+  if (isRunning.value) for (const i of previews.value) transport.stopInstance(i.iid, 0.3)
   else transport.preview(cue.value)
 }
 </script>
@@ -90,8 +92,8 @@ function audition() {
     <div v-else-if="!cue" class="empty muted">{{ t('insp.selectCue') }}</div>
 
     <template v-else>
-      <div class="tabs">
-        <button v-for="tb in tabs" :key="tb" :class="{ on: tab === tb }" @click="tab = tb">{{ t(tb === 'action' ? actionLabel : TAB_LABEL[tb]) }}</button>
+      <div class="tabs" role="tablist">
+        <button v-for="tb in tabs" :key="tb" role="tab" :aria-selected="tab === tb" :class="{ on: tab === tb }" @click="tab = tb">{{ t(tb === 'action' ? actionLabel : TAB_LABEL[tb]) }}</button>
       </div>
       <fieldset class="body">
         <BasicsTab v-if="tab === 'basics'" :cue="cue" />
@@ -131,6 +133,7 @@ function audition() {
   background: var(--bg-3);
   color: var(--text);
   font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 .body {
   border: none;
@@ -154,15 +157,46 @@ button.stop {
   background: #3a1d20;
   border-color: #6b2a2e;
 }
+/* the audition Stop must stay reachable: wrap instead of clipping, and no uppercase tracking on the buttons */
+.inspector .panel-head {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.inspector .panel-head button {
+  text-transform: none;
+  letter-spacing: 0;
+  flex-shrink: 0;
+}
 </style>
 
 <style>
 /* shared by the inspector tabs */
 .insp-grid {
   display: grid;
-  grid-template-columns: 110px 1fr;
+  /* minmax(0, …): a long select option (target, MIDI port) clips instead of widening the panel */
+  grid-template-columns: 110px minmax(0, 1fr);
   gap: 7px 10px;
   align-items: center;
+}
+.insp-grid > * {
+  min-width: 0;
+}
+.insp-grid select,
+.insp .inline select {
+  max-width: 100%;
+  min-width: 0;
+}
+/* one even rhythm between the groups of a tab (inspector only: dialogs reuse .insp for their fields) */
+.inspector .insp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inspector .insp p {
+  margin: 0;
+}
+.inspector .insp h4 {
+  margin: 4px 0 0;
 }
 .insp-grid > label:not(.check) {
   color: var(--text-2);

@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { audioEngine } from '../engine/audioEngine'
 import { gainToDb } from '../utils/format'
 import type { BusId } from '../types'
+import { t } from '../i18n'
 
 const props = defineProps<{ bus: BusId }>()
 
@@ -47,18 +48,31 @@ function draw() {
   }
 }
 
+let ro: ResizeObserver | undefined
+// keep the backing bitmap in step with the CSS box (the bus column flexes with the window)
+function fit(c: HTMLCanvasElement) {
+  const r = window.devicePixelRatio || 1
+  c.width = Math.max(1, Math.round(c.clientWidth * r))
+  c.height = Math.max(1, Math.round(c.clientHeight * r))
+}
+
 onMounted(() => {
   const c = canvas.value!
-  const ratio = window.devicePixelRatio || 1
-  c.width = c.clientWidth * ratio
-  c.height = c.clientHeight * ratio
+  fit(c)
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => fit(c))
+    ro.observe(c)
+  }
   draw()
 })
-onBeforeUnmount(() => cancelAnimationFrame(raf))
+onBeforeUnmount(() => {
+  cancelAnimationFrame(raf)
+  ro?.disconnect()
+})
 </script>
 
 <template>
-  <canvas ref="canvas" class="meter" title="Livello (dBFS)"></canvas>
+  <canvas ref="canvas" class="meter" :title="t('meter.title')"></canvas>
 </template>
 
 <style scoped>

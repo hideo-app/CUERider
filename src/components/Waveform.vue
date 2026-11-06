@@ -92,6 +92,9 @@ function draw() {
 // ---------- marker dragging ----------
 type Drag = { kind: 'start' | 'end' | 'slice'; index: number }
 let drag: Drag | null = null
+/** a marker moves only after a few px of real movement: a click with jitter must not nudge it */
+let downX = 0
+let moved = false
 
 function timeAt(e: MouseEvent): number {
   const r = canvas.value!.getBoundingClientRect()
@@ -112,6 +115,8 @@ function onDown(e: MouseEvent) {
   if (!props.editable || !duration.value) return
   drag = hit(e)
   if (!drag) return
+  downX = e.clientX
+  moved = false
   e.preventDefault()
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp, { once: true })
@@ -123,6 +128,10 @@ function round(v: number) {
 
 function onMove(e: MouseEvent) {
   if (!drag) return
+  if (!moved) {
+    if (Math.abs(e.clientX - downX) < 3) return
+    moved = true
+  }
   const time = round(timeAt(e))
   const cue = props.cue
   if (drag.kind === 'start') cue.startAt = Math.min(time, end.value - 0.1)
@@ -144,6 +153,7 @@ function onHover(e: MouseEvent) {
 /** add a slice where you double-click */
 function onDbl(e: MouseEvent) {
   if (!props.editable || !duration.value) return
+  if (hit(e)) return // on a marker: no stray slice
   const time = round(timeAt(e))
   if (time <= props.cue.startAt || time >= end.value) return
   props.cue.slices.push({ time, playCount: 1 })
@@ -183,8 +193,8 @@ onBeforeUnmount(() => ro?.disconnect())
       <span class="spacer"></span>
       <template v-if="playPos !== null && editable">
         <span class="mono small">{{ formatTime(playPos) }}</span>
-        <button class="mini" @click="setFromPlayhead('start')" :title="t('wave.setStart')"><ArrowLeftToLine :size="14" /></button>
-        <button class="mini" @click="setFromPlayhead('end')" :title="t('wave.setEnd')"><ArrowRightToLine :size="14" /></button>
+        <button class="mini" @click="setFromPlayhead('start')" :title="t('wave.setStart')" :aria-label="t('wave.setStart')"><ArrowLeftToLine :size="14" /></button>
+        <button class="mini" @click="setFromPlayhead('end')" :title="t('wave.setEnd')" :aria-label="t('wave.setEnd')"><ArrowRightToLine :size="14" /></button>
       </template>
     </div>
   </div>
@@ -236,7 +246,10 @@ canvas {
   font-size: 11px;
 }
 .mini {
+  min-width: 26px;
+  min-height: 24px;
   padding: 1px 6px;
+  justify-content: center;
   font-size: 12px;
 }
 </style>

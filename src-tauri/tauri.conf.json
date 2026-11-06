@@ -16,7 +16,7 @@
         "title": "CueRider",
         "width": 1400,
         "height": 860,
-        "minWidth": 1000,
+        "minWidth": 440,
         "minHeight": 600,
         "resizable": true,
         "backgroundThrottling": "disabled",

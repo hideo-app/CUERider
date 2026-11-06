@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { CircleCheck, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
+import { CircleAlert, CircleCheck, Info, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
 import type { Cue, CueType } from './types'
 import { eventToHotkey } from './utils/format'
-import { fileToPicked, isTauri, onNativeFileDrop, pathToPicked, tauriInvoke, type PickedFile } from './platform'
+import { confirmDialog, fileToPicked, isTauri, onNativeFileDrop, pathToPicked, tauriInvoke, type PickedFile } from './platform'
 import { videoBridge } from './engine/videoBridge'
 import { t } from './i18n'
 import { startOscControl } from './engine/oscControl'
@@ -32,6 +32,27 @@ const transport = useTransportStore()
 const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | 'asrun' | null>(null)
 const dropping = ref(false)
 const inspectorOpen = ref(true)
+
+// ---------- narrow window (e.g. a third of the screen): everything in one column ----------
+/** same breakpoint as the CSS below and TopBar.vue */
+const NARROW = '(max-width: 820px)'
+const narrowQuery = window.matchMedia(NARROW)
+const narrow = ref(narrowQuery.matches)
+/** the inspector closes by itself when the window gets narrow (the list needs the height) and comes back when it widens */
+let inspectorBeforeNarrow = true
+function onNarrowChange() {
+  narrow.value = narrowQuery.matches
+}
+watch(
+  narrow,
+  (n) => {
+    if (n) {
+      inspectorBeforeNarrow = inspectorOpen.value
+      inspectorOpen.value = false
+    } else inspectorOpen.value = inspectorBeforeNarrow
+  },
+  { immediate: true },
+)
 
 // ---------- bottom dock: a cart next to the On air panel ----------
 const carts = computed(() => show.lists.filter((l) => l.kind === 'cart'))
@@ -119,6 +140,13 @@ function handleHotkey(hk: string, repeat = false): boolean {
     case 'Ctrl+D':
       show.duplicateSelected()
       return true
+    // keyboard alternative to dragging the list tabs
+    case 'Alt+ArrowLeft':
+    case 'Alt+ArrowRight': {
+      const i = show.lists.findIndex((l) => l.id === show.activeList.id)
+      show.moveList(show.activeList.id, hk === 'Alt+ArrowLeft' ? i - 1 : i + 2)
+      return true
+    }
     case 'Ctrl+L':
       dialog.value = 'asrun'
       return true
@@ -144,11 +172,14 @@ function handleHotkey(hk: string, repeat = false): boolean {
     case 'Ctrl+Shift+S':
       show.save(true)
       return true
+    // never replace the show while cues are playing (they would keep going with no list)
     case 'Ctrl+O':
-      show.open()
+      if (!transport.running.length) show.open()
+      else show.lastInfo = t('top.stopFirst')
       return true
     case 'Ctrl+N':
-      show.newShow()
+      if (!transport.running.length) show.newShow()
+      else show.lastInfo = t('top.stopFirst')
       return true
     case 'Ctrl+A':
       show.selectedIds = show.rows.map((r) => r.cue.id)
@@ -193,7 +224,14 @@ function onKeydown(e: KeyboardEvent) {
     return
   }
   if (isTyping(el)) {
-    if (e.key === 'Escape') el.blur()
+    if (e.key === 'Escape') {
+      el.blur()
+      // a closed <select> has no use for Esc: it stays the panic key
+      if (el.tagName === 'SELECT') {
+        e.preventDefault()
+        if (!e.repeat) transport.panic()
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') {
       e.preventDefault()
       el.blur()
@@ -201,6 +239,7 @@ function onKeydown(e: KeyboardEvent) {
     }
     return
   }
+  if (dialog.value) return // keys pressed while a dialog is open stay in the dialog (no GO / hotkeys on the hidden list)
   if (el.classList.contains('hotkey')) return // HotkeyInput is capturing
   const hk = eventToHotkey(e)
   if (!hk) return
@@ -209,6 +248,12 @@ function onKeydown(e: KeyboardEvent) {
     // keep Space from "clicking" a focused button
     if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
   }
+}
+
+/** footer Reset: a hard stop of everything, so ask first when something is playing */
+async function resetWorkspace() {
+  if (transport.running.length && !(await confirmDialog(t('footer.resetConfirm', { n: transport.running.length })))) return
+  transport.resetWorkspace()
 }
 
 // ---------- copy / cut / paste of cues ----------
@@ -302,6 +347,7 @@ onMounted(async () => {
   startWallClock(show, transport)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keyup', onKeyup)
+  narrowQuery.addEventListener('change', onNarrowChange)
   document.addEventListener('copy', onCopy)
   document.addEventListener('cut', onCut)
   document.addEventListener('paste', onPaste)
@@ -328,6 +374,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keyup', onKeyup)
+  narrowQuery.removeEventListener('change', onNarrowChange)
   document.removeEventListener('copy', onCopy)
   document.removeEventListener('cut', onCut)
   document.removeEventListener('paste', onPaste)
@@ -338,7 +385,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app" @dragover="onDragOver" @dragleave.self="dropping = false" @drop="onDrop">
+  <div class="app" :class="{ narrow }" @dragover="onDragOver" @dragleave.self="dropping = false" @drop="onDrop">
     <TopBar @settings="dialog = 'settings'" />
     <main class="main">
       <div class="lists">
@@ -352,10 +399,10 @@ onBeforeUnmount(() => {
       <ActiveCues />
       <CartGrid v-if="dockCart" :list="dockCart" compact class="dock">
         <template #title>
-          <select class="dock-select" :value="dockCart.id" @change="dockCartId = ($event.target as HTMLSelectElement).value">
+          <select class="dock-select" :value="dockCart.id" @change="dockCartId = ($event.target as HTMLSelectElement).value; ($event.target as HTMLElement).blur()">
             <option v-for="c in dockCarts" :key="c.id" :value="c.id">{{ c.name }}</option>
           </select>
-          <button class="dock-edit" @click="show.setActiveList(dockCart.id)" :title="t('cart.openFull')"><Pencil :size="14" /></button>
+          <button class="dock-edit" @click="show.setActiveList(dockCart.id)" :title="t('cart.openFull')" :aria-label="t('cart.openFull')"><Pencil :size="14" /></button>
         </template>
       </CartGrid>
     </section>
@@ -365,17 +412,17 @@ onBeforeUnmount(() => {
         <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle')"><MonitorPlay :size="14" /> {{ t('mode.show') }}</button>
       </div>
       <template v-if="show.canEdit">
-        <button class="ghost" @click="show.undo()" :title="t('footer.undo') + ' (Ctrl+Z)'"><Undo2 :size="15" /></button>
-        <button class="ghost" @click="show.redo()" :title="t('footer.redo') + ' (Ctrl+Shift+Z)'"><Redo2 :size="15" /></button>
-        <button class="ghost" @click="inspectorOpen = !inspectorOpen" :title="t('footer.inspector') + ' (Ctrl+I)'"><PanelRight :size="15" /> {{ t('insp.title') }}</button>
+        <button class="ghost" @click="show.undo()" :title="t('footer.undo') + ' (Ctrl+Z)'" :aria-label="t('footer.undo') + ' (Ctrl+Z)'"><Undo2 :size="15" /></button>
+        <button class="ghost" @click="show.redo()" :title="t('footer.redo') + ' (Ctrl+Shift+Z)'" :aria-label="t('footer.redo') + ' (Ctrl+Shift+Z)'"><Redo2 :size="15" /></button>
+        <button class="ghost" @click="inspectorOpen = !inspectorOpen" :title="t('footer.inspector') + ' (Ctrl+I)'"><PanelRight :size="15" /> <span class="lbl">{{ t('insp.title') }}</span></button>
       </template>
       <div class="spacer"></div>
       <button class="ghost" :class="{ bad: show.issueCount }" @click="dialog = 'warnings'" :title="t('warn.title') + ' (Ctrl+B)'">
-        <template v-if="show.issueCount"><TriangleAlert :size="15" /> {{ t('footer.broken', { n: show.issueCount }) }}</template>
-        <template v-else><CircleCheck :size="15" /> {{ t('footer.noBroken') }}</template>
+        <template v-if="show.issueCount"><TriangleAlert :size="15" /> {{ show.issueCount }}<span class="lbl">&nbsp;{{ t('footer.brokenLabel') }}</span></template>
+        <template v-else><CircleCheck :size="15" /> <span class="lbl">{{ t('footer.noBroken') }}</span></template>
       </button>
-      <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'"><ScrollText :size="15" /> {{ t('asrun.open') }}</button>
-      <button class="ghost" @click="transport.resetWorkspace()" :title="t('footer.resetTitle')"><RotateCcw :size="15" /> {{ t('footer.reset') }}</button>
+      <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'"><ScrollText :size="15" /> <span class="lbl">{{ t('asrun.open') }}</span></button>
+      <button class="ghost reset" @click="resetWorkspace" :title="t('footer.resetTitle')"><RotateCcw :size="15" /> <span class="lbl">{{ t('footer.reset') }}</span></button>
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
 
@@ -391,8 +438,18 @@ onBeforeUnmount(() => {
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 
+    <!-- announced to screen readers: errors right away (alert), notices politely (status) -->
     <div class="toasts">
-      <div v-for="toast in transport.toasts" :key="toast.id" class="toast" :class="toast.kind">{{ toast.text }}</div>
+      <div
+        v-for="toast in transport.toasts"
+        :key="toast.id"
+        class="toast"
+        :class="toast.kind"
+        :role="toast.kind === 'error' ? 'alert' : 'status'"
+      >
+        <component :is="toast.kind === 'error' ? CircleAlert : Info" class="toast-ico" :size="16" />
+        <span>{{ toast.text }}</span>
+      </div>
     </div>
   </div>
 </template>
@@ -417,14 +474,17 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .bottom {
-  height: 250px;
+  /* gives height back to the cue list on short windows, unchanged on full HD */
+  height: clamp(180px, 30vh, 250px);
   display: flex;
   gap: 8px;
   padding: 8px;
   flex-shrink: 0;
 }
 .dock {
-  flex: 0 0 520px;
+  /* proportional: On air gets room on laptops, the cart grows on large screens */
+  flex: 0 0 clamp(420px, 38%, 720px);
+  min-width: 0;
 }
 .dock-select {
   padding: 1px 6px;
@@ -433,6 +493,9 @@ onBeforeUnmount(() => {
 }
 .dock-edit {
   margin-left: 4px;
+  min-width: 26px;
+  min-height: 24px;
+  justify-content: center;
   padding: 0 6px;
   font-size: 12px;
 }
@@ -444,6 +507,47 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--line);
   background: var(--bg-2);
   font-size: 12px;
+}
+
+/* ---------- narrow window (a third of the screen): one column, top to bottom ----------
+   cue list (and the inspector when opened) take the free height; On air and the docked cart
+   sit below it at a size that follows the window height */
+.app.narrow .main {
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 6px 0;
+}
+.app.narrow .lists {
+  flex: 3 1 0;
+  min-height: 150px;
+}
+.app.narrow .main .inspector {
+  width: auto;
+  flex: 2 1 0;
+  min-height: 150px;
+}
+.app.narrow .bottom {
+  flex-direction: column;
+  height: auto;
+  gap: 6px;
+  padding: 6px;
+}
+.app.narrow .bottom > :first-child {
+  flex: 0 0 clamp(80px, 12vh, 190px);
+  min-height: 0;
+}
+.app.narrow .dock {
+  flex: 0 0 clamp(110px, 20vh, 280px);
+  min-width: 0;
+}
+.app.narrow .footer {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  gap: 2px;
+}
+/* footer on one row: icons only, the words stay in the tooltips */
+.app.narrow .footer .lbl {
+  display: none;
 }
 .footer .mode {
   display: flex;
@@ -460,18 +564,26 @@ onBeforeUnmount(() => {
   border-radius: 0 6px 6px 0;
 }
 .footer .mode button.on {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #fff;
 }
 .ghost {
   background: none;
   border-color: transparent;
+  min-height: 26px;
+  min-width: 28px;
+  justify-content: center;
   padding: 3px 8px;
   font-size: 12px;
   color: var(--text-2);
 }
 .ghost.bad {
   color: var(--stop);
+}
+.footer .reset {
+  color: var(--stop);
+  margin-left: 12px;
 }
 .badge-show {
   background: var(--go-dark);
@@ -503,8 +615,12 @@ onBeforeUnmount(() => {
   gap: 6px;
   z-index: 70;
   max-width: 420px;
+  pointer-events: none; /* never swallow clicks meant for the dock cart below */
 }
 .toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   padding: 8px 12px;
   border-radius: 6px;
   background: var(--bg-4);
@@ -514,5 +630,12 @@ onBeforeUnmount(() => {
 .toast.error {
   background: #3a1d20;
   border-color: #6b2a2e;
+}
+.toast-ico {
+  margin-top: 1px;
+  color: var(--accent);
+}
+.toast.error .toast-ico {
+  color: #ff8a8e;
 }
 </style>

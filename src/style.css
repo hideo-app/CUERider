@@ -4,12 +4,22 @@
   --bg-3: #23262e;
   --bg-4: #2c3039;
   --line: #333844;
+  /* borders that identify a control (inputs, selects): ≥ 3:1 against the panels */
+  --line-strong: #626a7e;
   --text: #e6e8ee;
-  --text-2: #9aa1b1;
-  --text-3: #6b7284;
+  --text-2: #a3aaba;
+  /* tertiary text still ≥ 4.5:1 on panels (WCAG AA) */
+  --text-3: #8a92a4;
+  /* accent for text, rings and indicators */
   --accent: #0090ff;
+  /* filled accent behind white text (≥ 4.5:1) */
+  --accent-strong: #0070d6;
   --go: #2ecc71;
-  --go-dark: #1e8c4c;
+  --go-dark: #187a41;
+  --go-hover: #1e8c4c;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  /* shared motion tokens (reduced to ~0 with prefers-reduced-motion) */
+  --t-fast: 0.12s;
   --stop: #e5484d;
   --warn: #ffc53d;
   --radius: 6px;
@@ -47,6 +57,10 @@ button {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+  transition:
+    background-color var(--t-fast),
+    border-color var(--t-fast),
+    color var(--t-fast);
 }
 /* Lucide icons: same weight everywhere, sitting on the text baseline */
 .lucide {
@@ -58,21 +72,49 @@ button {
 button:hover:not(:disabled) {
   background: var(--bg-4);
 }
+/* pressed: darker, no size change (no layout jitter) */
+button:active:not(:disabled) {
+  background: var(--bg);
+  border-color: var(--line-strong);
+}
+
+/* keyboard focus: a visible ring on every control (mouse clicks do not show it) */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+button:focus-visible,
+[role='button']:focus-visible,
+[role='option']:focus-visible,
+[tabindex]:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  position: relative;
+  z-index: 1;
+}
 button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #fff;
+}
+button.primary:hover:not(:disabled) {
+  background: #0a7ce6;
 }
 button.danger {
   background: #3a1d20;
   border-color: #6b2a2e;
   color: #ffb3b5;
 }
+/* icon-only buttons: at least 26×26 px to hit with the pointer (WCAG 2.2 target size) */
 button.icon {
   padding: 4px 7px;
+  min-width: 28px;
+  min-height: 26px;
+  justify-content: center;
 }
 
 input,
@@ -81,7 +123,7 @@ textarea {
   font: inherit;
   color: var(--text);
   background: var(--bg);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   padding: 5px 8px;
   min-width: 0;
@@ -93,12 +135,22 @@ textarea:focus {
   outline: none;
   border-color: var(--accent);
 }
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+input[type='checkbox']:focus-visible,
+input[type='range']:focus-visible {
+  box-shadow: var(--focus-ring);
+}
 input[type='checkbox'] {
   accent-color: var(--accent);
 }
 input[type='range'] {
   accent-color: var(--accent);
   padding: 0;
+  margin: 0;
 }
 textarea {
   resize: vertical;
@@ -135,6 +187,34 @@ textarea {
 }
 .spacer {
   flex: 1;
+}
+
+/* text only for screen readers */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* operators who asked the OS for less motion get (almost) none */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-fast: 0.01s;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 ::-webkit-scrollbar {

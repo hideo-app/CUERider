@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { Flag } from 'lucide-vue-next'
 import type { Cue, CueType, SecondTrigger } from '../../types'
 import { BUS_IDS } from '../../types'
-import { useShowStore, cueTypeLabel, CUE_COLORS } from '../../stores/show'
+import { useShowStore, cueTypeLabel, CUE_COLORS, colorName } from '../../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
 import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
@@ -124,9 +124,9 @@ function pickTarget(e: Event) {
           class="swatch"
           :class="{ on: f.color.value === col }"
           :style="{ background: col || 'var(--bg)' }"
-          :title="col || t('common.none')"
+          :title="colorName(col)"
           @click="f.color.set(col)"
-        ></button>
+         :aria-label="colorName(col)" :aria-pressed="f.color.value === col"></button>
       </div>
 
       <label>{{ t('insp.preWait') }}</label>

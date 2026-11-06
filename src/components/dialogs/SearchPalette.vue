@@ -50,14 +50,30 @@ function onKey(e: KeyboardEvent) {
 
 <template>
   <div class="bg" @mousedown.self="emit('close')">
-    <div class="palette">
-      <input ref="input" v-model="query" :placeholder="t('search.placeholder')" @keydown="onKey" spellcheck="false" />
-      <div v-if="query.trim() && !hits.length" class="none muted">{{ t('search.none') }}</div>
-      <div v-else-if="hits.length" ref="listEl" class="hits">
+    <div class="palette" role="dialog" aria-modal="true" :aria-label="t('search.label')">
+      <input
+        ref="input"
+        v-model="query"
+        :placeholder="t('search.placeholder')"
+        :aria-label="t('search.label')"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-controls="search-hits"
+        :aria-expanded="hits.length > 0"
+        :aria-activedescendant="hits.length ? 'search-hit-' + active : undefined"
+        @keydown="onKey"
+        spellcheck="false"
+      />
+      <div v-if="query.trim() && !hits.length" class="none muted" role="status">{{ t('search.none') }}</div>
+      <div v-else-if="hits.length" ref="listEl" id="search-hits" class="hits" role="listbox">
         <button
           v-for="(h, i) in hits"
           :key="h.cue.id + h.list.id"
+          :id="'search-hit-' + i"
           class="hit"
+          role="option"
+          tabindex="-1"
+          :aria-selected="i === active"
           :class="{ on: i === active }"
           @mousemove="active = i"
           @click="choose(h, $event.ctrlKey || $event.metaKey)"

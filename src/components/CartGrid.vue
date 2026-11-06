@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CircleX, Play, Plus, Repeat } from 'lucide-vue-next'
+import { CircleOff, CircleX, Play, Plus, Repeat } from 'lucide-vue-next'
 import type { BusId, Cue, CueList } from '../types'
 import BusSelect from './BusSelect.vue'
 import { isMediaCue, mediaLength } from '../types'
@@ -130,7 +130,7 @@ function resize(rows: number, cols: number) {
         <input class="num" type="number" min="1" max="15" :value="list.cols" @change="resize(list.rows, +($event.target as HTMLInputElement).value)" :title="t('cart.cols')" />
       </template>
     </div>
-    <div class="grid" :style="{ gridTemplateColumns: `repeat(${list.cols}, 1fr)`, gridTemplateRows: compact ? undefined : `repeat(${list.rows}, 1fr)` }">
+    <div class="grid" :style="{ gridTemplateColumns: `repeat(${list.cols}, 1fr)`, gridTemplateRows: compact ? `repeat(${list.rows}, minmax(40px, 1fr))` : `repeat(${list.rows}, 1fr)` }">
       <div
         v-for="cell in cells"
         :key="cell.r + ',' + cell.c"
@@ -150,16 +150,17 @@ function resize(rows: number, cols: number) {
         @mousedown="onCellDown($event, cell)"
         @mouseup="onCellUp()"
         @mouseleave="onCellUp()"
-        :title="cell.cue ? cell.cue.notes || cell.cue.name : show.canEdit ? t('cart.emptyTitle') : ''"
+        :title="cell.cue ? (show.isArmed(cell.cue) ? '' : t('cart.disarmed') + ' — ') + (cell.cue.notes || cell.cue.name) : show.canEdit ? t('cart.emptyTitle') : ''"
       >
         <template v-if="cell.cue">
           <span class="fill"></span>
           <span class="top">
             <span class="ico"><CueTypeIcon :type="cell.cue.type" /></span>
             <span class="label">{{ cell.cue.name }}</span>
-            <button v-if="!playOnClick" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')"><Play :size="13" fill="currentColor" /></button>
+            <button v-if="!playOnClick" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')" :aria-label="t('cart.play')"><Play :size="13" fill="currentColor" /></button>
           </span>
           <span class="meta">
+            <CircleOff v-if="!show.isArmed(cell.cue)" :size="12" />
             <kbd v-if="cell.cue.triggers.hotkey">{{ cell.cue.triggers.hotkey }}</kbd>
             <span class="mono" v-if="cell.run && cell.run.duration">-{{ formatTime(Math.max(0, cell.run.duration - cell.run.elapsed), false) }}</span>
             <span class="mono" v-else-if="length(cell.cue)">{{ formatTime(length(cell.cue), false) }}</span>
@@ -189,8 +190,14 @@ function resize(rows: number, cols: number) {
   padding: 8px;
   overflow: auto;
 }
+/* docked: the rows share the dock height (min 40px each, then it scrolls) so a 4-row cart fits */
 .compact .grid {
-  grid-auto-rows: 58px;
+  gap: 4px;
+  padding: 6px;
+}
+.compact .cell {
+  min-height: 0;
+  padding: 3px 8px;
 }
 .cell {
   position: relative;

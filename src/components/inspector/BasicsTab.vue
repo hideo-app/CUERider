@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { CircleX, Flag } from 'lucide-vue-next'
 import type { Cue } from '../../types'
-import { useShowStore, CUE_COLORS } from '../../stores/show'
+import { useShowStore, CUE_COLORS, colorName } from '../../stores/show'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 
@@ -30,9 +30,9 @@ const inCart = computed(() => show.listOfCue(props.cue.id)?.kind === 'cart')
           class="swatch"
           :class="{ on: cue.color === col }"
           :style="{ background: col || 'var(--bg)' }"
-          :title="col || t('common.none')"
+          :title="colorName(col)"
           @click="cue.color = col"
-        ></button>
+         :aria-label="colorName(col)" :aria-pressed="cue.color === col"></button>
       </div>
       <label>{{ t('insp.preWait') }}</label>
       <TimeInput v-model="cue.preWait" />
@@ -81,7 +81,6 @@ const inCart = computed(() => show.listOfCue(props.cue.id)?.kind === 'cart')
   outline-offset: 1px;
 }
 .issues {
-  margin-top: 8px;
   padding: 8px 10px;
   border-radius: 6px;
   background: #3a1d20;

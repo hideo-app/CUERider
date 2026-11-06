@@ -64,6 +64,8 @@ export const useTransportStore = defineStore('transport', () => {
   const toasts = ref<Toast[]>([])
   const version = ref(0)
   let lastGo = 0
+  /** bumped each time GO actually fires something (drives the GO button flash) */
+  const goCount = ref(0)
   let lastPanic = 0
   let lastSelectedPanic = 0
 
@@ -252,10 +254,12 @@ export const useTransportStore = defineStore('transport', () => {
     if (list.kind === 'cart') {
       // carts have no playhead: GO previews the selection (QLab)
       previewSelected()
+      goCount.value++
       return
     }
     const cue = showStore.playheadCue
     if (!cue) return
+    goCount.value++
     if (allPaused.value) resumeAll()
     const next = playheadAfterGo(list.cues, cue.id)
     if (isGroupCue(cue) && cue.mode === 'startFirstEnter') {
@@ -490,6 +494,7 @@ export const useTransportStore = defineStore('transport', () => {
     notify,
     isLoaded,
     asrunVersion,
+    goCount,
     go,
     triggerCue,
     releaseCue,

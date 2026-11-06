@@ -72,7 +72,7 @@ function onTabClick(id: string) {
 </script>
 
 <template>
-  <nav ref="nav" class="tabs" :class="{ dragging: !!dragId }">
+  <nav ref="nav" class="tabs" :class="{ dragging: !!dragId }" role="tablist" :aria-label="t('tabs.lists')">
     <div
       v-for="(l, i) in show.lists"
       :key="l.id"
@@ -81,25 +81,30 @@ function onTabClick(id: string) {
         on: l.id === show.activeList.id,
         cart: l.kind === 'cart',
         moving: dragId === l.id,
+        renaming: renaming === l.id,
         'drop-before': dragId && dropIndex === i,
         'drop-after': dragId && dropIndex === show.lists.length && i === show.lists.length - 1,
       }"
+      role="tab"
+      :aria-selected="l.id === show.activeList.id"
+      tabindex="0"
       @mousedown="onTabDown($event, l.id)"
       @click="onTabClick(l.id)"
+      @keydown.enter.stop.prevent="show.setActiveList(l.id)"
       @dblclick="startRename(l.id, l.name)"
-      :title="t(l.kind === 'cart' ? 'tabs.cartTitle' : 'tabs.listTitle')"
+      :title="l.name + ' · ' + t(l.kind === 'cart' ? 'tabs.cartTitle' : 'tabs.listTitle') + ' · ' + t('tabs.moveHint')"
     >
       <component :is="l.kind === 'cart' ? LayoutGrid : List" class="ico" :size="14" />
       <input v-if="renaming === l.id" ref="input" v-model="draft" @blur="commit" @keydown.enter="commit" @keydown.esc="renaming = null" @click.stop />
-      <span v-else>{{ l.name }}</span>
+      <span v-else class="nm">{{ l.name }}</span>
       <template v-if="l.id === show.activeList.id && show.canEdit">
-        <button v-if="show.lists.length > 1" class="mini" @click.stop="show.deleteList(l.id)" :title="t('tabs.delete')"><X :size="13" /></button>
+        <button v-if="show.lists.length > 1" class="mini" @click.stop="show.deleteList(l.id)" :title="t('tabs.delete')" :aria-label="t('tabs.delete') + ' ' + l.name"><X :size="13" /></button>
       </template>
     </div>
-    <template v-if="show.canEdit">
+    <span v-if="show.canEdit" class="adds">
       <button class="add" @click="show.addList('list')" :title="t('tabs.addList')"><Plus :size="13" /> {{ t('tabs.list') }}</button>
       <button class="add" @click="show.addList('cart')" :title="t('tabs.addCart')"><Plus :size="13" /> {{ t('tabs.cart') }}</button>
-    </template>
+    </span>
   </nav>
 </template>
 
@@ -110,6 +115,35 @@ function onTabClick(id: string) {
   gap: 2px;
   overflow-x: auto;
   min-height: 30px;
+  scrollbar-width: thin;
+}
+/* tabs shrink to an ellipsis before the strip scrolls */
+.tab {
+  flex: 0 1 auto;
+  min-width: 72px;
+  max-width: 200px;
+}
+.tab .nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab .ico,
+.mini {
+  flex: none;
+}
+.tab.renaming {
+  flex: none;
+  max-width: none;
+}
+/* the add buttons stay in view when the strip does scroll */
+.adds {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  position: sticky;
+  right: 0;
+  background: var(--bg);
 }
 .tab {
   display: flex;
@@ -167,7 +201,12 @@ function onTabClick(id: string) {
   padding: 1px 4px;
 }
 .mini {
-  padding: 0 5px;
+  /* 24×24 px target (WCAG 2.2) around a small icon */
+  min-width: 24px;
+  min-height: 24px;
+  margin: -4px -6px -4px 0;
+  padding: 0;
+  justify-content: center;
   font-size: 12px;
   border: none;
   background: none;
@@ -179,6 +218,7 @@ function onTabClick(id: string) {
 .add {
   margin-left: 6px;
   margin-bottom: 3px;
+  min-height: 24px;
   padding: 2px 8px;
   font-size: 12px;
   color: var(--text-2);

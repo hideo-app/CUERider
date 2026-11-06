@@ -28,7 +28,7 @@ function warn(r: RunningCue) {
       <span>{{ t('active.title') }}</span>
       <span class="muted">{{ transport.running.length }}</span>
       <div class="spacer"></div>
-      <button class="icon" :disabled="!transport.running.length" @click="transport.panic()">{{ t('top.stopAll') }}</button>
+      <button class="icon danger" :disabled="!transport.running.length" @click="transport.panic()">{{ t('top.stopAll') }}</button>
     </div>
     <div class="list">
       <div v-if="!transport.running.length" class="empty muted">{{ t('active.empty') }}</div>
@@ -48,7 +48,7 @@ function warn(r: RunningCue) {
         ></div>
         <div class="row">
           <span class="num mono"><LayoutGrid v-if="r.fromCart" :size="13" /><template v-else>{{ r.number }}</template></span>
-          <span class="name">{{ r.name }}</span>
+          <span class="name" :title="r.name">{{ r.name }}</span>
           <span class="state" v-if="r.state === 'prewait'">{{ t('active.prewait') }}</span>
           <span class="state" v-else-if="r.state === 'paused'">{{ t('active.paused') }}</span>
           <span class="state" v-else-if="r.state === 'stopping'">{{ t('active.stopping') }}</span>
@@ -60,14 +60,15 @@ function warn(r: RunningCue) {
             <template v-if="r.duration || r.state === 'prewait'">-{{ formatTime(Math.max(0, remaining(r))) }}</template>
             <InfinityIcon v-else-if="r.type !== 'group'" :size="14" />
           </span>
-          <template v-if="r.seekable && r.state !== 'prewait'">
-            <button class="icon" @click="transport.seekInstance(r.iid, 0)" :title="t('active.restart')"><SkipBack :size="14" /></button>
+          <!-- the slot is always there (hidden when unusable) so the time / remaining columns line up across rows -->
+          <span class="seek" :class="{ off: !(r.seekable && r.state !== 'prewait') }">
+            <button class="icon" @click="transport.seekInstance(r.iid, 0)" :title="t('active.restart')" :aria-label="t('active.restart')"><SkipBack :size="14" /></button>
             <button class="icon" @click="transport.nudgeInstance(r.iid, -10)" :title="t('active.back10')">-10</button>
             <button class="icon" @click="transport.nudgeInstance(r.iid, 10)" :title="t('active.fwd10')">+10</button>
-          </template>
-          <button class="icon" @click="transport.togglePauseInstance(r.iid)" :title="r.state === 'paused' ? t('top.resume') : t('top.pause')"><component :is="r.state === 'paused' ? Play : Pause" :size="14" fill="currentColor" /></button>
-          <button class="icon" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')"><TrendingDown :size="14" /></button>
-          <button class="icon" @click="transport.stopInstance(r.iid, 0)" :title="t('active.stopNow')"><Square :size="13" fill="currentColor" /></button>
+          </span>
+          <button class="icon" @click="transport.togglePauseInstance(r.iid)" :title="r.state === 'paused' ? t('top.resume') : t('top.pause')" :aria-label="r.state === 'paused' ? t('top.resume') : t('top.pause')"><component :is="r.state === 'paused' ? Play : Pause" :size="14" fill="currentColor" /></button>
+          <button class="icon sep" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')" :aria-label="t('active.panic')"><TrendingDown :size="14" /></button>
+          <button class="icon danger" @click="transport.stopInstance(r.iid, 0)" :title="t('active.stopNow')" :aria-label="t('active.stopNow')"><Square :size="13" fill="currentColor" /></button>
         </div>
       </div>
     </div>
@@ -78,6 +79,7 @@ function warn(r: RunningCue) {
 .active {
   flex: 1;
   min-width: 0;
+  container-type: inline-size;
 }
 .list {
   overflow: auto;
@@ -176,5 +178,24 @@ function warn(r: RunningCue) {
 .row button {
   padding: 2px 7px;
   font-size: 11px;
+}
+/* keeps pause apart from the stop pair (fade stop, stop now) */
+.row button.sep {
+  margin-left: 8px;
+}
+.seek {
+  display: inline-flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.seek.off {
+  visibility: hidden;
+}
+/* narrow On air panel: the cue name wins over elapsed time and the seek buttons (the scrub bar still seeks) */
+@container (max-width: 600px) {
+  .time,
+  .seek {
+    display: none;
+  }
 }
 </style>

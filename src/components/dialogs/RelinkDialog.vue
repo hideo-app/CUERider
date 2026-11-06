@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue'
 import { ArrowRight, CircleCheck, CircleX } from 'lucide-vue-next'
 import { useShowStore } from '../../stores/show'
-import { findFilesIn, pickFolder, pickMediaFiles } from '../../platform'
+import { confirmDialog, findFilesIn, pickFolder, pickMediaFiles } from '../../platform'
 import { missingFiles as checkMissing } from '../../engine/waveform'
 import { basename, dirname, resolveFrom, sharedTail } from '../../model/paths'
 import { isMediaCue } from '../../types'
@@ -28,6 +28,12 @@ const searching = ref(false)
 const result = ref('')
 
 const mappedCount = computed(() => rows.filter((r) => mapping.value[r.path]).length)
+
+/** backdrop click, Esc or Cancel: ask before throwing away the files matched so far */
+async function onClose() {
+  if (mappedCount.value && !(await confirmDialog(t('relink.discard', { n: mappedCount.value })))) return
+  emit('close')
+}
 
 async function searchFolder() {
   const dir = await pickFolder()
@@ -78,7 +84,7 @@ function apply() {
 </script>
 
 <template>
-  <Modal :title="t('relink.title')" :width="720" @close="emit('close')">
+  <Modal :title="t('relink.title')" :width="720" @close="onClose">
     <p v-if="!rows.length" class="muted">{{ t('relink.none') }}</p>
     <template v-else>
       <p class="muted small">{{ t('relink.intro') }}</p>
@@ -105,7 +111,7 @@ function apply() {
       </div>
     </template>
     <template #actions>
-      <button @click="emit('close')">{{ t('common.cancel') }}</button>
+      <button @click="onClose">{{ t('common.cancel') }}</button>
       <button class="primary" :disabled="!mappedCount" @click="apply">{{ t('relink.apply', { n: mappedCount }) }}</button>
     </template>
   </Modal>
@@ -122,7 +128,6 @@ function apply() {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 50vh;
   overflow: auto;
 }
 .row {

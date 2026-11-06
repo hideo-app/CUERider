@@ -103,23 +103,23 @@ watch(
       <div class="spacer"></div>
       <template v-if="editable">
         <label class="bus-default muted" :title="t('bus.listDefaultTitle')">
-          {{ t('bus.listDefault') }}
+          <span class="lbl">{{ t('bus.listDefault') }}</span>
           <BusSelect :model-value="show.activeList.bus" @update:model-value="(v) => (show.activeList.bus = v as BusId)" />
         </label>
         <span class="sep"></span>
-        <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ' (Ctrl+1)'"><CueTypeIcon type="audio" /> {{ cueTypeLabel('audio') }}</button>
-        <button @click="show.newCueOfType('video')" :title="t('list.addVideo') + ' (Ctrl+3)'"><CueTypeIcon type="video" /> {{ cueTypeLabel('video') }}</button>
-        <button @click="show.newCueOfType('group')" :title="t('list.addGroup') + ' (Ctrl+0)'"><CueTypeIcon type="group" /> {{ cueTypeLabel('group') }}</button>
-        <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ' (Ctrl+7)'"><CueTypeIcon type="fade" /> {{ cueTypeLabel('fade') }}</button>
+        <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ' (Ctrl+1)'"><CueTypeIcon type="audio" /> <span class="lbl">{{ cueTypeLabel('audio') }}</span></button>
+        <button @click="show.newCueOfType('video')" :title="t('list.addVideo') + ' (Ctrl+3)'"><CueTypeIcon type="video" /> <span class="lbl">{{ cueTypeLabel('video') }}</span></button>
+        <button @click="show.newCueOfType('group')" :title="t('list.addGroup') + ' (Ctrl+0)'"><CueTypeIcon type="group" /> <span class="lbl">{{ cueTypeLabel('group') }}</span></button>
+        <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ' (Ctrl+7)'"><CueTypeIcon type="fade" /> <span class="lbl">{{ cueTypeLabel('fade') }}</span></button>
         <CueTypeMenu @pick="show.newCueOfType" />
         <span class="sep"></span>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(true)" :title="t('clip.cut') + ' (Ctrl+X)'"><Scissors :size="15" /></button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(false)" :title="t('clip.copy') + ' (Ctrl+C)'"><Copy :size="15" /></button>
-        <button class="icon" :disabled="!show.clipboard.length" @click="show.paste()" :title="t('clip.paste') + ' (Ctrl+V)'"><ClipboardPaste :size="15" /></button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="show.duplicateSelected()" :title="t('list.duplicate') + ' (Ctrl+D)'"><CopyPlus :size="15" /></button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="show.ungroupSelected()" :title="t('list.ungroup')"><Ungroup :size="15" /></button>
-        <button class="icon" :disabled="!show.selectedIds.length" @click="show.deleteSelected()" :title="t('list.delete')"><Trash2 :size="15" /></button>
-        <button class="icon" :disabled="!show.cues.length" @click="emit('renumber')" :title="t('list.renumber') + ' (Ctrl+R)'"><ListOrdered :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(true)" :title="t('clip.cut') + ' (Ctrl+X)'" :aria-label="t('clip.cut') + ' (Ctrl+X)'"><Scissors :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(false)" :title="t('clip.copy') + ' (Ctrl+C)'" :aria-label="t('clip.copy') + ' (Ctrl+C)'"><Copy :size="15" /></button>
+        <button class="icon" :disabled="!show.clipboard.length" @click="show.paste()" :title="t('clip.paste') + ' (Ctrl+V)'" :aria-label="t('clip.paste') + ' (Ctrl+V)'"><ClipboardPaste :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="show.duplicateSelected()" :title="t('list.duplicate') + ' (Ctrl+D)'" :aria-label="t('list.duplicate') + ' (Ctrl+D)'"><CopyPlus :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="show.ungroupSelected()" :title="t('list.ungroup')" :aria-label="t('list.ungroup')"><Ungroup :size="15" /></button>
+        <button class="icon" :disabled="!show.selectedIds.length" @click="show.deleteSelected()" :title="t('list.delete')" :aria-label="t('list.delete')"><Trash2 :size="15" /></button>
+        <button class="icon" :disabled="!show.cues.length" @click="emit('renumber')" :title="t('list.renumber') + ' (Ctrl+R)'" :aria-label="t('list.renumber') + ' (Ctrl+R)'"><ListOrdered :size="15" /></button>
         <span class="sep"></span>
       </template>
       <button
@@ -128,12 +128,12 @@ watch(
         @click="show.show.settings.autoRemovePlayed = !show.show.settings.autoRemovePlayed"
         :title="t('list.autoRemoveTitle')"
       >
-        <component :is="show.show.settings.autoRemovePlayed ? SquareCheckBig : Square" :size="15" /> {{ t('list.autoRemove') }}
+        <component :is="show.show.settings.autoRemovePlayed ? SquareCheckBig : Square" :size="15" /> <span class="lbl">{{ t('list.autoRemove') }}</span>
       </button>
     </div>
 
     <div class="scroll">
-      <table>
+      <table :class="{ editable }">
         <thead>
           <tr>
             <th class="c-grip"></th>
@@ -143,9 +143,9 @@ watch(
             <th class="c-type"></th>
             <th class="c-name">{{ t('list.colName') }}</th>
             <th class="c-target">{{ t('list.colTarget') }}</th>
-            <th class="c-time">{{ t('list.colPreWait') }}</th>
+            <th class="c-time c-pre">{{ t('list.colPreWait') }}</th>
             <th class="c-time">{{ t('list.colDuration') }}</th>
-            <th class="c-time">{{ t('list.colPostWait') }}</th>
+            <th class="c-time c-post">{{ t('list.colPostWait') }}</th>
             <th class="c-cont"></th>
             <th class="c-key">{{ t('list.colKey') }}</th>
           </tr>
@@ -178,12 +178,19 @@ watch(
 .cuelist {
   flex: 1;
   border-top-left-radius: 0;
+  /* its width comes from the shell's flex layout, so size containment is safe */
+  container: cuelist / inline-size;
 }
 .toolbar {
   gap: 4px;
   text-transform: none;
   letter-spacing: 0;
   font-size: 12px;
+  /* narrow windows: the buttons wrap to a second row instead of overflowing the panel */
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 .toolbar button {
   padding: 3px 8px;
@@ -205,6 +212,9 @@ watch(
 .scroll {
   flex: 1;
   overflow: auto;
+  /* scrollIntoView: keep rows clear of the sticky header, and one next cue visible below the playhead */
+  scroll-padding-top: 28px;
+  scroll-padding-bottom: 33px;
 }
 table {
   width: 100%;
@@ -265,7 +275,7 @@ tbody tr.prewait {
     linear-gradient(90deg, var(--cue-color) 4px, transparent 4px);
 }
 tbody tr.disarmed :deep(td:not(.c-st):not(.c-ph)) {
-  opacity: 0.4;
+  opacity: 0.55;
 }
 tbody tr.memo :deep(.c-name) {
   font-style: italic;
@@ -289,9 +299,11 @@ tbody tr.drop-inside :deep(td) {
 table :deep(.c-grip) {
   width: 20px;
   color: var(--text-3);
-  cursor: grab;
   text-align: center;
   font-size: 10px;
+}
+table.editable :deep(.c-grip) {
+  cursor: grab;
 }
 table :deep(.c-ph) {
   width: 20px;
@@ -314,6 +326,9 @@ tbody :deep(.st.running) {
 tbody :deep(.st.paused) {
   color: var(--warn);
 }
+tbody :deep(.st.disarmed) {
+  color: var(--text-2);
+}
 tbody :deep(.st.broken) {
   color: var(--stop);
   font-weight: 700;
@@ -324,7 +339,9 @@ table :deep(.c-num) {
   font-weight: 600;
 }
 table :deep(.c-type) {
-  width: 26px;
+  width: 30px;
+  padding: 0 4px;
+  text-overflow: clip;
   text-align: center;
   color: var(--text-2);
 }
@@ -336,8 +353,11 @@ tbody :deep(.indent) {
   width: calc(var(--depth) * 18px);
 }
 tbody :deep(.chev) {
-  padding: 0 4px;
-  margin-right: 4px;
+  min-width: 24px;
+  min-height: 24px;
+  justify-content: center;
+  padding: 0;
+  margin-right: 2px;
   border: none;
   background: none;
   color: var(--text-2);
@@ -369,8 +389,63 @@ tbody :deep(.cell-edit) {
   font-size: inherit;
   text-align: inherit;
 }
+tbody :deep(.name-line) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+tbody :deep(.name-line .nm) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+tbody :deep(.name-line .badge),
+tbody :deep(.name-line .chev),
+tbody :deep(.name-line .indent) {
+  flex: none;
+}
 tbody :deep(.cell-edit.name-edit) {
-  width: calc(100% - var(--depth) * 18px - 30px);
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+/* narrow list (window minimum): pre/post-wait give their space to Name and Target */
+@container cuelist (max-width: 820px) {
+  table :deep(.c-pre),
+  table :deep(.c-post) {
+    display: none;
+  }
+  /* the duration stays 76px: a clipped "00:01…" is useless on air */
+}
+@container cuelist (max-width: 640px) {
+  table :deep(.c-key) {
+    width: 44px;
+  }
+}
+/* a third of a laptop screen: the name gets the room, the file/target stays in the inspector and tooltip */
+@container cuelist (max-width: 540px) {
+  table :deep(.c-target) {
+    display: none;
+  }
+  .toolbar .count {
+    display: none;
+  }
+  .toolbar button {
+    padding: 3px 5px;
+  }
+  .toolbar .sep {
+    margin: 0 1px;
+  }
+}
+/* toolbar: icons only (labels stay in the titles) so it keeps to one row on laptops */
+@container cuelist (max-width: 1000px) {
+  .toolbar .lbl {
+    display: none;
+  }
+  .toolbar button {
+    padding: 3px 6px;
+  }
 }
 tbody :deep(.c-target.warn) {
   color: var(--warn);

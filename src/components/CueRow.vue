@@ -2,7 +2,7 @@
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { AlarmClock, ArrowDown, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
+import { AlarmClock, ArrowDown, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel, type InlineField } from '../stores/show'
 import { instanceProgress, useTransportStore } from '../stores/transport'
 import type { Cue } from '../types'
@@ -98,6 +98,7 @@ const status = computed<Status | null>(() => {
   }
   const issues = show.issues.get(c.id)
   if (issues?.length) return { icon: CircleX, cls: 'broken', title: issues.map((i) => t(i.key, i.params)).join('\n') }
+  if (!show.isArmed(c)) return { icon: CircleOff, cls: 'disarmed', title: t('status.disarmed') }
   if (transport.isLoaded(c.id)) return { icon: CircleDot, cls: 'paused', title: t('status.loaded') }
   if (c.flagged) return { icon: Flag, cls: 'paused', title: t('insp.flagged') }
   return null
@@ -144,6 +145,11 @@ watch(
     if (!f) return
     draft.value = initial(f)
     await nextTick()
+    // the cell can be hidden (narrow list hides pre/post-wait): end the edit rather than leave an unfocusable input
+    if (editInput.value && !editInput.value.offsetParent) {
+      show.inlineEdit = null
+      return
+    }
     editInput.value?.focus()
     editInput.value?.select()
   },
@@ -218,7 +224,7 @@ function toggleCollapse() {
     @mousedown="onRowDown"
     @dblclick="show.setPlayhead(cue.id)"
   >
-    <td class="c-grip" @mousedown.stop="emit('dragStart', $event)" :title="t('list.dragTitle')"><GripVertical v-if="editable" :size="14" /></td>
+    <td class="c-grip" @mousedown.stop="emit('dragStart', $event)" :title="editable ? t('list.dragTitle') : undefined"><GripVertical v-if="editable" :size="14" /></td>
     <td class="c-ph" @mousedown.stop="show.setPlayhead(cue.id)" :title="t('list.setPlayhead')">
       <Play v-if="show.playheadId === cue.id" class="ph" :size="13" fill="currentColor" />
     </td>
@@ -231,21 +237,23 @@ function toggleCollapse() {
     </td>
     <td class="c-type" :title="cueTypeLabel(cue.type)"><CueTypeIcon :type="cue.type" /></td>
     <td class="c-name">
+      <span class="name-line">
       <span class="indent"></span>
-      <button v-if="isGroupCue(cue)" class="chev" @mousedown.stop @click.stop="toggleCollapse" :title="t('list.collapse')">
+      <button v-if="isGroupCue(cue)" class="chev" @mousedown.stop @click.stop="toggleCollapse" :title="t('list.collapse')" :aria-label="t('list.collapse')">
         <component :is="cue.collapsed ? ChevronRight : ChevronDown" :size="14" />
       </button>
       <input v-if="editing === 'name'" ref="editInput" v-model="draft" class="cell-edit name-edit" @blur="commit('name')" @keydown="onEditKey" />
-      <span v-else @dblclick.stop="startEdit('name')">{{ cue.name }}</span>
+      <span v-else class="nm" :title="cue.name" @dblclick.stop="startEdit('name')">{{ cue.name }}</span>
       <span v-if="isMediaCue(cue) && cue.playCount !== 1" class="badge" :title="t('insp.playCount')"><Repeat :size="12" />{{ cue.playCount === 0 ? '' : cue.playCount }}</span>
       <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')"><AlarmClock :size="12" /> {{ cue.triggers.wallClock.time }}</span>
       <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI"><Piano :size="12" /></span>
       <span v-if="cue.notes" class="badge" :title="cue.notes"><Info :size="12" /></span>
+      </span>
     </td>
-    <td class="c-target muted" :class="{ warn: target.warn }" :title="loudnessTitle">
+    <td class="c-target muted" :class="{ warn: target.warn }" :title="loudnessTitle ?? target.text">
       <component v-if="target.icon" :is="target.icon" class="t-ico" :size="12" />{{ target.text }}
     </td>
-    <td class="c-time mono muted" @dblclick.stop="startEdit('preWait')">
+    <td class="c-time c-pre mono muted" @dblclick.stop="startEdit('preWait')">
       <input v-if="editing === 'preWait'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('preWait')" @keydown="onEditKey" />
       <template v-else>{{ cue.preWait ? formatTime(cue.preWait) : '' }}</template>
     </td>
@@ -255,7 +263,7 @@ function toggleCollapse() {
       <InfinityIcon v-else-if="infinite" :size="15" />
       <template v-else>{{ duration ? formatTime(duration) : '' }}</template>
     </td>
-    <td class="c-time mono muted" @dblclick="canEditField('postWait') && ($event.stopPropagation(), startEdit('postWait'))">
+    <td class="c-time c-post mono muted" @dblclick="canEditField('postWait') && ($event.stopPropagation(), startEdit('postWait'))">
       <input v-if="editing === 'postWait'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('postWait')" @keydown="onEditKey" />
       <template v-else>{{
         cue.continueMode === 'auto-continue' && cue.postWait

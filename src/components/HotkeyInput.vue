@@ -10,6 +10,13 @@ const listening = ref(false)
 const RESERVED = ['Space', 'Escape']
 
 function onKey(e: KeyboardEvent) {
+  if (e.key === 'Tab') return // let focus move on (also Shift+Tab); never bind Tab
+  if (e.code === 'Escape') {
+    // cancel, like Esc in text fields
+    e.preventDefault()
+    ;(e.target as HTMLElement).blur()
+    return
+  }
   e.preventDefault()
   e.stopPropagation()
   if (e.code === 'Backspace' || e.code === 'Delete') {

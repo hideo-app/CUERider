@@ -37,6 +37,13 @@ import { loudnessKey, normalizedTrim } from '../model/loudness'
 const SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000
 
 export const CUE_COLORS = ['', '#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f', '#8d8d8d']
+const COLOR_KEYS = ['none', 'red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'gray']
+
+/** spoken / tooltip name of a cue color ("Rosso"), not its hex code */
+export function colorName(hex: string): string {
+  const i = CUE_COLORS.indexOf(hex)
+  return i < 0 ? hex : t(`color.${COLOR_KEYS[i]}` as MessageKey)
+}
 
 export function cueTypeLabel(type: CueType): string {
   return t(`cueType.${type}` as MessageKey)

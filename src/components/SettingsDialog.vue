@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { Star } from 'lucide-vue-next'
+import { Star, X } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
@@ -254,8 +254,16 @@ function onToggle(sec: Section, e: Event) {
                 <template v-for="k in (['go', 'stop', 'pause'] as const)" :key="k">
                   <span>{{ t(`settings.midi.${k}`) }}</span>
                   <span class="mono small">{{ describe(s.midi[k]) }}</span>
-                  <button class="small-btn" @click="learn(k)">{{ learningKey === k ? t('trig.midiListening') : t('trig.midiLearn') }}</button>
-                  <button class="small-btn" :disabled="!s.midi[k].enabled" @click="s.midi[k].enabled = false">×</button>
+                  <button class="small-btn" :aria-pressed="learningKey === k" @click="learn(k)">{{ learningKey === k ? t('trig.midiListening') : t('trig.midiLearn') }}</button>
+                  <button
+                    class="small-btn"
+                    :disabled="!s.midi[k].enabled"
+                    :aria-label="t('settings.midiClear')"
+                    :title="t('settings.midiClear')"
+                    @click="s.midi[k].enabled = false; show.lastInfo = t('settings.midiCleared', { name: t(`settings.midi.${k}`) })"
+                  >
+                    <X :size="14" />
+                  </button>
                 </template>
               </div>
             </div>
@@ -403,9 +411,17 @@ details > :not(summary) {
 }
 .field {
   display: grid;
-  grid-template-columns: 120px 1fr;
+  grid-template-columns: 120px minmax(0, 1fr);
   gap: 12px;
   align-items: start;
+}
+/* long device names / URLs reflow inside the field instead of pushing into the next column */
+.field > .col {
+  min-width: 0;
+}
+.field .row select {
+  min-width: 0;
+  max-width: 100%;
 }
 .field.wide {
   grid-column: 1 / -1;
@@ -465,12 +481,21 @@ details > :not(summary) {
   border-radius: 4px;
   padding: 3px 6px;
   user-select: all;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
 }
 .midi-out {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.midi-out select {
+  min-width: 0;
+  max-width: 100%;
 }
 .midi-ws {
   display: grid;

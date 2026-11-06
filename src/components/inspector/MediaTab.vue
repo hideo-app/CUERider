@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import BusSelect from '../BusSelect.vue'
-import { Plus } from 'lucide-vue-next'
+import { Plus, X } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import type { MediaCue } from '../../types'
 import { mediaEnd, mediaLength } from '../../types'
@@ -106,7 +106,7 @@ function sortSlices() {
           <tr v-for="(s, i) in cue.slices" :key="i">
             <td><TimeInput v-model="s.time" @update:model-value="sortSlices" /></td>
             <td><input type="number" min="-1" max="999" v-model.number="s.playCount" /></td>
-            <td><button class="icon" @click="cue.slices.splice(i, 1)">×</button></td>
+            <td><button class="icon del" :aria-label="t('insp.removeSlice', { n: i + 1 })" :title="t('insp.removeSlice', { n: i + 1 })" @click="cue.slices.splice(i, 1)"><X :size="13" /></button></td>
           </tr>
         </tbody>
       </table>
@@ -181,6 +181,11 @@ function sortSlices() {
 </template>
 
 <style scoped>
+/* same colors as button.danger: the × deletes the slice */
+.slices .del:hover:not(:disabled) {
+  color: #ffb3b5;
+  border-color: #6b2a2e;
+}
 .out-col {
   display: flex;
   flex-direction: column;

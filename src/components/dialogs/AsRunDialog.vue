@@ -146,7 +146,6 @@ async function openLogFolder() {
   min-width: 160px;
 }
 .scroll {
-  max-height: 60vh;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 6px;
