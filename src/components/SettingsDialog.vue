@@ -9,6 +9,7 @@ import { t, localePref, systemLocale, type MessageKey } from '../i18n'
 import TimeInput from './TimeInput.vue'
 import DevicePicker from './DevicePicker.vue'
 import Modal from './dialogs/Modal.vue'
+import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../engine/midi'
 import { BUS_IDS, type BusId, type MidiTrigger } from '../types'
@@ -216,6 +217,27 @@ function onToggle(sec: Section, e: Event) {
       <details :open="openSections.has('video')" @toggle="onToggle('video', $event)">
         <summary>{{ t('cueType.video') }}</summary>
         <div class="fields">
+          <div class="field">
+            <label>{{ t('settings.videoTarget') }}</label>
+            <div class="col">
+              <select v-model="s.videoTarget">
+                <option value="window">{{ t('insp.targetWindow') }}</option>
+                <option value="obs">{{ t('insp.targetObs') }}</option>
+              </select>
+              <span class="muted small">{{ t('settings.videoTargetHint') }}</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.videoBus') }}</label>
+            <div class="col">
+              <BusSelect
+                v-model="s.videoBus"
+                :auto-label="s.videoTarget === 'obs' ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+                :embed-label="s.videoTarget === 'obs' ? t('insp.outputEmbed') : undefined"
+              />
+              <span class="muted small">{{ t('settings.videoBusHint') }}</span>
+            </div>
+          </div>
           <div class="field">
             <label>{{ t('settings.obsSource') }}</label>
             <div class="col">

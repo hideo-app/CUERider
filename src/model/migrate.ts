@@ -100,6 +100,8 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
     settings.buses.queue = { deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' }
   }
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
+  if (settings.videoTarget !== 'window' && settings.videoTarget !== 'obs') settings.videoTarget = 'window'
+  if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !isBusId(settings.videoBus)) settings.videoBus = 'auto'
 
   let lists: CueList[]
   if (Array.isArray(data.lists)) {

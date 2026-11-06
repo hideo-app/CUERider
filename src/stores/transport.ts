@@ -1,11 +1,11 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
-import type { BusId, Cue, CueList, MediaCue, TransitionMode } from '../types'
+import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
 import { BUS_IDS, isGroupCue, isMediaCue } from '../types'
 import { uid } from '../utils/format'
 import { mediaUrl } from '../platform'
 import { audioEngine, type AudioBus } from '../engine/audioEngine'
-import { videoBridge, VideoProxy } from '../engine/videoBridge'
+import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
 import { BUFFER_MAX_SECONDS } from '../engine/bufferVoice'
@@ -44,6 +44,17 @@ function busOf(cue: MediaCue, list: CueList | null): BusId {
 /** a video on OBS keeps its sound inside OBS unless a bus is picked explicitly */
 function videoKeepsSoundInObs(cue: MediaCue): boolean {
   return cue.bus === 'auto' || cue.bus === 'embed'
+}
+
+/** where a video cue goes right now: picture output and sound route */
+function videoRoute(cue: VideoCue, list: CueList | null) {
+  const target = cue.target
+  const bus = busOf(cue, list)
+  // window: the output window plays the sound on the bus device itself (keeps lip sync).
+  // OBS + bus: device ids differ in OBS, so the sound plays here, on the bus, in parallel.
+  const separate = target === 'obs' && !videoKeepsSoundInObs(cue)
+  const audio: VideoAudio = target === 'obs' ? (separate ? 'none' : 'embed') : bus
+  return { target, bus, separate, audio, key: `${target}|${audio}|${separate ? bus : ''}` }
 }
 
 export const useTransportStore = defineStore('transport', () => {
@@ -92,6 +103,9 @@ export const useTransportStore = defineStore('transport', () => {
     return loops && cue.fileDuration > 0 && cue.fileDuration <= BUFFER_MAX_SECONDS && !(cue.preservePitch && cue.rate !== 1)
   }
 
+  /** playing video instances, to reroute them live */
+  const liveVideos = new Map<string, { cueId: string; proxy: VideoProxy; o: MediaStartOptions; key: string }>()
+
   const runtime = new Runtime({
     findCue: (id) => showStore.cueById(id),
     listOf: (id) => showStore.listOfCue(id),
@@ -110,15 +124,12 @@ export const useTransportStore = defineStore('transport', () => {
         case 'video': {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
           const { url: _url, ...opts } = voiceOpts(cue, o)
-          const target = cue.target
-          const bus = busOf(cue, showStore.listOfCue(cue.id))
-          // window: the output window plays the sound on the bus device itself (keeps lip sync).
-          // OBS + bus: device ids differ in OBS, so the sound plays here, on the bus, in parallel.
-          const companion = target === 'obs' && !videoKeepsSoundInObs(cue) ? audioEngine().bus(bus).createVoice(voiceOpts(cue, o)) : null
-          const audio = target === 'obs' ? 'embed' : bus
-          const p = new VideoProxy(iid, target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, audio, companion)
+          const route = videoRoute(cue, showStore.listOfCue(cue.id))
+          const companion = route.separate ? audioEngine().bus(route.bus).createVoice(voiceOpts(cue, o)) : null
+          const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
+          liveVideos.set(iid, { cueId: cue.id, proxy: p, o, key: route.key })
           return p
         }
         case 'text':
@@ -296,6 +307,33 @@ export const useTransportStore = defineStore('transport', () => {
       showStore.fixPlayhead(l)
     }
   }
+
+  // ---------------------------------------------------------------- live video rerouting
+  // changing a playing video's destination or sound output takes effect at once
+  watch(
+    () =>
+      showStore.allCues
+        .filter((c): c is VideoCue => c.type === 'video')
+        .map((c) => videoRoute(c, showStore.listOfCue(c.id)).key + c.id)
+        .join(','),
+    () => {
+      for (const [iid, v] of liveVideos) {
+        if (v.proxy.done) {
+          liveVideos.delete(iid)
+          continue
+        }
+        const cue = showStore.cueById(v.cueId)
+        if (!cue || cue.type !== 'video') continue
+        const route = videoRoute(cue, showStore.listOfCue(cue.id))
+        if (route.key === v.key) continue
+        v.key = route.key
+        const make = route.separate
+          ? (offset: number, playCount: number) => audioEngine().bus(route.bus).createVoice({ ...voiceOpts(cue, v.o), offset, playCount, fadeIn: 0 })
+          : null
+        v.proxy.reroute(route.target, route.audio, make)
+      }
+    },
+  )
 
   // ---------------------------------------------------------------- tick loop
   setInterval(() => runtime.tick(), 33)

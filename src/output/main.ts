@@ -289,6 +289,8 @@ function removeLayer(iid: string) {
 }
 
 async function play(m: Extract<ToOutput, { t: 'play' }>) {
+  // same iid already on screen (reroute / resync): the new layer replaces it once playing
+  const prev = layers.get(m.iid)
   const el = document.createElement('video')
   el.className = 'layer'
   el.style.objectFit = m.fit
@@ -315,17 +317,26 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   voice.onError = (msg) => post({ t: 'error', target, iid: m.iid, message: msg })
   voice.onEnded = () => {
     post({ t: 'ended', target, iid: m.iid })
-    layers.delete(m.iid)
+    if (layers.get(m.iid) === layer) layers.delete(m.iid)
     if (m.holdLastFrame && !layer.explicitStop) {
       clearHeld()
       held.push(el)
     } else unloadVideo(el)
   }
+  const dropPrev = () => {
+    if (!prev) return
+    prev.voice.onEnded = undefined
+    prev.voice.onError = undefined
+    prev.voice.stop(0)
+    unloadVideo(prev.el)
+  }
   try {
     await voice.start()
+    dropPrev()
     // a new video replaces any frame being held
     clearHeld()
   } catch (e) {
+    dropPrev()
     if ((e as DOMException).name === 'NotAllowedError') {
       el.muted = true
       overlay.hidden = false

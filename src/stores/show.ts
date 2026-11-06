@@ -222,7 +222,7 @@ export const useShowStore = defineStore('show', () => {
     if (!canEdit.value) return null
     const p = insertionPoint()
     const flat = tree.flattenAll(cues.value).map((r) => r.cue)
-    const cue = createCue(type, isCart.value ? '' : numberAfter(p.afterId, flat), defaultCueName)
+    const cue = withCueDefaults(createCue(type, isCart.value ? '' : numberAfter(p.afterId, flat), defaultCueName))
     if (isCart.value) cue.number = nextFreeNumber(usedNumbers())
     // sensible default target: the closest media cue above
     if (hasTarget(cue)) {
@@ -240,10 +240,18 @@ export const useShowStore = defineStore('show', () => {
     return cue
   }
 
+  /** workspace defaults for new cues: video / text destination, video sound output */
+  function withCueDefaults(cue: Cue): Cue {
+    const s = show.value.settings
+    if (cue.type === 'video' || cue.type === 'text') cue.target = s.videoTarget
+    if (cue.type === 'video') cue.bus = s.videoBus === 'embed' && s.videoTarget !== 'obs' ? 'auto' : s.videoBus
+    return cue
+  }
+
   /** new audio/video cue for a picked file; the duration is probed in the background */
   function mediaCueFromFile(f: PickedFile, forceType: 'audio' | 'video' | undefined, number: string): AudioCue | VideoCue {
     const type = forceType ?? (isVideoFile(f.name) ? 'video' : 'audio')
-    const cue = createCue(type, number, defaultCueName) as AudioCue | VideoCue
+    const cue = withCueDefaults(createCue(type, number, defaultCueName)) as AudioCue | VideoCue
     cue.file = f.file
     cue.fileName = f.name
     cue.name = baseName(f.name)

@@ -379,6 +379,10 @@ export interface ShowSettings {
   autoNumber: boolean
   /** newest running cues at the top of the On air panel */
   activeNewestFirst: boolean
+  /** destination given to new video and text cues */
+  videoTarget: VideoTarget
+  /** sound output given to new video cues ('embed' = inside OBS, for OBS targets) */
+  videoBus: BusId | 'auto' | 'embed'
   osc: OscSettings
   midi: MidiSettings
 }

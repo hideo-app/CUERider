@@ -26,6 +26,31 @@ function startDrag(e: MouseEvent, c: Cue) {
   window.addEventListener('mouseup', endDrag, { once: true })
 }
 
+/** row pressed outside the grip: a click selects, moving a few pixels starts the drag */
+function armDrag(e: MouseEvent, c: Cue, deferSelect: boolean) {
+  const sx = e.clientX
+  const sy = e.clientY
+  if (show.canEdit) e.preventDefault() // no text selection while dragging
+  const move = (ev: MouseEvent) => {
+    if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 5) return
+    cleanup()
+    if (!show.canEdit) return
+    startDrag(ev, c)
+    onDragMove(ev)
+  }
+  const up = () => {
+    cleanup()
+    // plain click on a selected row: now narrow the selection to it
+    if (deferSelect) show.select(c.id, 'single')
+  }
+  const cleanup = () => {
+    window.removeEventListener('mousemove', move)
+    window.removeEventListener('mouseup', up)
+  }
+  window.addEventListener('mousemove', move)
+  window.addEventListener('mouseup', up, { once: true })
+}
+
 function onDragMove(e: MouseEvent) {
   const rowsEl = body.value?.querySelectorAll<HTMLElement>('tr[data-id]')
   if (!rowsEl?.length) return
@@ -127,6 +152,7 @@ watch(
             :editable="editable"
             :drop-where="dragIds && drop?.id === row.cue.id ? drop.where : null"
             @drag-start="startDrag($event, row.cue)"
+            @row-press="(e: MouseEvent, defer: boolean) => armDrag(e, row.cue, defer)"
           />
         </tbody>
       </table>

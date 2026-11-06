@@ -18,7 +18,12 @@ const props = defineProps<{
   /** drop indicator while reordering onto this row */
   dropWhere: 'before' | 'after' | 'inside' | null
 }>()
-const emit = defineEmits<{ dragStart: [e: MouseEvent] }>()
+/**
+ * dragStart: grip pressed (drag right away).
+ * rowPress: row pressed elsewhere: CueList starts a drag once the mouse moves; `deferSelect`
+ * = plain click on an already selected row, so a multi-selection survives until mouseup.
+ */
+const emit = defineEmits<{ dragStart: [e: MouseEvent]; rowPress: [e: MouseEvent, deferSelect: boolean] }>()
 
 const show = useShowStore()
 const transport = useTransportStore()
@@ -85,7 +90,12 @@ const status = computed<Status | null>(() => {
 })
 
 function onRowDown(e: MouseEvent) {
-  show.select(props.cue.id, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'single')
+  const mod = e.shiftKey || e.ctrlKey || e.metaKey
+  const onControl = !!(e.target as HTMLElement).closest('input, select, textarea, button, [contenteditable]')
+  if (e.button !== 0 || onControl || mod || !props.selected) {
+    show.select(props.cue.id, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'single')
+  }
+  if (e.button === 0 && !onControl) emit('rowPress', e, !mod && props.selected)
 }
 
 function toggleCollapse() {

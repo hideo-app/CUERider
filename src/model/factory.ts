@@ -28,6 +28,8 @@ export function defaultSettings(): ShowSettings {
     goLockMs: 250,
     autoNumber: true,
     activeNewestFirst: false,
+    videoTarget: 'window',
+    videoBus: 'auto',
     osc: { enabled: true, port: 53000, passcode: '' },
     midi: { enabled: true, inputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
   }

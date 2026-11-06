@@ -8,6 +8,18 @@ import { t, type MessageKey } from '../i18n'
 const emit = defineEmits<{ pick: [CueType] }>()
 const open = ref(false)
 const root = ref<HTMLElement>()
+const menuEl = ref<HTMLElement>()
+/** the menu lives in <body> (panels clip with overflow: hidden): placed under the button */
+const pos = ref({ top: 0, right: 0, maxHeight: 400 })
+
+function toggle() {
+  if (!open.value && root.value) {
+    const r = root.value.getBoundingClientRect()
+    const top = r.bottom + 4
+    pos.value = { top, right: Math.max(8, window.innerWidth - r.right), maxHeight: Math.max(160, window.innerHeight - top - 8) }
+  }
+  open.value = !open.value
+}
 
 /** QLab-like grouping; Ctrl+N shortcuts in the same order as QLab where they exist */
 const SECTIONS: { title: MessageKey; items: { type: CueType; key?: string }[] }[] = [
@@ -26,16 +38,27 @@ function pick(type: CueType) {
 }
 
 function outside(e: MouseEvent) {
-  if (open.value && root.value && !root.value.contains(e.target as Node)) open.value = false
+  const n = e.target as Node
+  if (open.value && !root.value?.contains(n) && !menuEl.value?.contains(n)) open.value = false
 }
-onMounted(() => document.addEventListener('mousedown', outside, true))
-onBeforeUnmount(() => document.removeEventListener('mousedown', outside, true))
+function close() {
+  open.value = false
+}
+onMounted(() => {
+  document.addEventListener('mousedown', outside, true)
+  window.addEventListener('resize', close)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', outside, true)
+  window.removeEventListener('resize', close)
+})
 </script>
 
 <template>
   <div ref="root" class="menu-root">
-    <button :class="{ on: open }" @click="open = !open" :title="t('menu.allTypes')">＋ {{ t('menu.more') }} ▾</button>
-    <div v-if="open" class="menu">
+    <button :class="{ on: open }" @click="toggle" :title="t('menu.allTypes')">＋ {{ t('menu.more') }} ▾</button>
+    <Teleport to="body">
+    <div v-if="open" ref="menuEl" class="menu" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
       <template v-for="sec in SECTIONS" :key="sec.title">
         <div class="sec">{{ t(sec.title) }}</div>
         <button v-for="it in sec.items" :key="it.type" class="item" @click="pick(it.type)">
@@ -45,6 +68,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', outside, true))
         </button>
       </template>
     </div>
+    </Teleport>
   </div>
 </template>
 
@@ -56,12 +80,9 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', outside, true))
   border-color: var(--accent);
 }
 .menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 30;
+  position: fixed;
+  z-index: 60;
   width: 230px;
-  max-height: 70vh;
   overflow: auto;
   background: var(--bg-3);
   border: 1px solid var(--line);

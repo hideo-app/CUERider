@@ -233,9 +233,13 @@ export function videoBridge(): VideoBridge {
 }
 
 /** Main-window stand-in for a video playing in an output (window or OBS) */
+/** builds the bus voice that plays an OBS video's sound here, from a file position */
+export type CompanionFactory = (offset: number, playCount: number) => MediaVoice
+
 export class VideoProxy implements Handle, LinkedOutput {
   readonly iid: string
-  readonly target: VideoTarget
+  /** can change while playing (reroute) */
+  target: VideoTarget
   private file: string
   private opts: OutputVoiceOptions
   private fit: VideoFit
@@ -261,6 +265,10 @@ export class VideoProxy implements Handle, LinkedOutput {
   private remoteDuration = 0
   /** seconds of whole passes skipped by a resync: the output counts from its restart */
   private elapsedBase = 0
+  /** same for the companion voice, restarted mid-cue by a reroute */
+  private companionBase = 0
+  /** the companion is playing: until then (or if it fails) the proxy keeps its own clock */
+  private companionLive = false
   onEnded?: () => void
   onError?: (msg: string) => void
   /** non-fatal information for the operator (e.g. OBS not connected yet) */
@@ -301,7 +309,7 @@ export class VideoProxy implements Handle, LinkedOutput {
 
   get elapsed() {
     // with its sound on a bus here, that voice is the reference clock
-    if (this.companion && this.started && !this.finished) return this.companion.elapsed
+    if (this.companion && this.companionLive && !this.finished) return this.companion.elapsed + this.companionBase
     // interpolate between status messages for smooth UI (and while OBS is away)
     if (this._paused || !this.lastUpdate) return this._elapsed
     return this._elapsed + (performance.now() - this.lastUpdate) / 1000
@@ -312,9 +320,62 @@ export class VideoProxy implements Handle, LinkedOutput {
   get paused() {
     return this._paused
   }
+  get done() {
+    return this.finished
+  }
 
-  private send(m: Record<string, unknown> & { t: string }) {
-    videoBridge().post({ ...m, target: this.target, iid: this.iid } as ToOutput)
+  private send(m: Record<string, unknown> & { t: string }, target = this.target) {
+    videoBridge().post({ ...m, target, iid: this.iid } as ToOutput)
+  }
+
+  /** where to resume from `pos` seconds: file offset in the current pass, passes left, seconds skipped */
+  private resumePoint(pos: number) {
+    let offset = pos * this.rate
+    let playCount = this.opts.playCount
+    let base = 0
+    if (this.passLen > 0 && playCount !== 1 && offset >= this.passLen) {
+      const passes = Math.floor(offset / this.passLen)
+      offset -= passes * this.passLen
+      if (playCount > 1) playCount = Math.max(1, playCount - passes)
+      base = (passes * this.passLen) / this.rate
+    }
+    return { offset, playCount, base }
+  }
+
+  /**
+   * Move a playing video to another output and/or sound route, keeping its position:
+   * the old output drops it, the new one gets it at the current point.
+   */
+  reroute(target: VideoTarget, audio: VideoAudio, makeCompanion: CompanionFactory | null) {
+    if (this.finished || !this.started) return
+    const pos = this.elapsed
+    this._elapsed = pos
+    this.lastUpdate = performance.now()
+    if (this.companion) {
+      this.companion.onEnded = undefined
+      this.companion.stop(0)
+      this.companion = null
+      this.companionLive = false
+      this.companionBase = 0
+    }
+    if (makeCompanion) {
+      const r = this.resumePoint(pos)
+      this.companion = makeCompanion(r.offset, r.playCount)
+      this.companionBase = r.base
+      this.startCompanion()
+    }
+    this.audio = this.companion ? 'none' : audio
+    const b = videoBridge()
+    if (target !== this.target) {
+      this.send({ t: 'stop', fade: 0 }, this.target)
+      this.target = target
+    }
+    b.register(this)
+    if (b.ready[target]) this.sendPlay()
+    else {
+      this.connected = false
+      this.onNotice?.(target === 'obs' ? b.obsWaitingMessage() : t('err.outputUnavailable'))
+    }
   }
 
   update(elapsed: number, duration: number) {
@@ -347,7 +408,7 @@ export class VideoProxy implements Handle, LinkedOutput {
     // (at the current position) as soon as the Browser Source connects
     this.started = true
     this.lastUpdate = performance.now()
-    this.companion?.start().catch((e) => this.onError?.(String((e as Error).message ?? e)))
+    this.startCompanion()
     const ok = await b.ensureOutput('obs')
     if (this.finished) return
     b.register(this)
@@ -355,19 +416,33 @@ export class VideoProxy implements Handle, LinkedOutput {
     else this.onNotice?.(b.obsWaitingMessage())
   }
 
+  private startCompanion() {
+    const v = this.companion
+    if (!v) return
+    this.companionLive = false
+    v.start().then(
+      () => {
+        if (this.companion !== v) return
+        // hand the clock over without a jump
+        this._elapsed = this.elapsed
+        this.lastUpdate = performance.now()
+        this.companionLive = true
+        if (this._paused) v.pause()
+      },
+      (e) => {
+        if (this.companion !== v) return
+        this.companion = null
+        this.onError?.(String((e as Error).message ?? e))
+      },
+    )
+  }
+
   /** (re)send the video at the current position */
   private sendPlay() {
     this.connected = true
     const pos = this.elapsed
-    let offset = pos * this.rate
-    let playCount = this.opts.playCount
-    this.elapsedBase = 0
-    if (this.passLen > 0 && playCount !== 1 && offset >= this.passLen) {
-      const passes = Math.floor(offset / this.passLen)
-      offset -= passes * this.passLen
-      if (playCount > 1) playCount = Math.max(1, playCount - passes)
-      this.elapsedBase = (passes * this.passLen) / this.rate
-    }
+    const { offset, playCount, base } = this.resumePoint(pos)
+    this.elapsedBase = base
     const opts = { ...this.opts, offset, playCount, volumeDb: this.levelNow, fadeIn: pos > 0.05 ? 0 : this.opts.fadeIn }
     this.send({ t: 'play', file: this.file, opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio })
     if (this._paused) this.send({ t: 'pause' })
