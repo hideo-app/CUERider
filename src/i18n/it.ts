@@ -136,6 +136,8 @@ export default {
   'loudness.failed': 'Analisi loudness di «{name}» non riuscita: {error}',
   'settings.loudnessTarget': 'Loudness di riferimento',
   'settings.loudnessHint': 'EBU R128: -23 LUFS per radio e TV, -16 LUFS per podcast e streaming. «Normalizza» porta le cue a questo valore con il trim.',
+  'settings.loudnessAutoNormalize': 'Normalizza automaticamente tutte le cue audio e video',
+  'settings.loudnessAutoNormalizeHint': 'Ogni cue misurata prende il trim che la porta al valore di riferimento: subito per quelle già misurate, poi per ogni file aggiunto o inizio/fine cambiati, e di nuovo se cambi il valore. Un trim regolato a mano resta finché la cue non viene misurata di nuovo.',
   'settings.loudnessAuto': 'Analizza automaticamente i file aggiunti',
   'color.none': 'Nessun colore',
   'color.red': 'Rosso',

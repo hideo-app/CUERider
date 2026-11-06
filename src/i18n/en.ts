@@ -137,6 +137,8 @@ const en: Record<keyof typeof it, string> = {
   'loudness.failed': 'Loudness measurement of “{name}” failed: {error}',
   'settings.loudnessTarget': 'Target loudness',
   'settings.loudnessHint': 'EBU R128: -23 LUFS for radio and TV, -16 LUFS for podcasts and streaming. “Normalize” brings cues to it with their trim.',
+  'settings.loudnessAutoNormalize': 'Normalize every audio and video cue automatically',
+  'settings.loudnessAutoNormalizeHint': 'Every measured cue gets the trim that brings it to the target: at once for those already measured, then for each added file or changed start/end, and again if you change the target. A trim set by hand stays until the cue is measured again.',
   'settings.loudnessAuto': 'Measure added files automatically',
   'color.none': 'No color',
   'color.red': 'Red',

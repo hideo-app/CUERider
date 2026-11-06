@@ -842,7 +842,10 @@ export const useShowStore = defineStore('show', () => {
           }
           // the cue may have changed (or gone) meanwhile
           const cur = cueById(c.id)
-          if (cur && isMediaCue(cur) && loudnessKey(cur) === key) cur.loudness = { ...r, key }
+          if (cur && isMediaCue(cur) && loudnessKey(cur) === key) {
+            cur.loudness = { ...r, key }
+            if (show.value.settings.loudnessAutoNormalize) autoNormalize([cur])
+          }
         } catch (e) {
           lastError.value = t('loudness.failed', { name: c.name || c.fileName, error: String((e as Error)?.message ?? e) })
         } finally {
@@ -869,11 +872,27 @@ export const useShowStore = defineStore('show', () => {
     return out
   }
 
-  // new files / changed trim points are measured in the background (desktop)
+  /** automatic normalization: the trim of measured cues follows the target (also in Show mode: it is not a hand edit) */
+  function autoNormalize(list: MediaCue[]) {
+    for (const c of list) {
+      const r = normalizedTrim(c, show.value.settings.loudnessTarget)
+      if (r && c.trim !== r.trim) c.trim = r.trim
+    }
+  }
+  // turned on, or a new target: every measured cue is brought to it at once
+  watch(
+    () => [show.value.settings.loudnessAutoNormalize, show.value.settings.loudnessTarget] as const,
+    ([on]) => {
+      if (on) autoNormalize(allCues.value.filter(isMediaCue))
+    },
+  )
+
+  // new files / changed trim points are measured in the background (desktop);
+  // automatic normalization needs every cue measured, so it measures too
   let loudnessTimer: ReturnType<typeof setTimeout> | null = null
   watch(
     () =>
-      show.value.settings.loudnessAuto
+      show.value.settings.loudnessAuto || show.value.settings.loudnessAutoNormalize
         ? allCues.value
             .filter(isMediaCue)
             .map((c) => `${c.id}|${loudnessKey(c)}|${c.loudness?.key ?? ''}`)

@@ -35,6 +35,7 @@ export function defaultSettings(): ShowSettings {
     webOutputs: [{ id: FIRST_WEB_OUTPUT, name: '' }],
     loudnessTarget: -23,
     loudnessAuto: true,
+    loudnessAutoNormalize: false,
     transition: 'crossfade',
     transitionTime: 2,
     autoRemovePlayed: false,

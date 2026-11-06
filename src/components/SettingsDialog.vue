@@ -341,8 +341,10 @@ function onToggle(sec: Section, e: Event) {
             <div class="col">
               <div class="row">
                 <input type="number" min="-40" max="-5" step="0.5" v-model.number="s.loudnessTarget" style="width: 80px" /> LUFS
-                <label class="check"><input type="checkbox" v-model="s.loudnessAuto" :disabled="!isTauri" /> {{ t('settings.loudnessAuto') }}</label>
+                <label class="check"><input type="checkbox" v-model="s.loudnessAuto" :disabled="!isTauri || s.loudnessAutoNormalize" /> {{ t('settings.loudnessAuto') }}</label>
               </div>
+              <label class="check"><input type="checkbox" v-model="s.loudnessAutoNormalize" :disabled="!isTauri" /> {{ t('settings.loudnessAutoNormalize') }}</label>
+              <span v-if="s.loudnessAutoNormalize" class="muted small">{{ t('settings.loudnessAutoNormalizeHint') }}</span>
               <span class="muted small">{{ t('settings.loudnessHint') }}</span>
             </div>
           </div>

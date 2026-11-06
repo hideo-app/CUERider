@@ -461,6 +461,8 @@ export interface ShowSettings {
   loudnessTarget: number
   /** measure the loudness of media files as they are added */
   loudnessAuto: boolean
+  /** keep every media cue at loudnessTarget: each new measurement (and a new target) sets its trim */
+  loudnessAutoNormalize: boolean
   transition: TransitionMode
   /** crossfade / fade-out duration in seconds */
   transitionTime: number
