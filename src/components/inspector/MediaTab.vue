@@ -118,45 +118,10 @@ function sortSlices() {
     </template>
 
     <template v-else>
-      <div class="insp-grid">
-        <label>{{ t('insp.volume') }}</label>
-        <div class="slider">
-          <input type="range" min="-60" max="12" step="0.5" v-model.number="cue.volume" @dblclick="cue.volume = 0" />
-          <span class="val">{{ formatDb(cue.volume) }}</span>
-        </div>
-        <label>{{ t('insp.trim') }}</label>
-        <div class="slider">
-          <input type="range" min="-24" max="12" step="0.5" v-model.number="cue.trim" @dblclick="cue.trim = 0" />
-          <span class="val">{{ formatDb(cue.trim) }}</span>
-        </div>
-        <LoudnessControl :cues="[cue]" />
-        <label>{{ t('insp.pan') }}</label>
-        <div class="slider">
-          <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
-          <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
-        </div>
-        <label>{{ t('insp.output') }}</label>
-        <div class="out-col">
-          <BusSelect
-            v-model="cue.bus"
-            :auto-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-            :embed-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputEmbed') : undefined"
-          />
-          <span v-if="cue.type === 'video' && isWebTarget(cue.target) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
-        </div>
-        <label>{{ t('insp.transition') }}</label>
-        <select v-model="cue.transition">
-          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(show.show.settings.transition) }) }}</option>
-          <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
-        </select>
-        <template v-if="effectiveTransition === 'crossfade' || effectiveTransition === 'fadeout'">
-          <label>{{ t('insp.transitionTime') }}</label>
-          <div class="inline">
-            <TimeInput v-model="cue.transitionTime" />
-            <span class="muted small">{{ t('insp.transitionTimeHint', { time: formatTime(show.show.settings.transitionTime) }) }}</span>
-          </div>
-        </template>
-        <template v-if="cue.type === 'video'">
+      <!-- a video: where the picture goes first, then its sound -->
+      <template v-if="cue.type === 'video'">
+        <h4>{{ t('insp.sectionVideo') }}</h4>
+        <div class="insp-grid">
           <label>{{ t('insp.target') }}</label>
           <select v-model="cue.target">
             <option value="window">{{ t('insp.targetWindow') }}</option>
@@ -175,6 +140,51 @@ function sortSlices() {
           </div>
           <label></label>
           <label class="check"><input type="checkbox" v-model="cue.holdLastFrame" /> {{ t('insp.holdLastFrame') }}</label>
+        </div>
+        <h4>{{ t('insp.sectionAudio') }}</h4>
+      </template>
+      <!-- the sound: where it goes, then how loud and where in the stereo image -->
+      <div class="insp-grid">
+        <label>{{ t('insp.output') }}</label>
+        <div class="out-col">
+          <BusSelect
+            v-model="cue.bus"
+            :auto-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+            :embed-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputEmbed') : undefined"
+          />
+          <span v-if="cue.type === 'video' && isWebTarget(cue.target) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
+        </div>
+        <label>{{ t('insp.volume') }}</label>
+        <div class="slider">
+          <input type="range" min="-60" max="12" step="0.5" v-model.number="cue.volume" @dblclick="cue.volume = 0" />
+          <span class="val">{{ formatDb(cue.volume) }}</span>
+        </div>
+        <label>{{ t('insp.trim') }}</label>
+        <div class="slider">
+          <input type="range" min="-24" max="12" step="0.5" v-model.number="cue.trim" @dblclick="cue.trim = 0" />
+          <span class="val">{{ formatDb(cue.trim) }}</span>
+        </div>
+        <LoudnessControl :cues="[cue]" />
+        <label>{{ t('insp.pan') }}</label>
+        <div class="slider">
+          <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
+          <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
+        </div>
+      </div>
+      <!-- what happens to the media already playing when this one starts -->
+      <h4>{{ t('insp.sectionGo') }}</h4>
+      <div class="insp-grid">
+        <label>{{ t('insp.transition') }}</label>
+        <select v-model="cue.transition">
+          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(show.show.settings.transition) }) }}</option>
+          <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
+        </select>
+        <template v-if="effectiveTransition === 'crossfade' || effectiveTransition === 'fadeout'">
+          <label>{{ t('insp.transitionTime') }}</label>
+          <div class="inline">
+            <TimeInput v-model="cue.transitionTime" />
+            <span class="muted small">{{ t('insp.transitionTimeHint', { time: formatTime(show.show.settings.transitionTime) }) }}</span>
+          </div>
         </template>
       </div>
     </template>
