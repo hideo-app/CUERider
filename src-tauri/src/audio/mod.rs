@@ -9,6 +9,7 @@
 
 mod curves;
 mod mixer;
+mod plan;
 mod source;
 
 use std::collections::HashMap;
@@ -24,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use mixer::{BusMixer, Cmd, FadeSpec, Trash, Voice, VoiceInit, VoiceShared, ST_ENDED, ST_PAUSED, ST_PLAYING};
-use source::Source;
+use plan::PlanSpec;
+use source::{Source, SourceShared, Start};
 
 pub const BUS_NAMES: [&str; 6] = ["queue", "bus2", "bus3", "bus4", "cart", "audition"];
 const DEFAULT_RATE: u32 = 48000;
@@ -391,30 +393,26 @@ impl Control {
 pub struct PrepItem {
   pub bus: String,
   pub path: String,
-  pub start: f64,
-  pub end: f64,
+  pub plan: PlanSpec,
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct PrepKey {
   path: String,
-  start_ms: i64,
-  end_ms: i64,
+  plan: String,
   rate: u32,
-}
-
-impl PrepKey {
-  fn new(path: &str, start: f64, end: f64, rate: u32) -> Self {
-    PrepKey { path: path.to_string(), start_ms: (start * 1000.0).round() as i64, end_ms: (end * 1000.0).round() as i64, rate }
-  }
 }
 
 struct VoiceEntry {
   bus: usize,
   shared: Arc<VoiceShared>,
   path: String,
-  start: f64,
-  end: f64,
+  spec: PlanSpec,
+  speed: f64,
+  /// the source being heard, and the one a devamp is waiting to switch to (+ "whole cue")
+  current: Arc<SourceShared>,
+  pending: Option<(Arc<SourceShared>, bool)>,
+  seen_splices: u32,
   /// state already reported as ended
   gone: bool,
 }
@@ -425,14 +423,22 @@ pub struct PlayReq {
   pub id: u32,
   pub bus: String,
   pub path: String,
-  pub start_at: f64,
-  pub end_at: f64,
+  pub plan: PlanSpec,
+  /// file seconds after the start point (load to time)
+  #[serde(default)]
   pub offset: f64,
   pub volume_db: f32,
   pub trim_db: f32,
   pub pan: f32,
   pub fade_in: f64,
   pub fade_out: f64,
+  /// playback rate (changes pitch)
+  #[serde(default = "one")]
+  pub speed: f64,
+}
+
+fn one() -> f64 {
+  1.0
 }
 
 #[derive(Deserialize)]
@@ -444,17 +450,23 @@ pub enum Op {
   Seek { time: f64 },
   Fade { spec: FadeSpec },
   Duck { gain: f32, seconds: f64 },
+  /// leave the current loop: `whole` = ignore every loop from now on
+  Devamp { whole: bool },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-#[derive(Clone)]
 struct VoiceState {
   id: u32,
   state: &'static str,
+  /// cue seconds
   elapsed: f64,
   level_db: f32,
+  /// cue seconds, 0 = not known yet or endless
   duration: f64,
+  /// loops forever (until a devamp)
+  infinite: bool,
+  splices: u32,
   start_latency_ms: f64,
   error: Option<String>,
 }
@@ -526,19 +538,18 @@ impl AudioEngine {
     self.status.lock().unwrap().clone()
   }
 
-  fn key_of(&self, it: &PrepItem) -> Option<PrepKey> {
-    let bus = bus_index(&it.bus).ok()?;
-    Some(PrepKey::new(&it.path, it.start, it.end, self.shared.buses[bus].rate()))
+  fn key(&self, bus: &str, path: &str, plan: &PlanSpec) -> Option<PrepKey> {
+    let bus = bus_index(bus).ok()?;
+    Some(PrepKey { path: path.to_string(), plan: plan.key(), rate: self.shared.buses[bus].rate() })
   }
 
   fn prepare(&self, items: Vec<PrepItem>) {
     let mut p = self.prepared.lock().unwrap();
-    let keys: Vec<PrepKey> = items.iter().filter_map(|i| self.key_of(i)).take(MAX_PREPARED).collect();
-    p.1.retain(|k, _| keys.contains(k));
-    for k in keys {
+    let wanted: Vec<(PrepKey, &PrepItem)> = items.iter().filter_map(|i| Some((self.key(&i.bus, &i.path, &i.plan)?, i))).take(MAX_PREPARED).collect();
+    p.1.retain(|k, _| wanted.iter().any(|(w, _)| w == k));
+    for (k, it) in wanted {
       if !p.1.contains_key(&k) {
-        let end = k.end_ms as f64 / 1000.0;
-        let src = Box::new(Source::open(&k.path, k.start_ms as f64 / 1000.0, end, k.rate));
+        let src = Box::new(Source::open(&it.path, &it.plan, Start::Fresh, k.rate));
         p.1.insert(k, src);
       }
     }
@@ -546,17 +557,16 @@ impl AudioEngine {
   }
 
   /// a prepared source for this start, re-prepared at once for the next start (carts)
-  fn take_prepared(&self, key: &PrepKey) -> Option<Box<Source>> {
+  fn take_prepared(&self, key: &PrepKey, spec: &PlanSpec) -> Option<Box<Source>> {
     let mut p = self.prepared.lock().unwrap();
     let src = p.1.remove(key)?;
     // a source whose decoder already failed is not reused
     if src.shared.error.lock().unwrap().is_some() {
       return None;
     }
-    let again = p.0.iter().any(|i| self.key_of(i).as_ref() == Some(key));
+    let again = p.0.iter().any(|i| self.key(&i.bus, &i.path, &i.plan).as_ref() == Some(key));
     if again {
-      let fresh = Box::new(Source::open(&key.path, key.start_ms as f64 / 1000.0, key.end_ms as f64 / 1000.0, key.rate));
-      p.1.insert(key.clone(), fresh);
+      p.1.insert(key.clone(), Box::new(Source::open(&key.path, spec, Start::Fresh, key.rate)));
     }
     Some(src)
   }
@@ -565,27 +575,21 @@ impl AudioEngine {
     let bus = bus_index(&r.bus)?;
     let slot = &self.shared.buses[bus];
     let rate = slot.rate();
-    let from = r.start_at + r.offset.max(0.0);
-    let prepared = if r.offset <= 0.0 { self.take_prepared(&PrepKey::new(&r.path, r.start_at, r.end_at, rate)) } else { None };
-    let source = prepared.unwrap_or_else(|| Box::new(Source::open(&r.path, from, r.end_at, rate)));
-    let init = VoiceInit {
-      id: r.id,
-      volume_db: r.volume_db,
-      trim_db: r.trim_db,
-      pan: r.pan,
-      fade_in: r.fade_in,
-      fade_out: r.fade_out,
-      end_at: r.end_at,
-      offset: r.offset.max(0.0),
-    };
+    let prepared = if r.offset <= 0.0 { self.key(&r.bus, &r.path, &r.plan).and_then(|k| self.take_prepared(&k, &r.plan)) } else { None };
+    let start = if r.offset > 0.0 { Start::At(r.plan.start_at + r.offset) } else { Start::Fresh };
+    let source = prepared.unwrap_or_else(|| Box::new(Source::open(&r.path, &r.plan, start, rate)));
+    let current = source.shared.clone();
+    let speed = if r.speed > 0.0 { r.speed } else { 1.0 };
+    let init = VoiceInit { id: r.id, volume_db: r.volume_db, trim_db: r.trim_db, pan: r.pan, fade_in: r.fade_in, fade_out: r.fade_out, speed };
     let (voice, shared) = Voice::new(init, source, rate);
-    self.voices.lock().unwrap().insert(r.id, VoiceEntry { bus, shared, path: r.path, start: r.start_at, end: r.end_at, gone: false });
+    let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false };
+    self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
   }
 
   fn control(&self, id: u32, op: Op) -> Result<(), String> {
-    let voices = self.voices.lock().unwrap();
-    let Some(v) = voices.get(&id) else { return Ok(()) };
+    let mut voices = self.voices.lock().unwrap();
+    let Some(v) = voices.get_mut(&id) else { return Ok(()) };
     let slot = &self.shared.buses[v.bus];
     let cmd = match op {
       Op::Stop { fade } => Cmd::Stop { id, fade },
@@ -594,9 +598,25 @@ impl AudioEngine {
       Op::Fade { spec } => Cmd::Fade { id, spec },
       Op::Duck { gain, seconds } => Cmd::Duck { id, gain, seconds },
       Op::Seek { time } => {
-        let src = Box::new(Source::open(&v.path, v.start + time.max(0.0), v.end, slot.rate()));
-        *v.shared.source.lock().unwrap() = src.shared.clone();
-        Cmd::Replace { id, source: src, elapsed: time.max(0.0) }
+        let mut file_time = v.spec.start_at + time.max(0.0) * v.speed;
+        let end = v.spec.end(v.current.duration());
+        if end > 0.0 {
+          file_time = file_time.min(end - 0.05).max(v.spec.start_at);
+        }
+        let src = Box::new(Source::open(&v.path, &v.spec, Start::At(file_time), slot.rate()));
+        v.current = src.shared.clone();
+        v.pending = None;
+        Cmd::Replace { id, source: src }
+      }
+      Op::Devamp { whole } => {
+        // the pass being heard ends as planned; what follows is planned again without the loop
+        let Some(mark) = v.current.current_mark() else { return Ok(()) };
+        let whole = whole || v.pending.as_ref().is_some_and(|p| p.1);
+        let mut plan = mark.plan_after.clone();
+        plan.devamp(whole);
+        let src = Box::new(Source::open(&v.path, &v.spec, Start::Continue(plan), slot.rate()));
+        v.pending = Some((src.shared.clone(), whole));
+        Cmd::Splice { id, source: src, at: mark.to.unwrap_or(u64::MAX) }
       }
     };
     slot.send(cmd)
@@ -617,8 +637,18 @@ impl AudioEngine {
         let mut map = self.voices.lock().unwrap();
         for (id, e) in map.iter_mut() {
           let st = e.shared.state.load(Ordering::Acquire);
-          let src = e.shared.source.lock().unwrap().clone();
-          let error = src.error.lock().unwrap().clone();
+          let splices = e.shared.splices.load(Ordering::Relaxed);
+          if splices != e.seen_splices {
+            e.seen_splices = splices;
+            if let Some((p, _)) = e.pending.take() {
+              e.current = p;
+            }
+          }
+          // the length shown already counts a devamp that is waiting for its frame
+          let plan_src = e.pending.as_ref().map_or(&e.current, |p| &p.0);
+          let total = plan_src.total();
+          let opened = plan_src.duration() > 0.0 || plan_src.eof.load(Ordering::Relaxed);
+          let error = e.current.error.lock().unwrap().clone().or_else(|| e.pending.as_ref().and_then(|p| p.0.error.lock().unwrap().clone()));
           voices.push(VoiceState {
             id: *id,
             state: match st {
@@ -629,7 +659,9 @@ impl AudioEngine {
             },
             elapsed: e.shared.elapsed(),
             level_db: e.shared.level_db(),
-            duration: src.duration(),
+            duration: total.map_or(0.0, |t| t / e.speed),
+            infinite: opened && total.is_none(),
+            splices,
             start_latency_ms: e.shared.start_latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
             error,
           });
@@ -716,15 +748,17 @@ mod tests {
   #[test]
   fn reads_the_ui_messages() {
     let r: PlayReq = serde_json::from_str(
-      r#"{"id":3,"bus":"cart","path":"C:\\a.wav","startAt":1.5,"endAt":0,"offset":0,"volumeDb":-3,"trimDb":0,"pan":0,"fadeIn":0.5,"fadeOut":2}"#,
+      r#"{"id":3,"bus":"cart","path":"C:\\a.wav","plan":{"startAt":1.5,"endAt":0,"slices":[{"time":4,"playCount":-1}],"firstSlicePlayCount":1,"playCount":2},"offset":0,"volumeDb":-3,"trimDb":0,"pan":0,"fadeIn":0.5,"fadeOut":2,"speed":1.5}"#,
     )
     .unwrap();
-    assert_eq!((r.id, r.bus.as_str(), r.fade_out), (3, "cart", 2.0));
+    assert_eq!((r.id, r.bus.as_str(), r.fade_out, r.speed), (3, "cart", 2.0, 1.5));
+    assert_eq!((r.plan.start_at, r.plan.slices[0].play_count, r.plan.play_count), (1.5, -1, 2));
     for (json, ok) in [
       (r#"{"op":"stop","fade":1.5}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"stop","fade":1.5}"#), Ok(Op::Stop { .. }))),
       (r#"{"op":"pause"}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"pause"}"#), Ok(Op::Pause))),
       (r#"{"op":"seek","time":3}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"seek","time":3}"#), Ok(Op::Seek { .. }))),
       (r#"{"op":"duck","gain":0.25,"seconds":0.5}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"duck","gain":0.25,"seconds":0.5}"#), Ok(Op::Duck { .. }))),
+      (r#"{"op":"devamp","whole":true}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"devamp","whole":true}"#), Ok(Op::Devamp { whole: true }))),
     ] {
       assert!(ok, "{json}");
     }
@@ -738,22 +772,23 @@ mod tests {
     )
     .unwrap();
     assert_eq!((c.buffer_frames, c.buses[0].out_start), (128, 2));
-    let p: Vec<PrepItem> = serde_json::from_str(r#"[{"bus":"queue","path":"x.mp3","start":0,"end":12.5}]"#).unwrap();
-    assert_eq!(p[0].end, 12.5);
+    let p: Vec<PrepItem> =
+      serde_json::from_str(r#"[{"bus":"queue","path":"x.mp3","plan":{"startAt":0,"endAt":12.5,"slices":[],"firstSlicePlayCount":1,"playCount":1}}]"#).unwrap();
+    assert_eq!(p[0].plan.end_at, 12.5);
   }
 
-  /// plays a short file on the default output device through the whole engine
-  /// (silent: the voice is at -60 dB). Needs a sound card: `cargo test -- --ignored`
+  /// plays short files on the default output device through the whole engine
+  /// (silent: the voices are at -60 dB). Needs a sound card: `cargo test -- --ignored`
   #[test]
   #[ignore]
   fn plays_on_the_default_device() {
     let path = source::tests::write_wav(44100, 0.6);
-    let last = Arc::new(Mutex::new(Vec::<(u32, String, f64, f64)>::new()));
+    let last = Arc::new(Mutex::new(Vec::<(u32, String, f64, f64, u32)>::new()));
     let l2 = last.clone();
     let engine = AudioEngine::start_with(Box::new(move |p| {
       let mut l = l2.lock().unwrap();
       for v in p.voices {
-        l.push((v.id, v.state.to_string(), v.elapsed, v.start_latency_ms));
+        l.push((v.id, v.state.to_string(), v.elapsed, v.start_latency_ms, v.splices));
       }
     }));
     let cfg = EngineConfig {
@@ -763,31 +798,42 @@ mod tests {
     };
     let status = engine.configure(cfg);
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");
+    let plain = PlanSpec::plain(0.0, 0.0);
     // prepared start: the ring is full before GO
-    engine.prepare(vec![PrepItem { bus: "queue".into(), path: path.clone(), start: 0.0, end: 0.0 }]);
+    engine.prepare(vec![PrepItem { bus: "queue".into(), path: path.clone(), plan: plain.clone() }]);
     thread::sleep(Duration::from_millis(300));
-    let req = |id| PlayReq {
+    let req = |id, plan: PlanSpec| PlayReq {
       id,
       bus: "queue".into(),
       path: path.clone(),
-      start_at: 0.0,
-      end_at: 0.0,
+      plan,
       offset: 0.0,
       volume_db: -60.0,
       trim_db: 0.0,
       pan: 0.0,
       fade_in: 0.0,
       fade_out: 0.0,
+      speed: 1.0,
     };
-    engine.play(req(1)).unwrap();
-    thread::sleep(Duration::from_millis(1500));
+    engine.play(req(1, plain)).unwrap();
+    // an endless 0.2 s loop, devamped after a while: it plays its pass to the end and stops
+    engine.play(req(2, PlanSpec { play_count: 0, ..PlanSpec::plain(0.0, 0.2) })).unwrap();
+    thread::sleep(Duration::from_millis(700));
+    engine.control(2, Op::Devamp { whole: false }).unwrap();
+    thread::sleep(Duration::from_millis(900));
     let st = engine.status.lock().unwrap().clone();
     let d = st.iter().find(|d| d.ok).unwrap();
     println!("device {} · {} Hz · {} ch · block {} · output latency {:.1} ms", d.name, d.rate, d.channels, d.buffer_frames, d.latency_ms);
     let l = last.lock().unwrap();
-    let ended = l.iter().find(|v| v.0 == 1 && v.1 == "ended").expect("voice did not end");
+    let ended = l.iter().find(|v| v.0 == 1 && v.1 == "ended").expect("voice 1 did not end");
     println!("played {:.3} s · GO → output {:.2} ms", ended.2, ended.3);
     assert!((ended.2 - 0.6).abs() < 0.02);
     assert!(ended.3 > 0.0);
+    let looped = l.iter().find(|v| v.0 == 2 && v.1 == "ended").expect("devamped loop did not end");
+    println!("loop devamped after {:.3} s ({} splice)", looped.2, looped.4);
+    // left at the end of a pass: a whole number of 0.2 s passes
+    let passes = looped.2 / 0.2;
+    assert!((passes - passes.round()).abs() < 0.03 && passes >= 3.0, "{}", looped.2);
+    assert_eq!(looped.4, 1);
   }
 }

@@ -9,6 +9,7 @@ import type { FadeSpec, Handle } from './handle'
 import type { EngineBusId } from './audioEngine'
 import type { VoiceOptions } from './mediaVoice'
 import { t } from '../i18n'
+import { buildSegments, SegmentPlan } from './segments'
 
 export interface NativeDevice {
   id: string
@@ -45,11 +46,23 @@ export interface NativeConfig {
   buses: NativeBusConfig[]
 }
 
+/** a cue's range and loops, as the engine plans them (see src-tauri/src/audio/plan.rs) */
+export interface PlanSpec {
+  startAt: number
+  endAt: number
+  slices: { time: number; playCount: number }[]
+  firstSlicePlayCount: number
+  playCount: number
+}
+
+export function planOf(o: Pick<VoiceOptions, 'startAt' | 'endAt' | 'slices' | 'firstSlicePlayCount' | 'playCount'>): PlanSpec {
+  return { startAt: o.startAt, endAt: o.endAt, slices: o.slices ?? [], firstSlicePlayCount: o.firstSlicePlayCount ?? 1, playCount: o.playCount }
+}
+
 export interface PrepareItem {
   bus: EngineBusId
   path: string
-  start: number
-  end: number
+  plan: PlanSpec
 }
 
 interface VoiceSnap {
@@ -58,6 +71,10 @@ interface VoiceSnap {
   elapsed: number
   levelDb: number
   duration: number
+  /** loops forever until a devamp */
+  infinite: boolean
+  /** devamps that have taken effect */
+  splices: number
   startLatencyMs: number
   error: string | null
 }
@@ -165,6 +182,9 @@ export class NativeVoice implements Handle {
   private finished = false
   private _paused = false
   private latencyNoted = false
+  /** "slice left" callbacks of devamps, fired as the engine reports each splice */
+  private devamps: { splices: number; cb?: () => void }[] = []
+  private splicesAsked = 0
   onEnded?: () => void
   onError?: (msg: string) => void
 
@@ -185,11 +205,20 @@ export class NativeVoice implements Handle {
     return nativeAudio()
   }
 
-  /** cue length in the file (s) */
+  private get rate(): number {
+    return this.opts.rate && this.opts.rate > 0 ? this.opts.rate : 1
+  }
+
+  /** cue length in seconds, 0 = endless loop / unknown (the engine's figure once it has one) */
   get duration(): number {
-    const file = this.snap?.duration || this.fileDuration
-    const end = this.opts.endAt > 0 ? (file > 0 ? Math.min(this.opts.endAt, file) : this.opts.endAt) : file
-    return Math.max(0, end - this.opts.startAt)
+    const s = this.snap
+    if (s && (s.duration > 0 || s.infinite)) return s.duration
+    // until then: the same plan worked out here from the show's file length
+    const end = this.opts.endAt > 0 ? (this.fileDuration > 0 ? Math.min(this.opts.endAt, this.fileDuration) : this.opts.endAt) : this.fileDuration
+    if (end <= 0) return 0
+    const plan = new SegmentPlan(buildSegments(this.opts.startAt, end, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), this.opts.playCount)
+    plan.next()
+    return plan.totalTime() / this.rate
   }
 
   get elapsed(): number {
@@ -218,9 +247,9 @@ export class NativeVoice implements Handle {
         id: this.id,
         bus: this.bus,
         path: this.path,
-        startAt: this.opts.startAt,
-        endAt: this.opts.endAt,
+        plan: planOf(this.opts),
         offset: this.opts.offset ?? 0,
+        speed: this.rate,
         volumeDb: this.opts.volumeDb,
         trimDb: this.opts.trimDb ?? 0,
         pan: this.opts.pan || 0,
@@ -242,6 +271,7 @@ export class NativeVoice implements Handle {
       this.latencyNoted = true
       this.engine.noteLatency(this.bus, s.startLatencyMs)
     }
+    while (this.devamps.length && s.splices >= this.devamps[0].splices) this.devamps.shift()!.cb?.()
     if (s.error) this.onError?.(s.error.startsWith('unsupported') || s.error.includes('os error') ? t('err.mediaLoad') : s.error)
     if (s.state === 'ended' || s.error) this.finish()
   }
@@ -293,6 +323,20 @@ export class NativeVoice implements Handle {
         stopWhenDone: spec.stopWhenDone,
       },
     })
+  }
+
+  /** leave the current loop at the end of the pass being heard */
+  devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
+    if (this.finished) return
+    // a second devamp before the first took effect replaces it
+    if (this.devamps.length && (this.snap?.splices ?? 0) < this.splicesAsked) {
+      const prev = this.devamps.pop()!
+      this.devamps.push({ splices: this.splicesAsked, cb: onSliceEnd ?? prev.cb })
+    } else {
+      this.splicesAsked = (this.snap?.splices ?? 0) + 1
+      this.devamps.push({ splices: this.splicesAsked, cb: onSliceEnd })
+    }
+    this.engine.control(this.id, { op: 'devamp', whole: mode === 'cue' })
   }
 
   duck(gain: number, seconds: number) {

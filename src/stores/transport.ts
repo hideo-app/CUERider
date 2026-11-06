@@ -6,7 +6,7 @@ import { uid } from '../utils/format'
 import { asrunAppend, mediaUrl } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
 import { audioEngine, keepPreloaded, listOutputDevices, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
-import { isLocalPath, nativeAudio, NativeVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
+import { isLocalPath, nativeAudio, NativeVoice, planOf, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
@@ -111,8 +111,8 @@ export const useTransportStore = defineStore('transport', () => {
   }
 
   /**
-   * audio cues the native engine plays: plain playback of a local file.
-   * Loops / slices and rate changes stay on the Web Audio engines for now.
+   * audio cues the native engine plays: every local file, loops and slices included.
+   * A rate change that keeps the pitch needs the media element (Web Audio engine).
    */
   function wantsNative(cue: MediaCue): boolean {
     return (
@@ -120,9 +120,7 @@ export const useTransportStore = defineStore('transport', () => {
       nativeAudio().available &&
       settings.value.audioEngine === 'native' &&
       isLocalPath(cue.file) &&
-      cue.playCount === 1 &&
-      cue.slices.length === 0 &&
-      (cue.rate || 1) === 1
+      !(cue.preservePitch && (cue.rate || 1) !== 1)
     )
   }
 
@@ -456,7 +454,7 @@ export const useTransportStore = defineStore('transport', () => {
   }
 
   function prepareItem(cue: MediaCue): PrepareItem {
-    return { bus: audioBusFor(cue, false), path: cue.file, start: cue.startAt, end: cue.endAt }
+    return { bus: audioBusFor(cue, false), path: cue.file, plan: planOf(cue) }
   }
 
   let preloadTimer: ReturnType<typeof setTimeout> | null = null
@@ -484,7 +482,7 @@ export const useTransportStore = defineStore('transport', () => {
   watch(
     () =>
       [...standbyAudio(), ...cartAudio()]
-        .map((c) => `${c.file}|${c.startAt}|${c.endAt}|${wantsBuffer(c)}|${wantsNative(c)}|${audioBusFor(c, false)}`)
+        .map((c) => `${c.file}|${JSON.stringify(planOf(c))}|${wantsBuffer(c)}|${wantsNative(c)}|${audioBusFor(c, false)}`)
         .join('|') + `|${settings.value.audioEngine}`,
     preloadStandby,
     { immediate: true },

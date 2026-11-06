@@ -1,8 +1,9 @@
 //! Real-time part: the voices of one bus mixed into its output channels.
 //!
 //! Runs inside the device callback. Nothing here allocates, locks or blocks: commands
-//! arrive through a lock-free queue, finished voices leave through another one (they
-//! are dropped on the control thread) and the state is published with atomics.
+//! arrive through a lock-free queue, finished voices and spent sources leave through
+//! another one (they are dropped on the control thread) and the state is published
+//! with atomics.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -27,14 +28,14 @@ pub const ST_ENDED: u8 = 3;
 /// what the control side reads about a voice
 pub struct VoiceShared {
   pub state: AtomicU8,
-  /// file seconds played since the cue's start point (f64 bits)
+  /// cue seconds played (f64 bits)
   pub elapsed: AtomicU64,
   /// current level in dB (f32 bits)
   pub level_db: AtomicU32,
   /// GO → first sample at the output, microseconds (0 = not yet)
   pub start_latency_us: AtomicU64,
-  /// set by the control side (also on seek, before the new source is handed over)
-  pub source: std::sync::Mutex<Arc<super::source::SourceShared>>,
+  /// devamp splices done (the UI fires its "slice left" callback on each)
+  pub splices: AtomicU32,
 }
 
 impl VoiceShared {
@@ -66,37 +67,51 @@ pub enum Cmd {
   Resume(u32),
   Fade { id: u32, spec: FadeSpec },
   Duck { id: u32, gain: f32, seconds: f64 },
-  /// seek: a new source from the new position (`elapsed` = its place in the cue)
-  Replace { id: u32, source: Box<Source>, elapsed: f64 },
+  /// seek: a new source from the new position
+  Replace { id: u32, source: Box<Source> },
+  /// devamp: switch to `source` once `at` frames of the current source have been read
+  Splice { id: u32, source: Box<Source>, at: u64 },
   Volume(f32),
+}
+
+/// what the audio thread hands back to be freed elsewhere (only ever dropped)
+#[allow(dead_code)]
+pub enum Trash {
+  Voice(Box<Voice>),
+  Source(Box<Source>),
 }
 
 pub struct Voice {
   pub id: u32,
   pub shared: Arc<VoiceShared>,
   source: Box<Source>,
+  /// a devamp waiting for its frame
+  splice: Option<(u64, Box<Source>)>,
+  /// a source left by a splice, to be trashed after the block
+  spent: Option<Box<Source>>,
   level: Param,
   pan: Param,
   duck: Param,
   trim: f32,
   volume: f32,
   fade_out: f64,
-  /// file end of the cue (0 = file end, known once the source has opened)
-  end_at: f64,
-  /// seconds of the cue before the current source's first frame
-  base: f64,
+  /// playback rate (changes pitch)
+  speed: f64,
+  /// file seconds into its first pass where the playing stream started (seek / load to time)
+  lead: f64,
+  lead_known: bool,
+  /// frames read since the start / last seek (across devamp splices)
   consumed: u64,
+  /// frames read from the current source
+  src_read: u64,
   state: u8,
   manual_fade: bool,
   end_fading: bool,
   stop_when_done: bool,
-  /// a quick fade before a hard stop, to avoid a click
-  stopping: bool,
   issued: Instant,
-  /// fractional reader when the source rate differs from the output rate
+  /// fractional reader (other rate than the output, or a speed change): cubic interpolation
   frac: f64,
-  x0: [f32; 2],
-  x1: [f32; 2],
+  hist: [[f32; 2]; 4],
 }
 
 pub struct VoiceInit {
@@ -106,8 +121,7 @@ pub struct VoiceInit {
   pub pan: f32,
   pub fade_in: f64,
   pub fade_out: f64,
-  pub end_at: f64,
-  pub offset: f64,
+  pub speed: f64,
 }
 
 impl Voice {
@@ -120,46 +134,50 @@ impl Voice {
     }
     let shared = Arc::new(VoiceShared {
       state: AtomicU8::new(ST_WAITING),
-      elapsed: AtomicU64::new(init.offset.to_bits()),
+      elapsed: AtomicU64::new(0f64.to_bits()),
       level_db: AtomicU32::new(gain_to_db(volume).to_bits()),
       start_latency_us: AtomicU64::new(0),
-      source: std::sync::Mutex::new(source.shared.clone()),
+      splices: AtomicU32::new(0),
     });
     let v = Box::new(Voice {
       id: init.id,
       shared: shared.clone(),
       source,
+      splice: None,
+      spent: None,
       level,
       pan: Param::new(init.pan.clamp(-1.0, 1.0)),
       duck: Param::new(1.0),
       trim: db_to_gain(init.trim_db),
       volume,
       fade_out: init.fade_out,
-      end_at: init.end_at,
-      base: init.offset,
+      speed: if init.speed > 0.0 { init.speed } else { 1.0 },
+      lead: 0.0,
+      lead_known: false,
       consumed: 0,
+      src_read: 0,
       state: ST_WAITING,
       manual_fade: false,
       end_fading: false,
       stop_when_done: false,
-      stopping: false,
       issued: Instant::now(),
       frac: 0.0,
-      x0: [0.0; 2],
-      x1: [0.0; 2],
+      hist: [[0.0; 2]; 4],
     });
     (v, shared)
   }
 
-  fn elapsed(&self) -> f64 {
-    self.base + self.consumed as f64 / self.source.rate as f64
+  /// file seconds played since the cue's start point
+  fn file_elapsed(&self) -> f64 {
+    self.lead + self.consumed as f64 / self.source.rate as f64
   }
 
-  /// seconds of the cue left (None while the file length is unknown)
+  /// cue seconds left (None: endless loop, or length not known yet)
   fn remaining(&self) -> Option<f64> {
-    let dur = self.source.shared.duration();
-    let end = if self.end_at > 0.0 { if dur > 0.0 { self.end_at.min(dur) } else { self.end_at } } else { dur };
-    (end > 0.0).then(|| end - self.source.start - self.consumed as f64 / self.source.rate as f64)
+    if self.splice.is_some() {
+      return None;
+    }
+    self.source.shared.total().map(|t| (t - self.file_elapsed()) / self.speed)
   }
 
   fn fade(&mut self, spec: &FadeSpec, rate: u32) {
@@ -185,7 +203,7 @@ impl Voice {
 
   fn stop(&mut self, fade: f64, rate: u32) {
     if fade <= 0.0 {
-      self.stopping = true;
+      // 5 ms out, to avoid a click
       self.stop_when_done = true;
       self.level.ramp_to(0.0, (rate / 200) as u64, Curve::Linear, 0.5, true);
     } else {
@@ -194,15 +212,27 @@ impl Voice {
     }
   }
 
-  /// next stereo frame of the source, None on an underrun / the end
+  /// next stereo frame of the stream, None on an underrun / the end
   #[inline]
   fn pop_frame(&mut self) -> Option<[f32; 2]> {
+    if let Some((at, _)) = &self.splice {
+      if self.src_read >= *at || self.source.finished() {
+        let (_, next) = self.splice.take().unwrap();
+        let old = std::mem::replace(&mut self.source, next);
+        self.source.shared.read.store(0, Ordering::Relaxed);
+        self.spent = Some(old);
+        self.src_read = 0;
+        self.end_fading = false;
+        self.shared.splices.fetch_add(1, Ordering::Relaxed);
+      }
+    }
     if self.source.rx.slots() < 2 {
       return None;
     }
     let l = self.source.rx.pop().ok()?;
     let r = self.source.rx.pop().ok()?;
     self.consumed += 1;
+    self.src_read += 1;
     Some([l, r])
   }
 
@@ -220,6 +250,10 @@ impl Voice {
       }
       self.state = ST_PLAYING;
       self.shared.state.store(ST_PLAYING, Ordering::Relaxed);
+      if !self.lead_known {
+        self.lead_known = true;
+        self.lead = self.source.shared.lead();
+      }
       if self.shared.start_latency_us.load(Ordering::Relaxed) == 0 {
         let us = self.issued.elapsed().as_micros() as u64 + latency_us;
         self.shared.start_latency_us.store(us.max(1), Ordering::Relaxed);
@@ -236,7 +270,7 @@ impl Voice {
       }
     }
 
-    let step = self.source.rate as f64 / rate as f64;
+    let step = self.source.rate as f64 / rate as f64 * self.speed;
     let mut done = 0;
     let mut ran_out = false;
     while done < frames {
@@ -260,12 +294,10 @@ impl Voice {
             }
           }
         } else {
-          // the bus moved to a device at another rate: linear interpolation
           while self.frac >= 1.0 {
             match self.pop_frame() {
               Some(f) => {
-                self.x0 = self.x1;
-                self.x1 = f;
+                self.hist = [self.hist[1], self.hist[2], self.hist[3], f];
                 self.frac -= 1.0;
               }
               None => {
@@ -279,7 +311,17 @@ impl Voice {
           }
           let t = self.frac as f32;
           self.frac += step;
-          [self.x0[0] + (self.x1[0] - self.x0[0]) * t, self.x0[1] + (self.x1[1] - self.x0[1]) * t]
+          let h = &self.hist;
+          let mut f = [0f32; 2];
+          for (c, v) in f.iter_mut().enumerate() {
+            // 4-point Hermite between hist[1] and hist[2]
+            let (xm1, x0, x1, x2) = (h[0][c], h[1][c], h[2][c], h[3][c]);
+            let c1 = 0.5 * (x1 - xm1);
+            let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+            let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+            *v = ((c3 * t + c2) * t + c1) * t + x0;
+          }
+          f
         };
         let g = g0 + (g1 - g0) * (i as f32 / n as f32);
         let (l, r) = (frame[0] * g, frame[1] * g);
@@ -294,9 +336,10 @@ impl Voice {
       done += n;
     }
 
-    self.shared.elapsed.store(self.elapsed().to_bits(), Ordering::Relaxed);
+    self.source.shared.read.store(self.src_read, Ordering::Relaxed);
+    self.shared.elapsed.store((self.file_elapsed() / self.speed).to_bits(), Ordering::Relaxed);
     self.shared.level_db.store(gain_to_db(self.level.value()).to_bits(), Ordering::Relaxed);
-    if ran_out && self.source.finished() {
+    if ran_out && self.splice.is_none() && self.source.finished() {
       return false;
     }
     if self.stop_when_done && !self.level.is_ramping() {
@@ -307,16 +350,9 @@ impl Voice {
 }
 
 /// the voices of one bus and its volume
-/// what the audio thread hands back to be freed elsewhere (only ever dropped)
-#[allow(dead_code)]
-pub enum Trash {
-  Voice(Box<Voice>),
-  Source(Box<Source>),
-}
-
 pub struct BusMixer {
   cmds: rtrb::Consumer<Cmd>,
-  /// finished voices and replaced sources, dropped off the audio thread
+  /// finished voices and spent sources, dropped off the audio thread
   trash: rtrb::Producer<Trash>,
   voices: Vec<Box<Voice>>,
   volume: Param,
@@ -381,12 +417,15 @@ impl BusMixer {
             v.duck.ramp_to(gain, (seconds.max(0.01) * rate as f64) as u64, Curve::Linear, 0.5, true);
           }
         }
-        Cmd::Replace { id, source, elapsed } => {
-          let rest = if let Some(v) = self.voice(id) {
+        Cmd::Replace { id, source } => {
+          let spent = if let Some(v) = self.voice(id) {
             let old = std::mem::replace(&mut v.source, source);
-            v.base = elapsed;
+            let pending = v.splice.take().map(|(_, s)| s);
             v.consumed = 0;
+            v.src_read = 0;
+            v.lead_known = false;
             v.frac = 0.0;
+            v.hist = [[0.0; 2]; 4];
             if v.state == ST_PLAYING {
               v.state = ST_WAITING;
             }
@@ -396,12 +435,19 @@ impl BusMixer {
               let vol = v.volume;
               v.level.ramp_to(vol, (rate / 20) as u64, Curve::Linear, 0.5, true);
             }
-            v.shared.elapsed.store(elapsed.to_bits(), Ordering::Relaxed);
-            old
+            [Some(old), pending]
           } else {
-            source
+            [Some(source), None]
           };
-          let _ = self.trash.push(Trash::Source(rest));
+          for s in spent.into_iter().flatten() {
+            let _ = self.trash.push(Trash::Source(s));
+          }
+        }
+        Cmd::Splice { id, source, at } => {
+          let spent = if let Some(v) = self.voice(id) { v.splice.replace((at, source)).map(|(_, s)| s) } else { Some(source) };
+          if let Some(s) = spent {
+            let _ = self.trash.push(Trash::Source(s));
+          }
         }
         Cmd::Volume(db) => self.volume.ramp_to(db_to_gain(db), (rate / 50) as u64, Curve::Linear, 0.5, true),
       }
@@ -420,7 +466,11 @@ impl BusMixer {
       buf.fill(0.0);
       let mut i = 0;
       while i < self.voices.len() {
-        if self.voices[i].render(buf, n, rate, latency_us) {
+        let alive = self.voices[i].render(buf, n, rate, latency_us);
+        if let Some(s) = self.voices[i].spent.take() {
+          let _ = self.trash.push(Trash::Source(s));
+        }
+        if alive {
           i += 1;
         } else {
           let v = self.voices.swap_remove(i);
@@ -464,7 +514,9 @@ impl BusMixer {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::audio::plan::PlanSpec;
   use crate::audio::source::tests::write_wav;
+  use crate::audio::source::Start;
   use std::time::Duration;
 
   fn mixer() -> (BusMixer, rtrb::Producer<Cmd>, rtrb::Consumer<Trash>) {
@@ -474,39 +526,45 @@ mod tests {
   }
 
   fn init(id: u32) -> VoiceInit {
-    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, end_at: 0.0, offset: 0.0 }
+    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0 }
   }
 
-  /// waits for the decoder to fill the ring
-  fn ready(src: &Source) {
+  fn open(p: &str, spec: &PlanSpec) -> Box<Source> {
+    let src = Box::new(Source::open(p, spec, Start::Fresh, 48000));
+    // wait for the decoder to fill the ring
     for _ in 0..500 {
       if src.frames_ready() >= START_FRAMES || src.shared.eof.load(Ordering::Acquire) {
-        return;
+        break;
       }
       std::thread::sleep(Duration::from_millis(2));
     }
+    src
+  }
+
+  /// renders until the bus is silent and empty (at most `blocks` blocks of 480 frames)
+  fn run(m: &mut BusMixer, blocks: usize) -> usize {
+    let mut out = vec![0.0f32; 480 * 2];
+    for b in 0..blocks {
+      out.fill(0.0);
+      m.render(&mut out, 2, 48000, 0, false, 0);
+      if !m.has_voices() {
+        return b;
+      }
+      std::thread::sleep(Duration::from_millis(1));
+    }
+    blocks
   }
 
   #[test]
   fn plays_to_the_end_and_retires_the_voice() {
     let p = write_wav(48000, 0.5);
     let (mut m, mut tx, mut trash) = mixer();
-    let src = Box::new(Source::open(&p, 0.0, 0.0, 48000));
-    ready(&src);
-    let (v, shared) = Voice::new(init(1), src, 48000);
+    let (v, shared) = Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
     tx.push(Cmd::Add(v)).ok();
     let mut out = vec![0.0f32; 480 * 2];
-    let mut sounded = false;
-    for _ in 0..200 {
-      out.fill(0.0);
-      m.render(&mut out, 2, 48000, 0, false, 0);
-      sounded |= out.iter().any(|s| s.abs() > 0.1);
-      if !m.has_voices() {
-        break;
-      }
-      std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(sounded);
+    m.render(&mut out, 2, 48000, 0, false, 0);
+    assert!(out.iter().any(|s| s.abs() > 0.1));
+    run(&mut m, 200);
     assert!(!m.has_voices());
     assert_eq!(shared.state.load(Ordering::Relaxed), ST_ENDED);
     assert!((shared.elapsed() - 0.5).abs() < 0.01, "{}", shared.elapsed());
@@ -517,9 +575,7 @@ mod tests {
   fn routes_to_the_chosen_channels() {
     let p = write_wav(48000, 1.0);
     let (mut m, mut tx, _trash) = mixer();
-    let src = Box::new(Source::open(&p, 0.0, 0.0, 48000));
-    ready(&src);
-    tx.push(Cmd::Add(Voice::new(init(1), src, 48000).0)).ok();
+    tx.push(Cmd::Add(Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
     let mut out = vec![0.0f32; 256 * 4];
     m.render(&mut out, 4, 48000, 2, false, 0);
     let ch = |c: usize| out.iter().skip(c).step_by(4).fold(0f32, |a, v| a.max(v.abs()));
@@ -532,9 +588,7 @@ mod tests {
   fn a_stop_fade_ends_the_voice() {
     let p = write_wav(48000, 5.0);
     let (mut m, mut tx, _trash) = mixer();
-    let src = Box::new(Source::open(&p, 0.0, 0.0, 48000));
-    ready(&src);
-    let (v, shared) = Voice::new(init(7), src, 48000);
+    let (v, shared) = Voice::new(init(7), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
     tx.push(Cmd::Add(v)).ok();
     tx.push(Cmd::Stop { id: 7, fade: 0.05 }).ok();
     let mut out = vec![0.0f32; 480 * 2];
@@ -544,5 +598,35 @@ mod tests {
     }
     assert_eq!(shared.state.load(Ordering::Relaxed), ST_ENDED);
     assert!(out.iter().all(|s| *s == 0.0));
+  }
+
+  #[test]
+  fn double_speed_halves_the_play_time() {
+    let p = write_wav(48000, 0.5);
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, shared) = Voice::new(VoiceInit { speed: 2.0, ..init(2) }, open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    // 0.25 s = 25 blocks of 480 frames, plus the waiting block
+    let blocks = run(&mut m, 200);
+    assert!((24..=28).contains(&blocks), "{blocks}");
+    assert!((shared.elapsed() - 0.25).abs() < 0.01, "{}", shared.elapsed());
+  }
+
+  #[test]
+  fn a_splice_switches_source_at_its_frame() {
+    // endless loop of 0.1 s; devamp splices to "nothing left" after the first pass
+    let p = write_wav(48000, 1.0);
+    let spec = PlanSpec { play_count: 0, ..PlanSpec::plain(0.0, 0.1) };
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, shared) = Voice::new(init(3), open(&p, &spec), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    let mut plan = spec.build(1.0);
+    plan.next();
+    plan.devamp(false);
+    tx.push(Cmd::Splice { id: 3, source: Box::new(Source::open(&p, &spec, Start::Continue(plan), 48000)), at: 4800 }).ok();
+    let blocks = run(&mut m, 200);
+    assert!(blocks <= 12, "{blocks}");
+    assert_eq!(shared.splices.load(Ordering::Relaxed), 1);
+    assert!((shared.elapsed() - 0.1).abs() < 0.011, "{}", shared.elapsed());
   }
 }

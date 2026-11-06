@@ -1,9 +1,10 @@
 //! A media file streamed into a lock-free ring buffer by its own decoder thread.
 //!
-//! The thread decodes with symphonia, turns the audio into stereo, resamples it to the
-//! output rate (rubato, FFT) and keeps the ring full, so the audio thread only copies
-//! samples. A prepared (preloaded) source has its ring already full: starting it costs
-//! nothing but the next audio block.
+//! The thread follows the cue's play plan (slices and loops, see `plan`), decodes with
+//! symphonia, turns the audio into stereo, resamples it to the output rate (rubato, FFT)
+//! and keeps the ring full, so the audio thread only copies samples. Loops are joined
+//! sample-accurately inside the stream. A prepared (preloaded) source has its ring
+//! already full: starting it costs nothing but the next audio block.
 
 use std::fs::File;
 use std::path::Path;
@@ -15,18 +16,41 @@ use std::time::Duration;
 use audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
+use super::plan::{PlanSpec, SegmentPlan};
+
 /// seconds of audio a source keeps decoded ahead
 const RING_SECONDS: f64 = 2.0;
 /// frames the audio thread waits for before a non-prepared source starts sounding
 pub const START_FRAMES: usize = 2048;
+
+/// where a source starts in its plan
+#[derive(Clone)]
+pub enum Start {
+  /// the first pass, from the cue's start point
+  Fresh,
+  /// a file position (seek / load to time): counts restart there
+  At(f64),
+  /// carry on with a plan already under way (devamp): its next pass comes first
+  Continue(SegmentPlan),
+}
+
+/// one pass of the plan in the output stream of a source
+#[derive(Clone)]
+pub struct PassMark {
+  /// output frames of this source before / after the pass
+  pub from: u64,
+  pub to: Option<u64>,
+  /// plan state right after this pass was taken
+  pub plan_after: SegmentPlan,
+}
 
 /// what the decoder thread tells the rest of the engine
 #[derive(Default)]
@@ -37,12 +61,40 @@ pub struct SourceShared {
   pub stop: AtomicBool,
   /// file length in seconds (f64 bits), 0 until known
   duration: AtomicU64,
+  /// total play time of the plan in file seconds (f64 bits), negative = infinite / unknown
+  total: AtomicU64,
+  /// file seconds between the start of the first pass and where this source starts in it
+  lead: AtomicU64,
+  /// output frames the audio thread has read from this source
+  pub read: AtomicU64,
+  pub marks: Mutex<Vec<PassMark>>,
   pub error: Mutex<Option<String>>,
+}
+
+fn load_f64(a: &AtomicU64) -> f64 {
+  f64::from_bits(a.load(Ordering::Relaxed))
+}
+fn store_f64(a: &AtomicU64, v: f64) {
+  a.store(v.to_bits(), Ordering::Relaxed);
 }
 
 impl SourceShared {
   pub fn duration(&self) -> f64 {
-    f64::from_bits(self.duration.load(Ordering::Relaxed))
+    load_f64(&self.duration)
+  }
+  /// total play time in file seconds; None = infinite (loops) or not known yet
+  pub fn total(&self) -> Option<f64> {
+    let t = load_f64(&self.total);
+    (t >= 0.0).then_some(t)
+  }
+  pub fn lead(&self) -> f64 {
+    load_f64(&self.lead)
+  }
+  /// the pass being heard
+  pub fn current_mark(&self) -> Option<PassMark> {
+    let read = self.read.load(Ordering::Relaxed);
+    let marks = self.marks.lock().unwrap();
+    marks.iter().find(|m| read >= m.from && m.to.is_none_or(|t| read < t)).or(marks.last()).cloned()
   }
 }
 
@@ -51,8 +103,6 @@ pub struct Source {
   pub rx: rtrb::Consumer<f32>,
   pub shared: Arc<SourceShared>,
   pub rate: u32,
-  /// file position (seconds) of the first frame in the ring
-  pub start: f64,
 }
 
 impl Drop for Source {
@@ -62,15 +112,16 @@ impl Drop for Source {
 }
 
 impl Source {
-  /// opens `path` from `start` to `end` seconds (0 = file end), decoded at `rate`
-  pub fn open(path: &str, start: f64, end: f64, rate: u32) -> Source {
+  /// plays `path` following `spec` from `start`, decoded at `rate`
+  pub fn open(path: &str, spec: &PlanSpec, start: Start, rate: u32) -> Source {
     let cap = ((rate as f64 * RING_SECONDS) as usize).max(START_FRAMES * 2) * 2;
     let (tx, rx) = rtrb::RingBuffer::new(cap);
     let shared = Arc::new(SourceShared::default());
+    store_f64(&shared.total, -1.0);
     let sh = shared.clone();
-    let p = path.to_string();
+    let (p, spec) = (path.to_string(), spec.clone());
     let spawned = thread::Builder::new().name("cuerider-decode".into()).spawn(move || {
-      if let Err(e) = decode(&p, start.max(0.0), end, rate, tx, &sh) {
+      if let Err(e) = decode(&p, &spec, start, rate, tx, &sh) {
         *sh.error.lock().unwrap() = Some(e);
       }
       sh.eof.store(true, Ordering::Release);
@@ -79,7 +130,7 @@ impl Source {
       *shared.error.lock().unwrap() = Some(e.to_string());
       shared.eof.store(true, Ordering::Release);
     }
-    Source { rx, shared, rate, start: start.max(0.0) }
+    Source { rx, shared, rate }
   }
 
   /// stereo frames ready to play
@@ -174,7 +225,118 @@ impl Stream {
   }
 }
 
-fn decode(path: &str, start: f64, end: f64, rate: u32, mut tx: rtrb::Producer<f32>, sh: &SourceShared) -> Result<(), String> {
+/// decoded stereo frames of the file, read range by range (with seeks for loops)
+struct Reader {
+  format: Box<dyn FormatReader>,
+  decoder: Box<dyn Decoder>,
+  track: u32,
+  rate: u32,
+  /// seconds per timestamp unit
+  ts_secs: f64,
+  sb: Option<SampleBuffer<f32>>,
+  /// decoded stereo frames not used yet, and the file frame of the first one
+  buf: Vec<f32>,
+  buf_at: u64,
+  used: usize,
+}
+
+impl Reader {
+  fn pos(&self) -> u64 {
+    self.buf_at + self.used as u64
+  }
+
+  fn buf_end(&self) -> u64 {
+    self.buf_at + (self.buf.len() / 2) as u64
+  }
+
+  fn avail(&self) -> usize {
+    self.buf.len() / 2 - self.used
+  }
+
+  /// decodes the next packet after what is buffered; false at the end of the file
+  fn fill(&mut self) -> Result<bool, String> {
+    loop {
+      let packet = match self.format.next_packet() {
+        Ok(p) => p,
+        Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(SymError::ResetRequired) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+      };
+      if packet.track_id() != self.track {
+        continue;
+      }
+      let decoded = match self.decoder.decode(&packet) {
+        Ok(d) => d,
+        Err(SymError::DecodeError(_)) => continue,
+        Err(e) => return Err(e.to_string()),
+      };
+      let spec = *decoded.spec();
+      let channels = spec.channels.count().max(1);
+      let sb = self.sb.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+      if sb.capacity() < decoded.capacity() * channels {
+        *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+      }
+      sb.copy_interleaved_ref(decoded);
+      // drop what has been used, keep the rest in front of the new frames
+      self.buf.drain(..self.used * 2);
+      self.buf_at += self.used as u64;
+      self.used = 0;
+      // to stereo: mono is doubled, more channels keep the front pair
+      for f in sb.samples().chunks_exact(channels) {
+        let (l, r) = if channels == 1 { (f[0], f[0]) } else { (f[0], f[1]) };
+        self.buf.push(l);
+        self.buf.push(r);
+      }
+      return Ok(true);
+    }
+  }
+
+  /// positions the reader on file frame `frame`
+  fn seek(&mut self, frame: u64) -> Result<(), String> {
+    if frame >= self.buf_at && frame < self.buf_end() {
+      self.used = (frame - self.buf_at) as usize;
+      return Ok(());
+    }
+    self.buf.clear();
+    self.used = 0;
+    let to = SeekTo::Time { time: Time::from(frame as f64 / self.rate as f64), track_id: Some(self.track) };
+    match self.format.seek(SeekMode::Accurate, to) {
+      Ok(seeked) => {
+        self.decoder.reset();
+        self.buf_at = (seeked.actual_ts as f64 * self.ts_secs * self.rate as f64).round() as u64;
+      }
+      // a stream that cannot seek is only usable from its start
+      Err(e) if frame > 0 => return Err(format!("seek: {e}")),
+      Err(_) => self.buf_at = 0,
+    }
+    // seeks land on packet boundaries: decode up to the frame
+    while self.buf_end() <= frame {
+      if !self.fill()? {
+        break;
+      }
+    }
+    self.used = (frame.saturating_sub(self.buf_at) as usize).min(self.buf.len() / 2);
+    Ok(())
+  }
+
+  /// hands the frames up to file frame `until` to `out`; Ok(false) = stop (file ended or source dropped)
+  fn read_until(&mut self, until: u64, out: &mut dyn FnMut(&[f32]) -> bool) -> Result<bool, String> {
+    while self.pos() < until {
+      if self.avail() == 0 && !self.fill()? {
+        return Ok(false);
+      }
+      let n = self.avail().min((until - self.pos()) as usize);
+      let from = self.used * 2;
+      self.used += n;
+      if !out(&self.buf[from..from + n * 2]) {
+        return Ok(false);
+      }
+    }
+    Ok(true)
+  }
+}
+
+fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Producer<f32>, sh: &SourceShared) -> Result<(), String> {
   let file = File::open(path).map_err(|e| e.to_string())?;
   let mss = MediaSourceStream::new(Box::new(file), Default::default());
   let mut hint = Hint::new();
@@ -184,96 +346,103 @@ fn decode(path: &str, start: f64, end: f64, rate: u32, mut tx: rtrb::Producer<f3
   let probed = symphonia::default::get_probe()
     .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
     .map_err(|e| format!("unsupported format: {e}"))?;
-  let mut format = probed.format;
+  let format = probed.format;
   let track = format.default_track().ok_or_else(|| "no audio track".to_string())?.clone();
   let src_rate = track.codec_params.sample_rate.unwrap_or(44100);
-  if let Some(n) = track.codec_params.n_frames {
-    sh.duration.store((n as f64 / src_rate as f64).to_bits(), Ordering::Relaxed);
-  }
-  let mut decoder = symphonia::default::get_codecs()
+  let ts_secs = track.codec_params.time_base.map_or(1.0 / src_rate as f64, |tb| tb.numer as f64 / tb.denom as f64);
+  let file_duration = track.codec_params.n_frames.map_or(0.0, |n| n as f64 * ts_secs);
+  store_f64(&sh.duration, file_duration);
+  let decoder = symphonia::default::get_codecs()
     .make(&track.codec_params, &DecoderOptions::default())
     .map_err(|e| format!("unsupported codec: {e}"))?;
+  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: None, buf: Vec::with_capacity(16384), buf_at: 0, used: 0 };
 
-  // seeks land on packet boundaries: decode from there and drop frames before `start`
-  let mut frame_pos: u64 = 0;
-  if start > 0.0 {
-    let to = SeekTo::Time { time: Time::from(start), track_id: Some(track.id) };
-    if let Ok(seeked) = format.seek(SeekMode::Accurate, to) {
-      frame_pos = seeked.actual_ts;
-      decoder.reset();
+  // the plan; a file of unknown length plays to the end of its stream
+  let plan_end = if file_duration > 0.0 { file_duration } else { f64::MAX / 4.0 };
+  let (mut plan, first, mut from) = match start {
+    Start::Fresh => {
+      let mut plan = spec.build(plan_end);
+      let first = plan.next();
+      (plan, first, None)
     }
+    Start::At(t) => {
+      let mut plan = spec.build(plan_end);
+      let first = plan.restart_at(t);
+      (plan, first, Some(t))
+    }
+    Start::Continue(mut plan) => {
+      let first = plan.next();
+      (plan, first, None)
+    }
+  };
+  if let (Some(p), Some(f)) = (first, from) {
+    store_f64(&sh.lead, (f - p.start).max(0.0));
   }
-  let first = (start * src_rate as f64).round() as u64;
-  let last = if end > 0.0 { (end * src_rate as f64).round() as u64 } else { u64::MAX };
 
+  let ratio = rate as f64 / src_rate as f64;
   let mut resampler = if src_rate != rate { Some(Stream::new(src_rate, rate)?) } else { None };
   let mut emit = |s: &[f32]| push_all(&mut tx, s, sh);
-  let mut buf: Option<SampleBuffer<f32>> = None;
-  let mut stereo: Vec<f32> = Vec::with_capacity(8192);
+  let mut frames_in: u64 = 0;
+  let to_frame = |t: f64| (t * src_rate as f64).round().max(0.0) as u64;
 
-  while frame_pos < last {
+  let mut pass = first;
+  while let Some(p) = pass {
     if sh.stop.load(Ordering::Relaxed) {
       return Ok(());
     }
-    let packet = match format.next_packet() {
-      Ok(p) => p,
-      Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-      Err(SymError::ResetRequired) => break,
-      Err(e) => return Err(e.to_string()),
-    };
-    if packet.track_id() != track.id {
-      continue;
+    store_f64(&sh.total, plan.total_time().unwrap_or(-1.0));
+    let begin = to_frame(from.take().unwrap_or(p.start));
+    let end = if p.end >= plan_end { u64::MAX } else { to_frame(p.end) };
+    {
+      // forget passes already heard (an endless loop would grow the list forever)
+      let read = sh.read.load(Ordering::Relaxed);
+      let mut marks = sh.marks.lock().unwrap();
+      marks.retain(|m| m.to.is_none_or(|t| t > read));
+      // its end is known before it is decoded (a devamp may need it while it plays)
+      let from_out = (frames_in as f64 * ratio).round() as u64;
+      let to = (end != u64::MAX).then(|| ((frames_in + end.saturating_sub(begin)) as f64 * ratio).round() as u64);
+      marks.push(PassMark { from: from_out, to, plan_after: plan.clone() });
     }
-    let decoded = match decoder.decode(&packet) {
-      Ok(d) => d,
-      Err(SymError::DecodeError(_)) => continue,
-      Err(e) => return Err(e.to_string()),
-    };
-    let spec = *decoded.spec();
-    let channels = spec.channels.count().max(1);
-    let frames = decoded.frames() as u64;
-    let sb = buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-    if sb.capacity() < decoded.capacity() * channels {
-      *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+    if end > begin {
+      if reader.pos() != begin {
+        reader.seek(begin)?;
+      }
+      let mut alive = true;
+      let mut out = |s: &[f32]| -> bool {
+        frames_in += (s.len() / 2) as u64;
+        alive = match &mut resampler {
+          Some(r) => r.push(s, &mut emit).unwrap_or(false),
+          None => emit(s),
+        };
+        alive
+      };
+      let complete = reader.read_until(end, &mut out)?;
+      if !alive || sh.stop.load(Ordering::Relaxed) {
+        return Ok(());
+      }
+      if !complete && file_duration <= 0.0 {
+        // the real end of a file of unknown length
+        store_f64(&sh.duration, reader.pos() as f64 / src_rate as f64);
+      }
     }
-    sb.copy_interleaved_ref(decoded);
-    let from = first.saturating_sub(frame_pos).min(frames) as usize;
-    let to = last.saturating_sub(frame_pos).min(frames) as usize;
-    frame_pos += frames;
-    if to <= from {
-      continue;
+    if let Some(m) = sh.marks.lock().unwrap().last_mut() {
+      m.to = Some((frames_in as f64 * ratio).round() as u64);
     }
-    // to stereo: mono is doubled, more channels keep the front pair
-    stereo.clear();
-    for f in sb.samples()[from * channels..to * channels].chunks_exact(channels) {
-      let (l, r) = if channels == 1 { (f[0], f[0]) } else { (f[0], f[1]) };
-      stereo.push(l);
-      stereo.push(r);
-    }
-    let alive = match &mut resampler {
-      Some(r) => r.push(&stereo, &mut emit)?,
-      None => emit(&stereo),
-    };
-    if !alive {
-      return Ok(());
-    }
+    pass = plan.next();
   }
+  store_f64(&sh.total, plan.total_time().unwrap_or(-1.0));
   if let Some(r) = &mut resampler {
     r.finish(&mut emit)?;
-  }
-  if sh.duration() == 0.0 {
-    sh.duration.store((frame_pos as f64 / src_rate as f64).to_bits(), Ordering::Relaxed);
   }
   Ok(())
 }
 
 #[cfg(test)]
 pub mod tests {
+  use super::super::plan::Slice;
   use super::*;
 
-  /// 16-bit stereo WAV of a 1 kHz sine
-  pub fn write_wav(rate: u32, secs: f64) -> String {
-    let n = (rate as f64 * secs) as usize;
+  fn wav_bytes(rate: u32, samples: impl Iterator<Item = i16>, n: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     let data_len = (n * 4) as u32;
     bytes.extend(b"RIFF");
@@ -288,14 +457,36 @@ pub mod tests {
     bytes.extend(16u16.to_le_bytes());
     bytes.extend(b"data");
     bytes.extend(data_len.to_le_bytes());
-    for i in 0..n {
-      let v = ((2.0 * std::f64::consts::PI * 1000.0 * i as f64 / rate as f64).sin() * 0.5 * 32767.0) as i16;
+    for v in samples.take(n) {
       bytes.extend(v.to_le_bytes());
       bytes.extend(v.to_le_bytes());
     }
-    let p = std::env::temp_dir().join(format!("cuerider-src-{}-{rate}-{n}.wav", std::process::id()));
+    bytes
+  }
+
+  fn save(name: &str, bytes: Vec<u8>) -> String {
+    // one file per call: tests run in parallel
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("cuerider-{name}-{}-{n}.wav", std::process::id()));
     std::fs::write(&p, bytes).unwrap();
     p.to_string_lossy().to_string()
+  }
+
+  /// 16-bit stereo WAV of a 1 kHz sine
+  pub fn write_wav(rate: u32, secs: f64) -> String {
+    let n = (rate as f64 * secs) as usize;
+    let sine = (0..).map(move |i| ((2.0 * std::f64::consts::PI * 1000.0 * i as f64 / rate as f64).sin() * 0.5 * 32767.0) as i16);
+    save(&format!("sine-{rate}-{n}"), wav_bytes(rate, sine, n))
+  }
+
+  /// every sample holds its own frame number (mod 30000): seams are easy to check
+  fn write_ramp(rate: u32, n: usize) -> String {
+    save(&format!("ramp-{rate}-{n}"), wav_bytes(rate, (0..).map(|i: usize| (i % 30000) as i16), n))
+  }
+
+  fn frame_no(v: f32) -> i64 {
+    (v * 32768.0).round() as i64
   }
 
   /// reads the whole source (the test is the consumer)
@@ -316,14 +507,14 @@ pub mod tests {
   #[test]
   fn plays_a_range_at_the_file_rate() {
     let p = write_wav(48000, 3.0);
-    let s = drain(Source::open(&p, 1.0, 2.5, 48000));
+    let s = drain(Source::open(&p, &PlanSpec::plain(1.0, 2.5), Start::Fresh, 48000));
     assert_eq!(s.len() / 2, 72000);
   }
 
   #[test]
   fn resamples_to_the_output_rate() {
     let p = write_wav(44100, 2.0);
-    let src = Source::open(&p, 0.0, 0.0, 48000);
+    let src = Source::open(&p, &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000);
     let sh = src.shared.clone();
     let s = drain(src);
     assert!((sh.duration() - 2.0).abs() < 1e-6);
@@ -336,9 +527,38 @@ pub mod tests {
 
   #[test]
   fn reports_a_missing_file() {
-    let src = Source::open("does-not-exist.wav", 0.0, 0.0, 48000);
+    let src = Source::open("does-not-exist.wav", &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000);
     let sh = src.shared.clone();
     drain(src);
     assert!(sh.error.lock().unwrap().is_some());
+  }
+
+  #[test]
+  fn loops_are_sample_accurate() {
+    // 1 s file, slice at 0.25 s played 3 times, then the rest once
+    let p = write_ramp(48000, 48000);
+    let spec = PlanSpec { start_at: 0.0, end_at: 0.5, slices: vec![Slice { time: 0.25, play_count: 1 }], first_slice_play_count: 3, play_count: 1 };
+    let src = Source::open(&p, &spec, Start::Fresh, 48000);
+    let sh = src.shared.clone();
+    let s: Vec<i64> = drain(src).iter().step_by(2).map(|v| frame_no(*v)).collect();
+    assert_eq!(s.len(), 12000 * 3 + 12000);
+    let expect: Vec<i64> = (0..3).flat_map(|_| 0..12000).chain(12000..24000).collect();
+    assert_eq!(s, expect);
+    assert_eq!(sh.total(), Some(1.0));
+  }
+
+  #[test]
+  fn starts_at_a_position_and_carries_a_plan_on() {
+    let p = write_ramp(48000, 48000);
+    let spec = PlanSpec { play_count: 2, ..PlanSpec::plain(0.0, 0.25) };
+    // seek to 0.2 s: the rest of this pass, then the second pass
+    let s: Vec<i64> = drain(Source::open(&p, &spec, Start::At(0.2), 48000)).iter().step_by(2).map(|v| frame_no(*v)).collect();
+    assert_eq!(s.len(), 2400 + 12000);
+    assert_eq!((s[0], s[2400]), (9600, 0));
+    // devamp after the first pass: nothing else to play
+    let mut plan = spec.build(1.0);
+    plan.next();
+    plan.devamp(false);
+    assert!(drain(Source::open(&p, &spec, Start::Continue(plan), 48000)).is_empty());
   }
 }
