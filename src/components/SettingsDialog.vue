@@ -188,6 +188,16 @@ function onToggle(sec: Section, e: Event) {
             <label>{{ t('settings.afterPlay') }}</label>
             <label class="check"><input type="checkbox" v-model="s.autoRemovePlayed" /> {{ t('settings.autoRemove') }}</label>
           </div>
+          <div class="field wide">
+            <label>{{ t('settings.loudnessTarget') }}</label>
+            <div class="col">
+              <div class="row">
+                <input type="number" min="-40" max="-5" step="0.5" v-model.number="s.loudnessTarget" style="width: 80px" /> LUFS
+                <label class="check"><input type="checkbox" v-model="s.loudnessAuto" :disabled="!isTauri" /> {{ t('settings.loudnessAuto') }}</label>
+              </div>
+              <span class="muted small">{{ t('settings.loudnessHint') }}</span>
+            </div>
+          </div>
           <div class="field">
             <label>{{ t('settings.goLock') }}</label>
             <div class="row"><input type="number" min="0" max="2000" step="50" v-model.number="s.goLockMs" style="width: 90px" /> ms</div>

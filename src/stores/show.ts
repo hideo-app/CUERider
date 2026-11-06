@@ -10,6 +10,7 @@ import {
   isTauri,
   openShowFile,
   readShowAt,
+  tauriInvoke,
   pickMediaFiles,
   readAutosave,
   readShowBackup,
@@ -30,6 +31,7 @@ import { validateAll, type Issue } from '../model/validate'
 import { parseCues, pasteProperties, preparePaste, serializeCues, topLevelSelection } from '../model/clipboard'
 import { missingFiles as checkMissing } from '../engine/waveform'
 import { basename, dirname, isLocalPath, relativeTo, resolveFrom } from '../model/paths'
+import { loudnessKey, normalizedTrim } from '../model/loudness'
 
 /** how often a timestamped copy of a changed show goes to the backup folder */
 const SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000
@@ -756,6 +758,76 @@ export const useShowStore = defineStore('show', () => {
     if (missingFiles.value.size) lastError.value = t('media.missingOnOpen', { n: missingFiles.value.size })
   }
 
+  // ---------- loudness (EBU R128) ----------
+  /** measurements still running (one file at a time) */
+  const loudnessBusy = ref(new Set<string>())
+  let loudnessChain: Promise<void> = Promise.resolve()
+  /** results of this session by file|start|end: cues sharing a file are measured once */
+  const loudnessCache = new Map<string, { lufs: number | null; peak: number | null }>()
+
+  const canMeasure = (c: MediaCue) => isTauri && isLocalPath(c.file) && !missingFiles.value.has(c.file)
+
+  /** measures the cues (desktop); `force` measures again even if up to date */
+  function analyzeLoudness(list: MediaCue[], force = false) {
+    for (const c of list) {
+      const key = loudnessKey(c)
+      if (!canMeasure(c) || loudnessBusy.value.has(c.id) || (!force && c.loudness?.key === key)) continue
+      loudnessBusy.value.add(c.id)
+      loudnessChain = loudnessChain.then(async () => {
+        try {
+          let r = force ? undefined : loudnessCache.get(key)
+          if (!r) {
+            const m = await tauriInvoke<{ lufs: number | null; peak: number | null }>('measure_loudness', { path: c.file, start: c.startAt, end: c.endAt })
+            const round = (v: number | null) => (v === null ? null : Math.round(v * 10) / 10)
+            r = { lufs: round(m.lufs), peak: round(m.peak) }
+            loudnessCache.set(key, r)
+          }
+          // the cue may have changed (or gone) meanwhile
+          const cur = cueById(c.id)
+          if (cur && isMediaCue(cur) && loudnessKey(cur) === key) cur.loudness = { ...r, key }
+        } catch (e) {
+          lastError.value = t('loudness.failed', { name: c.name || c.fileName, error: String((e as Error)?.message ?? e) })
+        } finally {
+          loudnessBusy.value.delete(c.id)
+        }
+      })
+    }
+  }
+
+  /** sets the trim of the cues to reach the target loudness; returns what happened */
+  function normalizeLoudness(list: MediaCue[]): { done: number; limited: number; missing: number } {
+    const out = { done: 0, limited: 0, missing: 0 }
+    if (!canEdit.value) return out
+    for (const c of list) {
+      const r = normalizedTrim(c, show.value.settings.loudnessTarget)
+      if (!r) {
+        out.missing++
+        continue
+      }
+      c.trim = r.trim
+      out.done++
+      if (r.limited) out.limited++
+    }
+    return out
+  }
+
+  // new files / changed trim points are measured in the background (desktop)
+  let loudnessTimer: ReturnType<typeof setTimeout> | null = null
+  watch(
+    () =>
+      show.value.settings.loudnessAuto
+        ? allCues.value
+            .filter(isMediaCue)
+            .map((c) => `${c.id}|${loudnessKey(c)}|${c.loudness?.key ?? ''}`)
+            .join('\n')
+        : '',
+    (sig) => {
+      if (!sig) return
+      if (loudnessTimer) clearTimeout(loudnessTimer)
+      loudnessTimer = setTimeout(() => analyzeLoudness(allCues.value.filter(isMediaCue)), 1500)
+    },
+  )
+
   /** points every media cue using an old path to its new path; returns how many cues changed */
   function relinkFiles(map: Map<string, string>): number {
     let n = 0
@@ -973,6 +1045,9 @@ export const useShowStore = defineStore('show', () => {
     lastError,
     lastInfo,
     relinkFiles,
+    loudnessBusy,
+    analyzeLoudness,
+    normalizeLoudness,
     serializeFor,
     openPath,
     mode,

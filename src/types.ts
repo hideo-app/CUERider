@@ -158,6 +158,11 @@ export interface MediaCueFields {
    * and its media move together (another PC, a USB stick) the media are found again
    */
   fileRel?: string
+  /**
+   * integrated loudness (EBU R128) and sample peak of the trimmed part, measured by the
+   * desktop app; `key` = file|startAt|endAt it was measured for (stale when they change)
+   */
+  loudness?: { lufs: number | null; peak: number | null; key: string }
   /** detected file duration in seconds */
   fileDuration: number
   /** -1 left … 0 centre … 1 right */
@@ -405,6 +410,10 @@ export interface AuditionSettings {
 export interface ShowSettings {
   buses: Record<BusId, BusSettings>
   audition: AuditionSettings
+  /** LUFS that "Normalize" brings media cues to (through their trim) */
+  loudnessTarget: number
+  /** measure the loudness of media files as they are added */
+  loudnessAuto: boolean
   transition: TransitionMode
   /** crossfade / fade-out duration in seconds */
   transitionTime: number

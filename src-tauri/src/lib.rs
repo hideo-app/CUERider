@@ -22,6 +22,7 @@ mod media;
 mod obs;
 mod osc;
 mod asrun;
+mod loudness;
 mod mediafiles;
 mod showfile;
 
@@ -123,7 +124,8 @@ pub fn run() {
       asrun::asrun_append,
       asrun::asrun_read,
       asrun::asrun_days,
-      asrun::asrun_folder
+      asrun::asrun_folder,
+      loudness::measure_loudness
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

@@ -7,6 +7,8 @@ import { useShowStore, cueTypeLabel, CUE_COLORS } from '../../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
 import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
+import LoudnessControl from './LoudnessControl.vue'
+import { isMediaCue } from '../../types'
 
 const show = useShowStore()
 const cues = computed(() => show.selectedIds.map((id) => show.cueById(id)).filter((c): c is Cue => !!c))
@@ -166,6 +168,7 @@ function pickTarget(e: Event) {
         <div class="inline">
           <input type="number" step="0.5" min="-24" max="12" class="mono n" :value="f.trim.value ?? ''" placeholder="—" @change="num(f.trim, $event, -24, 12)" /> dB
         </div>
+        <LoudnessControl :cues="cues.filter(isMediaCue)" />
         <label>{{ t('insp.pan') }}</label>
         <input type="number" step="0.05" min="-1" max="1" class="mono n" :value="f.pan.value ?? ''" placeholder="—" @change="num(f.pan, $event, -1, 1)" />
         <label>{{ t('insp.rate') }}</label>

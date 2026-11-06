@@ -10,6 +10,7 @@ import { pickMediaFiles } from '../../platform'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import Waveform from '../Waveform.vue'
+import LoudnessControl from './LoudnessControl.vue'
 
 const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
@@ -126,6 +127,7 @@ function sortSlices() {
           <input type="range" min="-24" max="12" step="0.5" v-model.number="cue.trim" @dblclick="cue.trim = 0" />
           <span class="val">{{ formatDb(cue.trim) }}</span>
         </div>
+        <LoudnessControl :cues="[cue]" />
         <label>{{ t('insp.pan') }}</label>
         <div class="slider">
           <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />

@@ -9,6 +9,7 @@ import { hasTarget, isGroupCue, isMediaCue, mediaLength } from '../types'
 import { formatTime, parseTime } from '../utils/format'
 import { TYPE_ICON } from '../utils/cueIcons'
 import { canHold, describeMidi } from '../engine/midi'
+import { currentLoudness } from '../model/loudness'
 import { t, type MessageKey } from '../i18n'
 
 const props = defineProps<{
@@ -65,6 +66,14 @@ const targetText = computed(() => {
     return target ? `→ ${target.number} ${target.name}` : '⚠ ' + t('list.targetMissing')
   }
   return ''
+})
+
+/** file loudness in the tooltip of the File column */
+const loudnessTitle = computed(() => {
+  const c = props.cue
+  if (!isMediaCue(c)) return undefined
+  const m = currentLoudness(c)
+  return m && m.lufs !== null ? `${c.fileName} · ${m.lufs.toFixed(1)} LUFS (${t('insp.trim')} ${c.trim > 0 ? '+' : ''}${c.trim} dB)` : c.file
 })
 
 const progress = computed(() => (inst.value ? instanceProgress(inst.value) : 0))
@@ -231,7 +240,7 @@ function toggleCollapse() {
       <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI">🎹</span>
       <span v-if="cue.notes" class="badge" :title="cue.notes">ⓘ</span>
     </td>
-    <td class="c-target muted">{{ targetText }}</td>
+    <td class="c-target muted" :title="loudnessTitle">{{ targetText }}</td>
     <td class="c-time mono muted" @dblclick.stop="startEdit('preWait')">
       <input v-if="editing === 'preWait'" ref="editInput" v-model="draft" class="cell-edit mono" @blur="commit('preWait')" @keydown="onEditKey" />
       <template v-else>{{ cue.preWait ? formatTime(cue.preWait) : '' }}</template>
