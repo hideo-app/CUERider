@@ -1,8 +1,9 @@
 //! Video decoding with Media Foundation (Windows' own decoders): one thread per playing
-//! video. It follows the cue's play order (`Timeline`): loops and skips are seeks in the
+//! video. It follows the cue's play order (`Timeline`): loops and skips are jumps in the
 //! file, and every frame carries its play time `p`. Frames are NV12 (luma + interleaved
 //! chroma), the decoders' native layout, converted to RGB by the GPU.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::Once;
 use std::thread;
@@ -15,7 +16,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VT_I8;
 
 use super::mp4;
-use super::timeline::Timeline;
+use super::timeline::{Cursor, Timeline};
 use crate::audio::plan::PlanSpec;
 
 pub struct Frame {
@@ -152,17 +153,205 @@ struct Worker {
   shift: f64,
 }
 
-/// what the read loop does with the next sample
-enum Want {
-  /// frames before this file time are only decoded (after a seek)
-  From(f64),
-  Any,
+/// frames the lookahead reader keeps ready at the start of the next pass
+const AHEAD_FRAMES: usize = 3;
+
+/// memory for the frames of a loop (≈ 7 s of 1080p): its repeats need no decoding
+const CACHE_BYTES: usize = 512 << 20;
+
+/**
+ * The frames of a pass that loops, kept from its first time through: the repeats come
+ * from memory, so a loop point far from a key frame costs nothing. Longer loops than
+ * the budget are decoded again each time (helped by the lookahead reader).
+ */
+struct Cache {
+  /// the segment it holds
+  index: usize,
+  /// `p` = seconds from the pass start
+  frames: Vec<Frame>,
+  bytes: usize,
+  /// the whole pass is in
+  complete: bool,
+  /// the pass ended with the file
+  eos: bool,
+  /// frame duration
+  dur: f64,
+  /// the first frame after the pass (file time, frame): the start of a contiguous next pass
+  after: Option<(f64, Frame)>,
+}
+
+impl Cache {
+  fn new(index: usize) -> Cache {
+    Cache { index, frames: Vec::new(), bytes: 0, complete: false, eos: false, dur: 1.0 / 30.0, after: None }
+  }
+}
+
+/// one Media Foundation reader on the file, with what it last told about its frames
+struct Reader {
+  r: IMFSourceReader,
+  fmt: Format,
+  /// duration of the last frame (s)
+  dur: f64,
+}
+
+/// one step of a reader: a frame (or none) at presentation time `t`, or the end of the file
+struct Read {
+  sample: Option<IMFSample>,
+  t: f64,
+  eos: bool,
+}
+
+impl Reader {
+  fn open(path: &str) -> Result<Reader, String> {
+    let r = open(path).map_err(|e| format!("unreadable video: {e}"))?;
+    let fmt = Format::read(&r)?;
+    Ok(Reader { r, fmt, dur: 1.0 / 30.0 })
+  }
+
+  fn read(&mut self, shift: f64) -> Result<Read, String> {
+    let (mut flags, mut ts, mut sample) = (0u32, 0i64, None::<IMFSample>);
+    unsafe { self.r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) }.map_err(|e| format!("Video: {}", e.message()))?;
+    if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+      self.fmt = Format::read(&self.r)?;
+    }
+    if let Some(d) = sample.as_ref().and_then(|s| unsafe { s.GetSampleDuration() }.ok()).filter(|d| *d > 0) {
+      self.dur = d as f64 / 1e7;
+    }
+    Ok(Read { sample, t: ts as f64 / 1e7 - shift, eos: flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 })
+  }
+
+  fn seek(&self, t: f64, shift: f64) {
+    seek(&self.r, t + shift);
+  }
+}
+
+/**
+ * A second reader that gets the next pass ready while this one plays: a loop or a skip
+ * jumps to a point the decoder can only reach from the key frame before it, which may be
+ * seconds of decoding away. The lookahead reader does that during the current pass, and
+ * at the jump the two readers swap: no gap, however far apart the key frames are.
+ */
+struct Ahead {
+  reader: Option<Reader>,
+  /// the pass it is getting ready
+  next: Option<Cursor>,
+  frames: VecDeque<Frame>,
+  done: bool,
+  /// it failed once: plain seeks from then on
+  broken: bool,
+}
+
+impl Ahead {
+  fn same(a: &Cursor, b: &Cursor) -> bool {
+    a.pass.index == b.pass.index && (a.acc - b.acc).abs() < 1e-9
+  }
 }
 
 impl Worker {
-  fn send(&self, item: Item) -> Result<(), String> {
-    // the player is gone: stop quietly
-    self.out.send(item).map_err(|_| String::new())
+  /// send what fits; false while the player's queue is full
+  fn flush(&self, outbox: &mut VecDeque<Item>) -> Result<bool, String> {
+    while let Some(item) = outbox.pop_front() {
+      match self.out.try_send(item) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(item)) => {
+          outbox.push_front(item);
+          return Ok(false);
+        }
+        // the player is gone: stop quietly
+        Err(mpsc::TrySendError::Disconnected(_)) => return Err(String::new()),
+      }
+    }
+    Ok(true)
+  }
+
+  /// point the lookahead at the pass after `cur`, when getting there needs a jump
+  fn plan_ahead(&self, path: &str, tl: &Timeline, cur: &Cursor, half: f64, ahead: &mut Ahead) {
+    if ahead.broken {
+      return;
+    }
+    let mut n = cur.clone();
+    let wanted = (tl.advance(&mut n) && (n.pass.index == cur.pass.index || (n.pass.start - cur.pass.end).abs() >= half)).then_some(n);
+    let same = match (&ahead.next, &wanted) {
+      (Some(a), Some(b)) => Ahead::same(a, b),
+      (None, None) => true,
+      _ => false,
+    };
+    if same {
+      return;
+    }
+    ahead.frames.clear();
+    ahead.done = false;
+    ahead.next = wanted;
+    let Some(n) = &ahead.next else { return };
+    if ahead.reader.is_none() {
+      match Reader::open(path) {
+        Ok(r) => ahead.reader = Some(r),
+        Err(_) => {
+          ahead.broken = true;
+          ahead.next = None;
+          return;
+        }
+      }
+    }
+    ahead.reader.as_ref().unwrap().seek(n.pass.start, self.shift);
+  }
+
+  /// decode one more frame of the lookahead; false when it has nothing to do
+  fn ahead_step(&self, ahead: &mut Ahead) -> bool {
+    if ahead.done || ahead.broken {
+      return false;
+    }
+    let (Some(n), Some(reader)) = (ahead.next.clone(), ahead.reader.as_mut()) else { return false };
+    let read = match reader.read(self.shift) {
+      Ok(r) => r,
+      Err(_) => {
+        ahead.broken = true;
+        ahead.next = None;
+        ahead.frames.clear();
+        return false;
+      }
+    };
+    if read.eos || read.sample.is_some() && read.t >= n.pass.end - 0.001 {
+      // a pass shorter than the frames kept: the main loop sees its end
+      ahead.done = true;
+      return true;
+    }
+    let Some(sample) = read.sample else { return true };
+    if read.t + reader.dur <= n.pass.start + 0.001 {
+      return true;
+    }
+    let fmt = reader.fmt;
+    match self.copy(&sample, &fmt, n.acc + (read.t - n.pass.start).max(0.0)) {
+      Ok(f) => ahead.frames.push_back(f),
+      Err(_) => {
+        ahead.broken = true;
+        return false;
+      }
+    }
+    if ahead.frames.len() >= AHEAD_FRAMES {
+      ahead.done = true;
+    }
+    true
+  }
+
+  /// a copy of a frame's pixels in a reused buffer
+  fn dup(&self, f: &Frame, gen: u32, p: f64) -> Frame {
+    let mut data = loop {
+      match self.recycled.try_recv() {
+        Ok(v) if v.capacity() >= f.data.len() => break v,
+        Ok(_) => continue,
+        Err(_) => break Vec::with_capacity(f.data.len()),
+      }
+    };
+    data.clear();
+    data.extend_from_slice(&f.data);
+    Frame { gen, p, w: f.w, h: f.h, vw: f.vw, vh: f.vh, par: f.par, bt709: f.bt709, full_range: f.full_range, data }
+  }
+
+  /// the pass after `cur` repeats it (a loop)
+  fn repeats(tl: &Timeline, cur: &Cursor) -> bool {
+    let mut n = cur.clone();
+    tl.advance(&mut n) && n.pass.index == cur.pass.index
   }
 
   fn run(&mut self, path: &str, offset: f64) -> Result<(), String> {
@@ -170,27 +359,38 @@ impl Worker {
       let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     mf_startup();
-    let reader = open(path).map_err(|e| format!("unreadable video: {e}"))?;
+    let mut reader = Reader::open(path)?;
     let duration = unsafe {
       reader
+        .r
         .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
         .map(|v| v.Anonymous.Anonymous.Anonymous.uhVal as f64 / 1e7)
         .unwrap_or(0.0)
     };
-    let mut fmt = Format::read(&reader)?;
-    self.shift = edit_shift(path, &reader);
+    self.shift = edit_shift(path, &reader.r);
     let mut tl = Timeline::new(self.spec.clone(), duration, Some(self.spec.start_at + offset.max(0.0)));
     let (mut cur, p0) = tl.start().ok_or_else(|| "Video: nothing to play between start and end".to_string())?;
-    self.send(Item::Started { gen: 0, p0, total: tl.total(&cur) })?;
-    let mut want = Want::From(cur.file_time(p0));
-    self.seek(&reader, cur.file_time(p0));
+    let mut outbox: VecDeque<Item> = VecDeque::new();
+    let mut ahead = Ahead { reader: None, next: None, frames: VecDeque::new(), done: false, broken: false };
+    let mut cache: Option<Cache> = None;
+    // frames of the current pass go to the cache (it started at the pass start)
+    let mut recording = false;
+    // repeating the cached pass: next cached frame
+    let mut replay: Option<usize> = None;
+    outbox.push_back(Item::Started { gen: 0, p0, total: tl.total(&cur) });
+    // frames before this file time are only decoded (after a jump)
+    let mut from: Option<f64> = Some(cur.file_time(p0));
+    reader.seek(cur.file_time(p0), self.shift);
+    if p0 < 1e-6 && Self::repeats(&tl, &cur) {
+      cache = Some(Cache::new(cur.pass.index));
+      recording = true;
+    }
     let mut ended = false;
-    let mut last_dur = 1.0 / 30.0;
 
     loop {
       // commands from the player
       loop {
-        let c = if ended {
+        let c = if ended && outbox.is_empty() {
           match self.cmd.recv_timeout(Duration::from_millis(50)) {
             Ok(c) => c,
             Err(mpsc::RecvTimeoutError::Timeout) => break,
@@ -214,89 +414,205 @@ impl Worker {
             tl = Timeline::new(self.spec.clone(), duration, Some(t));
             let Some((c, p0)) = tl.start() else { continue };
             cur = c;
-            self.send(Item::Started { gen, p0, total: tl.total(&cur) })?;
-            want = Want::From(cur.file_time(p0));
-            self.seek(&reader, cur.file_time(p0));
+            // nothing queued here is wanted any more
+            outbox.clear();
+            outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur) });
+            replay = None;
+            recording = false;
+            if cache.as_ref().is_some_and(|c| c.complete && c.index == cur.pass.index) {
+              // inside the cached loop: play it from memory from there (the reader stays put)
+              let c = cache.as_ref().unwrap();
+              replay = Some(c.frames.iter().position(|f| f.p + c.dur > p0 + 0.001).unwrap_or(c.frames.len()));
+            } else {
+              cache = None;
+              from = Some(cur.file_time(p0));
+              reader.seek(cur.file_time(p0), self.shift);
+            }
             ended = false;
           }
           Cmd::Devamp { p, whole } => {
             let slice_end = tl.devamp(p, whole);
-            self.send(Item::SliceEnd(slice_end))?;
+            outbox.push_back(Item::SliceEnd(slice_end));
             if p >= cur.acc {
               // still decoding that pass: the plan just changes from here on
               tl.sync(&mut cur);
             } else if !ended {
               // already past that pass: go back to where it ends now
-              self.send(Item::Cut { from: slice_end })?;
+              outbox.retain(|i| !matches!(i, Item::Frame(f) if f.p >= slice_end));
+              outbox.push_back(Item::Cut { from: slice_end });
+              replay = None;
+              recording = false;
+              cache = None;
               match tl.locate(slice_end) {
                 Ok(c) => {
                   cur = c;
-                  want = Want::From(cur.pass.start);
-                  self.seek(&reader, cur.pass.start);
+                  from = Some(cur.pass.start);
+                  reader.seek(cur.pass.start, self.shift);
                 }
                 Err(end) => {
-                  self.send(Item::End { gen: self.gen, p: end })?;
+                  outbox.push_back(Item::End { gen: self.gen, p: end });
                   ended = true;
                 }
               }
             }
-            self.send(Item::Total(tl.total(&cur)))?;
+            outbox.push_back(Item::Total(tl.total(&cur)));
           }
         }
+      }
+
+      if !self.flush(&mut outbox)? {
+        // the player has enough frames: use the time to get the next jump ready
+        if replay.is_none() || !Self::repeats(&tl, &cur) {
+          self.plan_ahead(path, &tl, &cur, reader.dur * 0.5, &mut ahead);
+        }
+        if !self.ahead_step(&mut ahead) {
+          thread::sleep(Duration::from_millis(3));
+        }
+        continue;
       }
       if ended {
         continue;
       }
 
-      // next sample
-      let mut flags = 0u32;
-      let mut ts = 0i64;
-      let mut sample: Option<IMFSample> = None;
-      unsafe { reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) }.map_err(|e| format!("Video: {}", e.message()))?;
-      if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-        fmt = Format::read(&reader)?;
-      }
-      let eos = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
-      let t = ts as f64 / 1e7 - self.shift;
-      if let Some(s) = &sample {
-        if let Ok(d) = unsafe { s.GetSampleDuration() } {
-          if d > 0 {
-            last_dur = d as f64 / 1e7;
-          }
+      // a loop pass played again from memory
+      if let Some(i) = replay {
+        let c = cache.as_ref().unwrap();
+        if let Some(f) = c.frames.get(i) {
+          let frame = self.dup(f, self.gen, cur.acc + f.p);
+          outbox.push_back(Item::Frame(frame));
+          replay = Some(i + 1);
+          continue;
         }
-      }
-      let half = last_dur * 0.5;
-      // end of this pass (or of the file): a frame that starts before the end is shown
-      if eos || sample.is_some() && t >= cur.pass.end - 0.001 {
+        replay = None;
         let prev = cur.pass;
         if !tl.advance(&mut cur) {
-          self.send(Item::End { gen: self.gen, p: cur.end() })?;
+          outbox.push_back(Item::End { gen: self.gen, p: cur.end() });
           ended = true;
           continue;
         }
-        let contiguous = !eos && cur.pass.index != prev.index && (cur.pass.start - prev.end).abs() < half;
-        if !contiguous {
-          want = Want::From(cur.pass.start);
-          self.seek(&reader, cur.pass.start);
+        if cur.pass.index == c.index {
+          replay = Some(0);
+          continue;
+        }
+        // out of the loop
+        let c = cache.take().unwrap();
+        let contiguous = !c.eos && (cur.pass.start - prev.end).abs() < reader.dur * 0.5;
+        if contiguous && c.after.is_some() {
+          // the reader is right after the first frame of this pass, kept for this moment
+          let (t, f) = c.after.unwrap();
+          outbox.push_back(Item::Frame(Frame { gen: self.gen, p: cur.acc + (t - cur.pass.start).max(0.0), ..f }));
+          from = None;
+          continue;
+        }
+        for f in self.jump(&mut reader, &mut ahead, &cur, &mut from) {
+          outbox.push_back(Item::Frame(f));
+        }
+        continue;
+      }
+
+      if replay.is_none() && !(recording && Self::repeats(&tl, &cur)) {
+        self.plan_ahead(path, &tl, &cur, reader.dur * 0.5, &mut ahead);
+      }
+
+      // next frame
+      let read = reader.read(self.shift)?;
+      let half = reader.dur * 0.5;
+      // end of this pass (or of the file): a frame that starts before the end is shown
+      if read.eos || read.sample.is_some() && read.t >= cur.pass.end - 0.001 {
+        let prev = cur.pass;
+        if recording {
+          recording = false;
+          if let Some(c) = cache.as_mut() {
+            c.complete = true;
+            c.eos = read.eos;
+            c.dur = reader.dur;
+            // the first frame past the end: where a contiguous next pass starts
+            if let Some(s) = &read.sample {
+              let fmt = reader.fmt;
+              c.after = self.copy(s, &fmt, 0.0).ok().map(|f| (read.t, f));
+            }
+          }
+        }
+        if !tl.advance(&mut cur) {
+          outbox.push_back(Item::End { gen: self.gen, p: cur.end() });
+          ended = true;
+          continue;
+        }
+        if cache.as_ref().is_some_and(|c| c.complete && c.index == cur.pass.index) {
+          replay = Some(0);
+          continue;
+        }
+        let contiguous = !read.eos && cur.pass.index != prev.index && (cur.pass.start - prev.end).abs() < half;
+        let entering = !contiguous;
+        // a loop starts with this pass: keep it in memory for the repeats
+        if Self::repeats(&tl, &cur) && cache.as_ref().is_none_or(|c| c.index != cur.pass.index) {
+          cache = Some(Cache::new(cur.pass.index));
+          recording = true;
+        }
+        if entering {
+          for f in self.jump(&mut reader, &mut ahead, &cur, &mut from) {
+            if recording {
+              Self::record(&mut cache, &mut recording, self.dup(&f, 0, f.p - cur.acc));
+            }
+            outbox.push_back(Item::Frame(f));
+          }
           continue;
         }
       }
-      let Some(sample) = sample else { continue };
-      if let Want::From(from) = want {
+      let Some(sample) = read.sample else { continue };
+      if let Some(f) = from {
         // the frame on screen at `from` started before it
-        if t + last_dur <= from + 0.001 {
+        if read.t + reader.dur <= f + 0.001 {
           continue;
         }
-        want = Want::Any;
+        from = None;
       }
-      let p = cur.acc + (t - cur.pass.start).max(0.0);
-      let frame = self.copy(&sample, &fmt, p)?;
-      self.send(Item::Frame(frame))?;
+      let rel = (read.t - cur.pass.start).max(0.0);
+      let fmt = reader.fmt;
+      let frame = self.copy(&sample, &fmt, cur.acc + rel)?;
+      if recording {
+        Self::record(&mut cache, &mut recording, self.dup(&frame, 0, rel));
+      }
+      outbox.push_back(Item::Frame(frame));
     }
   }
 
-  fn seek(&self, reader: &IMFSourceReader, t: f64) {
-    seek(reader, t + self.shift);
+  /// keep a frame of a looping pass (`p` from the pass start), within the memory budget
+  fn record(cache: &mut Option<Cache>, recording: &mut bool, f: Frame) {
+    let Some(c) = cache.as_mut() else { return };
+    if c.bytes + f.data.len() <= CACHE_BYTES {
+      c.bytes += f.data.len();
+      c.frames.push(f);
+    } else {
+      // too long to keep: repeats are decoded again (with the lookahead's help)
+      *recording = false;
+      *cache = None;
+    }
+  }
+
+  /// go to the start of the pass `cur`: the lookahead's reader if it has it ready (its
+  /// frames returned), a seek if not
+  fn jump(&self, reader: &mut Reader, ahead: &mut Ahead, cur: &Cursor, from: &mut Option<f64>) -> Vec<Frame> {
+    if ahead.next.as_ref().is_some_and(|n| Ahead::same(n, cur)) && ahead.reader.is_some() {
+      // the lookahead is there (or nearly): finish it and take its place
+      while self.ahead_step(ahead) {}
+      if !ahead.broken {
+        std::mem::swap(reader, ahead.reader.as_mut().unwrap());
+        ahead.next = None;
+        *from = None;
+        return ahead
+          .frames
+          .drain(..)
+          .map(|mut f| {
+            f.gen = self.gen;
+            f
+          })
+          .collect();
+      }
+    }
+    *from = Some(cur.pass.start);
+    reader.seek(cur.pass.start, self.shift);
+    Vec::new()
   }
 
   fn copy(&self, sample: &IMFSample, f: &Format, p: f64) -> Result<Frame, String> {
@@ -502,5 +818,98 @@ mod tests {
     });
     assert!(*ps.last().unwrap() > 2.3 && (end.unwrap() - 3.0).abs() < 0.05, "{end:?}");
     let _ = std::fs::remove_file(path);
+  }
+}
+
+#[cfg(test)]
+mod realtime {
+  use super::*;
+  use std::time::Instant;
+
+  /// a loop 17 s after the only key frame (1080p) plays without a gap: frames taken at
+  /// 25 fps never wait. Heavy: `cargo test -- --ignored loops_far`
+  #[test]
+  #[ignore]
+  fn loops_far_from_key_frames_without_a_gap() {
+    let out = std::env::temp_dir().join(format!("cuerider-gop-{}.mp4", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=25:d=20,noise=alls=30:allf=t"])
+      .args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "1000", "-keyint_min", "1000", "-sc_threshold", "0"])
+      .arg(&out)
+      .status()
+      .is_ok_and(|s| s.success());
+    if !made {
+      eprintln!("ffmpeg/libx264 not available: skipped");
+      return;
+    }
+    let spec = PlanSpec { start_at: 17.0, end_at: 19.0, slices: vec![], first_slice_play_count: 1, play_count: 3 };
+    let dec = Decoder::spawn(out.to_string_lossy().into_owned(), spec, 0.0, 1.0);
+    let (mut frames, mut worst, mut first) = (0, Duration::ZERO, true);
+    let started = Instant::now();
+    loop {
+      let asked = Instant::now();
+      match dec.rx.recv_timeout(Duration::from_secs(20)).expect("stalled") {
+        Item::Frame(f) => {
+          let waited = asked.elapsed();
+          // the repeats (the first pass is decoded live, from the far key frame)
+          if !first && f.p >= 2.0 - 0.1 {
+            worst = worst.max(waited);
+          }
+          first = false;
+          frames += 1;
+          dec.recycle(f.data);
+          thread::sleep(Duration::from_millis(40));
+        }
+        Item::End { .. } => break,
+        Item::Error(e) => panic!("{e}"),
+        _ => {}
+      }
+    }
+    let _ = std::fs::remove_file(&out);
+    eprintln!("{frames} frames in {:?}, longest wait at a loop point {worst:?}", started.elapsed());
+    assert!(frames >= 150, "{frames}");
+    assert!(worst < Duration::from_millis(30), "a loop point waited {worst:?}");
+  }
+
+  /// a skipped slice jumps 5 s past the next key frame: the lookahead reader has the
+  /// landing point ready. `cargo test -- --ignored skips_far`
+  #[test]
+  #[ignore]
+  fn skips_far_from_key_frames_without_a_gap() {
+    let out = std::env::temp_dir().join(format!("cuerider-skip-{}.mp4", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=10"])
+      .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1000", "-keyint_min", "1000", "-sc_threshold", "0"])
+      .arg(&out)
+      .status()
+      .is_ok_and(|s| s.success());
+    if !made {
+      return;
+    }
+    use crate::audio::plan::Slice;
+    let spec = PlanSpec { start_at: 0.0, end_at: 8.0, slices: vec![Slice { time: 2.0, play_count: 0 }, Slice { time: 7.0, play_count: 1 }], first_slice_play_count: 1, play_count: 1 };
+    let dec = Decoder::spawn(out.to_string_lossy().into_owned(), spec, 0.0, 1.0);
+    let (mut ps, mut worst) = (Vec::new(), Duration::ZERO);
+    loop {
+      let asked = Instant::now();
+      match dec.rx.recv_timeout(Duration::from_secs(20)).expect("stalled") {
+        Item::Frame(f) => {
+          if !ps.is_empty() {
+            worst = worst.max(asked.elapsed());
+          }
+          ps.push(f.p);
+          dec.recycle(f.data);
+          thread::sleep(Duration::from_millis(40));
+        }
+        Item::End { .. } => break,
+        Item::Error(e) => panic!("{e}"),
+        _ => {}
+      }
+    }
+    let _ = std::fs::remove_file(&out);
+    eprintln!("{} frames, longest wait {worst:?}", ps.len());
+    assert!((75..=77).contains(&ps.len()), "{}", ps.len());
+    assert!(ps.windows(2).all(|w| w[1] > w[0]));
+    assert!(worst < Duration::from_millis(30), "the jump waited {worst:?}");
   }
 }

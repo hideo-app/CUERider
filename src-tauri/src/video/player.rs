@@ -250,8 +250,8 @@ impl VideoLayer {
       self.own_running = true;
       self.own_at = now;
     }
-    if !self.own_running && self.got_frame {
-      // own clock starts with the first frame (opening the file takes a moment)
+    if !self.own_running && self.got_frame && (self.queue.len() >= 3 || self.end_p.is_some()) {
+      // own clock starts with a few frames ready (opening the file takes a moment)
       self.own_running = true;
       self.own_at = now;
     }
