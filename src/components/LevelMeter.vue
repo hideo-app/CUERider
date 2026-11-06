@@ -19,7 +19,7 @@ function draw() {
   const g = c.getContext('2d')!
   const w = c.width
   const h = c.height
-  const peaks = audioEngine().bus(props.bus).peaks()
+  const peaks = audioEngine().peaks(props.bus)
   const now = performance.now()
   g.clearRect(0, 0, w, h)
   const barH = (h - 2) / 2

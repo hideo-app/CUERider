@@ -3,7 +3,6 @@ export default {
   // common
   'common.none': 'nessuno',
   'common.choose': 'Scegli…',
-  'common.done': 'Fatto',
   'common.close': 'Chiudi',
   'key.space': 'Spazio',
 
@@ -17,12 +16,16 @@ export default {
 
   // default cue names
   'cue.stopAllName': 'Stop tutto',
-  'cue.waitName': 'Attesa',
   'cue.memoName': 'Nota',
   'cue.fadeOutName': 'Fade out {name}',
 
   // buses
   'bus.queue': 'Coda',
+  'bus.bus2': 'Bus 2',
+  'bus.bus3': 'Bus 3',
+  'bus.bus4': 'Bus 4',
+  'bus.listDefault': 'Uscita predefinita',
+  'bus.listDefaultTitle': 'Bus usato dalle cue di questa lista con uscita "Automatica"',
   'bus.cart': 'Istantanea',
 
   // transitions
@@ -50,13 +53,9 @@ export default {
   'top.outputTitle': 'Apri finestra output video',
 
   // cue list
-  'list.title': 'Cue list',
   'list.addAudio': 'Aggiungi cue audio',
   'list.addVideo': 'Aggiungi cue video',
   'list.addFade': 'Aggiungi fade',
-  'list.addStop': 'Aggiungi stop',
-  'list.addWait': 'Aggiungi attesa',
-  'list.addMemo': 'Aggiungi nota',
   'list.duplicate': 'Duplica',
   'list.delete': 'Elimina (Canc)',
   'list.renumber': 'Rinumera tutte le cue',
@@ -93,7 +92,6 @@ export default {
   'insp.contNone': 'Ferma qui',
   'insp.contAutoContinue': 'Auto-continue (insieme alla successiva)',
   'insp.contAutoFollow': 'Auto-follow (a fine cue parte la successiva)',
-  'insp.disabled': 'Disabilitata (saltata da GO)',
   'insp.noFile': 'Nessun file',
   'insp.fileDuration': 'Durata file',
   'insp.inUse': 'in uso',
@@ -102,7 +100,6 @@ export default {
   'insp.start': 'Inizio',
   'insp.end': 'Fine',
   'insp.endHint': '0 = fine file',
-  'insp.loop': 'Loop (tra inizio e fine)',
   'insp.transition': 'Transizione',
   'insp.transitionDefault': 'Predefinita ({mode})',
   'insp.transitionTime': 'Durata transiz.',
@@ -118,7 +115,6 @@ export default {
   'insp.cueTarget': 'Target',
   'insp.chooseTarget': '— scegli —',
   'insp.duration': 'Durata',
-  'insp.finalLevel': 'Livello finale',
   'insp.stopWhenDone': 'Ferma il target a fine fade',
   'insp.stopEverything': 'Tutto ciò che sta suonando',
   'insp.notes': 'Note',
@@ -134,24 +130,7 @@ export default {
   'active.restart': 'Da capo',
   'active.back10': 'Indietro 10 s',
   'active.fwd10': 'Avanti 10 s',
-  'active.fadeOut1': 'Fade out 1 s',
   'active.stopNow': 'Stop immediato',
-
-  // cart
-  'cart.title': 'Cart / Jingle',
-  'cart.edit': 'Modifica',
-  'cart.editTitle': 'Modalità modifica: clic su un tasto per configurarlo',
-  'cart.addRow': 'riga',
-  'cart.addRowTitle': 'Aggiungi una riga',
-  'cart.slot': 'Tasto cart',
-  'cart.label': 'Etichetta',
-  'cart.key': 'Tasto',
-  'cart.mode': 'Modalità',
-  'cart.modeToggle': 'Play / Stop',
-  'cart.modeRestart': 'Riavvia da capo',
-  'cart.modeOverlap': 'Sovrapponi',
-  'cart.fadeOutStop': 'Fade out (stop)',
-  'cart.clear': 'Svuota',
 
   // hotkey input
   'hotkey.listening': 'premi un tasto…',
@@ -171,6 +150,9 @@ export default {
   'settings.title': 'Impostazioni',
   'settings.language': 'Lingua',
   'settings.languageAuto': 'Automatica — sistema ({lang})',
+  'settings.playback': 'Riproduzione',
+  'settings.busName': 'Nome bus',
+  'settings.busDevice': 'Dispositivo di uscita',
   'settings.outputs': 'Uscite audio',
   'settings.queueHint': 'Cue della lista e audio dei video (es. ch5 MUSIC).',
   'settings.cartHint': 'Cart / jingle (es. ch6 ISTANTANEA).',
@@ -204,7 +186,6 @@ export default {
 
   // errors / toasts
   'err.cue': 'Cue {n} «{name}»: {msg}',
-  'err.cart': 'Cart «{name}»: {msg}',
   'err.fadeNoTarget': 'Cue {n}: fade senza target',
   'err.noAudioFile': 'Cue {n}: nessun file audio',
   'err.noVideoFile': 'Cue {n}: nessun file video',
@@ -268,6 +249,7 @@ export default {
   'cart.grid': 'Griglia',
   'cart.rows': 'Righe',
   'cart.cols': 'Colonne',
+  'cart.openFull': 'Apri il cart a tutto schermo per modificarlo',
   'cart.play': 'Suona',
   'cart.emptyTitle': 'Clic per scegliere un file, oppure trascinalo qui',
   'common.cancel': 'Annulla',
@@ -279,7 +261,6 @@ export default {
   'insp.tab.mode': 'Modalità',
   'insp.tab.text': 'Testo',
   'insp.tab.network': 'Rete',
-  'insp.locked': 'Modalità Show: modifica bloccata',
   'insp.numberTaken': 'numero già usato',
   'insp.postWait': 'Post-wait',
   'insp.postWaitFollow': '= durata (auto-follow)',
@@ -300,7 +281,7 @@ export default {
   'insp.trim': 'Trim',
   'insp.opacity': 'Opacità',
   'insp.output': 'Uscita',
-  'insp.outputAuto': 'Automatica (lista → Coda, cart → Istantanea)',
+  'insp.outputAuto': 'Automatica (uscita predefinita della lista)',
   'insp.targetOverridden': 'Target cambiato temporaneamente da una cue Target (Reset per ripristinare)',
   'trig.onRelease': 'Al rilascio del tasto agisce come secondo trigger (tieni premuto per suonare)',
   'trig.second': 'Se già in corso',

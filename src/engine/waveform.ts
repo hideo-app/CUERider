@@ -2,7 +2,7 @@
  * Waveform peaks: decoded by Rust (symphonia, streaming) in the desktop app,
  * by Web Audio in the browser (blob/http URLs) or when Rust cannot read the format.
  */
-import { isTauri, mediaUrl } from '../platform'
+import { isTauri, mediaUrl, tauriInvoke } from '../platform'
 
 export interface PeakData {
   peaks: Float32Array
@@ -12,8 +12,7 @@ export interface PeakData {
 const cache = new Map<string, Promise<PeakData>>()
 
 async function fromRust(path: string, buckets: number): Promise<PeakData> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  const r = await invoke<{ peaks: number[]; duration: number }>('waveform_peaks', { path, buckets })
+  const r = await tauriInvoke<{ peaks: number[]; duration: number }>('waveform_peaks', { path, buckets })
   return { peaks: Float32Array.from(r.peaks), duration: r.duration }
 }
 
@@ -54,7 +53,6 @@ export function getPeaks(file: string, buckets = 1200): Promise<PeakData> {
 export async function missingFiles(paths: string[]): Promise<Set<string>> {
   const local = paths.filter((p) => p && !/^(blob:|https?:|data:|\/)/.test(p))
   if (!isTauri || !local.length) return new Set()
-  const { invoke } = await import('@tauri-apps/api/core')
-  const exists = await invoke<boolean[]>('files_exist', { paths: local })
+  const exists = await tauriInvoke<boolean[]>('files_exist', { paths: local })
   return new Set(local.filter((_, i) => !exists[i]))
 }

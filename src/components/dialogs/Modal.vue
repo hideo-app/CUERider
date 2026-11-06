@@ -6,7 +6,10 @@ const emit = defineEmits<{ close: [] }>()
 <template>
   <div class="modal-bg" @mousedown.self="emit('close')" @keydown.esc.stop="emit('close')">
     <div class="modal insp" :style="{ width: width + 'px' }">
-      <h3>{{ title }}</h3>
+      <div class="head">
+        <h3>{{ title }}</h3>
+        <slot name="head"></slot>
+      </div>
       <slot></slot>
       <div class="actions">
         <slot name="actions"></slot>
@@ -33,8 +36,15 @@ const emit = defineEmits<{ close: [] }>()
   border-radius: 10px;
   padding: 16px;
 }
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
 h3 {
-  margin: 0 0 12px;
+  margin: 0;
   font-size: 15px;
 }
 .actions {

@@ -1,9 +1,9 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import type { AudioCue, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
-import { hasTarget, isGroupCue, isMediaCue } from '../types'
+import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
+import { BUS_IDS, hasTarget, isGroupCue, isMediaCue } from '../types'
 import { baseName, isVideoFile, uid } from '../utils/format'
-import { confirmDialog, mediaUrl, openShowFile, saveShowFile, setWindowTitle, type PickedFile } from '../platform'
+import { confirmDialog, mediaUrl, openShowFile, pickMediaFiles, saveShowFile, setWindowTitle, type PickedFile } from '../platform'
 import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
 import { createCue, createList, emptyShow } from '../model/factory'
@@ -54,6 +54,23 @@ export const useShowStore = defineStore('show', () => {
   const rows = computed(() => tree.flattenVisible(cues.value))
   const allCues = computed(() => tree.allCuesOf(lists.value))
 
+  // ---------- buses ----------
+  /** custom name of a bus, or its default ("Queue", "Bus 2", …, "Instant") */
+  function busName(id: BusId): string {
+    return show.value.settings.buses[id]?.name.trim() || t(`bus.${id}` as MessageKey)
+  }
+  /**
+   * buses worth showing in the top bar: Bus 1 and Instant always, Bus 2–4 only
+   * once configured (device or name) or used by a list or cue
+   */
+  const visibleBuses = computed<BusId[]>(() =>
+    BUS_IDS.filter((id) => {
+      if (id === 'queue' || id === 'cart') return true
+      const b = show.value.settings.buses[id]
+      return !!(b?.deviceId || b?.name.trim()) || lists.value.some((l) => l.bus === id) || allCues.value.some((c) => 'bus' in c && c.bus === id)
+    }),
+  )
+
   function setActiveList(id: string) {
     if (lists.value.some((l) => l.id === id)) {
       show.value.activeListId = id
@@ -92,16 +109,22 @@ export const useShowStore = defineStore('show', () => {
   }
 
   // ---------- lookup ----------
+  /** id → cue + list; first occurrence wins (same as a depth-first search) */
+  const cueIndex = computed(() => {
+    const m = new Map<string, { cue: Cue; list: CueList }>()
+    for (const l of lists.value)
+      tree.walk(l.cues, (c) => {
+        if (!m.has(c.id)) m.set(c.id, { cue: c, list: l })
+      })
+    return m
+  })
+
   function cueById(id: string): Cue | null {
-    for (const l of lists.value) {
-      const c = tree.findCue(l.cues, id)
-      if (c) return c
-    }
-    return null
+    return cueIndex.value.get(id)?.cue ?? null
   }
 
   function listOfCue(id: string): CueList | null {
-    return tree.listOf(lists.value, id)
+    return cueIndex.value.get(id)?.list ?? null
   }
 
   /** armed state including runtime Arm/Disarm cues */
@@ -127,13 +150,13 @@ export const useShowStore = defineStore('show', () => {
   }
 
   /** number for a cue inserted after `afterId` in the active list */
-  function numberAfter(afterId: string | null): string {
+  function numberAfter(afterId: string | null, flatCues?: Cue[], used?: Set<string>): string {
     if (!show.value.settings.autoNumber) return ''
-    const flat = tree.flattenAll(cues.value).map((r) => r.cue)
+    const flat = flatCues ?? tree.flattenAll(cues.value).map((r) => r.cue)
     const idx = afterId ? flat.findIndex((c) => c.id === afterId) : flat.length - 1
     const prev = [...flat.slice(0, idx + 1)].reverse().find((c) => c.number)?.number
     const next = flat.slice(idx + 1).find((c) => c.number)?.number
-    return nextFreeNumber(usedNumbers(), prev, next)
+    return nextFreeNumber(used ?? usedNumbers(), prev, next)
   }
 
   function isNumberTaken(num: string, exceptId: string): boolean {
@@ -182,7 +205,7 @@ export const useShowStore = defineStore('show', () => {
     return { r: list.rows - 1, c: 0 }
   }
 
-  function placeNew(cue: Cue, at?: { r: number; c: number }) {
+  function placeNew(cue: Cue, at?: { r: number; c: number }, point?: ReturnType<typeof insertionPoint>) {
     if (isCart.value) {
       if (isGroupCue(cue)) return false // carts cannot contain groups (QLab)
       cue.cartPos = at ?? firstFreeCell(activeList.value)
@@ -190,19 +213,20 @@ export const useShowStore = defineStore('show', () => {
       cues.value.push(cue)
       return true
     }
-    const p = insertionPoint()
+    const p = point ?? insertionPoint()
     p.siblings.splice(p.index, 0, cue)
     return true
   }
 
   function addCue(type: CueType, at?: { r: number; c: number }): Cue | null {
     if (!canEdit.value) return null
-    const cue = createCue(type, isCart.value ? '' : numberAfter(insertionPoint().afterId), defaultCueName)
+    const p = insertionPoint()
+    const flat = tree.flattenAll(cues.value).map((r) => r.cue)
+    const cue = createCue(type, isCart.value ? '' : numberAfter(p.afterId, flat), defaultCueName)
     if (isCart.value) cue.number = nextFreeNumber(usedNumbers())
     // sensible default target: the closest media cue above
     if (hasTarget(cue)) {
-      const flat = tree.flattenAll(cues.value).map((r) => r.cue)
-      const ip = insertionPoint().afterId
+      const ip = p.afterId
       const upTo = ip ? flat.slice(0, flat.findIndex((c) => c.id === ip) + 1) : flat
       const prevMedia = [...upTo].reverse().find(isMediaCue)
       if (prevMedia && type !== 'stop') {
@@ -210,29 +234,53 @@ export const useShowStore = defineStore('show', () => {
         if (type === 'fade') cue.name = t('cue.fadeOutName', { name: prevMedia.name })
       }
     }
-    if (!placeNew(cue, at)) return null
+    if (!placeNew(cue, at, p)) return null
     selectedIds.value = [cue.id]
     if (!activeList.value.playheadId && !isCart.value) activeList.value.playheadId = cue.id
     return cue
   }
 
+  /** new audio/video cue for a picked file; the duration is probed in the background */
+  function mediaCueFromFile(f: PickedFile, forceType: 'audio' | 'video' | undefined, number: string): AudioCue | VideoCue {
+    const type = forceType ?? (isVideoFile(f.name) ? 'video' : 'audio')
+    const cue = createCue(type, number, defaultCueName) as AudioCue | VideoCue
+    cue.file = f.file
+    cue.fileName = f.name
+    cue.name = baseName(f.name)
+    probeDuration(mediaUrl(f.file), type === 'video').then((d) => {
+      const c = cueById(cue.id)
+      if (c && isMediaCue(c)) c.fileDuration = d
+    })
+    return cue
+  }
+
+  /**
+   * Quick add from a cart cell: places the files in `list` (first one at `at`)
+   * without switching the active list, e.g. from the cart docked at the bottom.
+   */
+  function addMediaToCart(list: CueList, files: PickedFile[], at: { r: number; c: number }): Cue[] {
+    if (!canEdit.value || list.kind !== 'cart') return []
+    const used = usedNumbers()
+    return files.map((f, i) => {
+      const cue = mediaCueFromFile(f, undefined, nextFreeNumber(used))
+      used.add(cue.number)
+      cue.cartPos = i === 0 ? at : firstFreeCell(list)
+      cue.continueMode = 'none'
+      list.cues.push(cue)
+      return cue
+    })
+  }
+
   async function addMediaFiles(files: PickedFile[], forceType?: 'audio' | 'video', at?: { r: number; c: number }) {
     if (!canEdit.value) return
     const added: Cue[] = []
+    const used = usedNumbers()
     for (const [i, f] of files.entries()) {
-      const type = forceType ?? (isVideoFile(f.name) ? 'video' : 'audio')
-      const cue = createCue(type, '', defaultCueName) as AudioCue | VideoCue
-      cue.number = isCart.value ? nextFreeNumber(usedNumbers()) : numberAfter(insertionPoint().afterId)
-      cue.file = f.file
-      cue.fileName = f.name
-      cue.name = baseName(f.name)
+      const cue = mediaCueFromFile(f, forceType, isCart.value ? nextFreeNumber(used) : numberAfter(insertionPoint().afterId, undefined, used))
+      if (cue.number) used.add(cue.number)
       placeNew(cue, i === 0 ? at : undefined)
       selectedIds.value = [cue.id]
       added.push(cue)
-      probeDuration(mediaUrl(f.file), type === 'video').then((d) => {
-        const c = cueById(cue.id)
-        if (c && isMediaCue(c)) c.fileDuration = d
-      })
     }
     if (added.length) {
       selectedIds.value = added.map((c) => c.id)
@@ -318,7 +366,19 @@ export const useShowStore = defineStore('show', () => {
       } else l.siblings.splice(l.index + 1, 0, copy)
       copies.unshift(copy)
     }
-    for (const c of copies) tree.walk([c], (x) => void (x.number = isCart.value ? nextFreeNumber(usedNumbers()) : numberAfter(prevFlatId(x.id))))
+    // the order does not change while numbering: flatten and collect used numbers once
+    const flat = tree.flattenAll(cues.value).map((r) => r.cue)
+    const pos = new Map(flat.map((f, i) => [f.id, i]))
+    const used = usedNumbers()
+    for (const c of copies)
+      tree.walk([c], (x) => {
+        if (isCart.value) x.number = nextFreeNumber(used)
+        else {
+          const i = pos.get(x.id) ?? -1
+          x.number = numberAfter(i > 0 ? flat[i - 1].id : null, flat, used)
+        }
+        if (x.number) used.add(x.number)
+      })
     selectedIds.value = copies.map((c) => c.id)
   }
 
@@ -326,6 +386,16 @@ export const useShowStore = defineStore('show', () => {
     const flat = tree.flattenAll(cues.value).map((r) => r.cue.id)
     const i = flat.indexOf(id)
     return i > 0 ? flat[i - 1] : null
+  }
+
+  /** "new cue" button / shortcut: media types ask for files, Group wraps the selection if there is one */
+  async function newCueOfType(type: CueType) {
+    if (!canEdit.value) return
+    if (type === 'audio' || type === 'video') {
+      const files = await pickMediaFiles(type)
+      if (files.length) addMediaFiles(files, type)
+    } else if (type === 'group' && selectedIds.value.length) groupSelected()
+    else addCue(type)
   }
 
   /** Ctrl+0 with a selection: wrap it in a new Group cue */
@@ -582,7 +652,7 @@ export const useShowStore = defineStore('show', () => {
       if (autosaveTimer) clearTimeout(autosaveTimer)
       autosaveTimer = setTimeout(() => {
         try {
-          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ path: filePath.value, json: serialize() }))
+          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ path: filePath.value, json: JSON.stringify(show.value) }))
         } catch {
           /* quota */
         }
@@ -603,6 +673,8 @@ export const useShowStore = defineStore('show', () => {
     cues,
     rows,
     allCues,
+    busName,
+    visibleBuses,
     isCart,
     filePath,
     dirty,
@@ -627,11 +699,12 @@ export const useShowStore = defineStore('show', () => {
     listOfCue,
     isArmed,
     targetOf,
-    usedNumbers,
     isNumberTaken,
     renumberCues,
     addCue,
     addMediaFiles,
+    addMediaToCart,
+    newCueOfType,
     setCueFile,
     removeCue,
     deleteSelected,
@@ -643,7 +716,6 @@ export const useShowStore = defineStore('show', () => {
     cueAtCell,
     moveInCart,
     resizeCart,
-    firstFreeCell,
     select,
     moveSelection,
     setPlayhead,

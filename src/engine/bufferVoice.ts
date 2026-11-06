@@ -5,10 +5,10 @@
  * ("preserve pitch" needs the media-element engine).
  */
 import type { FadeSpec, Handle } from './handle'
-import { dbToGain, gainToDb } from '../utils/format'
+import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
-import { gainCurve, rampParam, valueCurve } from './curves'
+import { VoiceChain } from './voiceChain'
 import type { VoiceOptions } from './mediaVoice'
 
 const cache = new Map<string, Promise<AudioBuffer>>()
@@ -53,17 +53,13 @@ export class BufferVoice implements Handle {
   private buffer: AudioBuffer | null = null
   private plan = new SegmentPlan([], 1)
   private queue: Scheduled[] = []
-  private level: GainNode
-  private duckNode: GainNode
-  private trimNode: GainNode
-  private panner: StereoPannerNode
+  private chain: VoiceChain
   private finished = false
   private _paused = false
   private pausedAt = 0
   private endWhen = 0
   private endFading = false
   private manualFade = false
-  private stopTimeout: ReturnType<typeof setTimeout> | null = null
   private devampCb: (() => void) | null = null
   private devampAt = Infinity
   private rate: number
@@ -74,13 +70,7 @@ export class BufferVoice implements Handle {
     this.ctx = ctx
     this.opts = opts
     this.rate = opts.rate && opts.rate > 0 ? opts.rate : 1
-    this.level = ctx.createGain()
-    this.duckNode = ctx.createGain()
-    this.trimNode = ctx.createGain()
-    this.trimNode.gain.value = dbToGain(opts.trimDb ?? 0)
-    this.panner = ctx.createStereoPanner()
-    this.panner.pan.value = Math.max(-1, Math.min(1, opts.pan || 0))
-    this.panner.connect(this.level).connect(this.duckNode).connect(this.trimNode).connect(destination)
+    this.chain = new VoiceChain(ctx, destination, opts)
   }
 
   private get fileEnd() {
@@ -105,16 +95,15 @@ export class BufferVoice implements Handle {
   }
 
   get levelDb() {
-    return gainToDb(this.level.gain.value)
+    return this.chain.levelDb
   }
 
   async start(): Promise<void> {
     if (this.ctx.state === 'suspended') await this.ctx.resume()
     this.buffer = await loadBuffer(this.ctx, this.opts.url)
-    const playCount = this.opts.playCount ?? (this.opts.loop ? 0 : 1)
-    this.plan = new SegmentPlan(buildSegments(this.opts.startAt, this.fileEnd, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), playCount)
+    this.plan = new SegmentPlan(buildSegments(this.opts.startAt, this.fileEnd, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), this.opts.playCount)
     const now = this.ctx.currentTime + 0.03
-    const g = this.level.gain
+    const g = this.chain.level.gain
     g.cancelScheduledValues(0)
     if (this.opts.fadeIn > 0) {
       g.setValueAtTime(0, now)
@@ -131,7 +120,7 @@ export class BufferVoice implements Handle {
     const node = this.ctx.createBufferSource()
     node.buffer = this.buffer
     node.playbackRate.value = this.rate
-    node.connect(this.panner)
+    node.connect(this.chain.panner)
     const len = Math.max(0, pass.end - from)
     node.start(when, from, len)
     this.queue.push({ pass, node, when, endWhen: when + len / this.rate, from, before, planAfter: this.plan.clone() })
@@ -158,7 +147,7 @@ export class BufferVoice implements Handle {
     if (fo <= 0 || this.manualFade || this.endFading) return
     this.endFading = true
     const at = Math.max(this.ctx.currentTime, this.endWhen - fo)
-    const g = this.level.gain
+    const g = this.chain.level.gain
     g.cancelScheduledValues(at)
     g.setValueAtTime(g.value, at)
     g.linearRampToValueAtTime(0, this.endWhen)
@@ -202,37 +191,15 @@ export class BufferVoice implements Handle {
     this.fillAhead()
   }
 
-  private rampLevel(gain: number, seconds: number, curve: FadeSpec['curve'], intensity = 0.5) {
-    rampParam(this.level.gain, this.ctx, gainCurve(this.level.gain.value, gain, curve, intensity), seconds)
-  }
-
-  fadeTo(gain: number, seconds: number, stopWhenDone: boolean) {
-    this.fade({ duration: seconds, curve: 'linear', intensity: 0.5, relative: false, level: gainToDb(gain), stopWhenDone })
-  }
-
   fade(spec: FadeSpec) {
     if (this.finished) return
     this.manualFade = true
-    if (spec.level !== undefined) {
-      const db = spec.relative ? Math.min(12, this.levelDb + spec.level) : spec.level
-      this.rampLevel(dbToGain(db), spec.duration, spec.curve, spec.intensity)
-    }
-    if (spec.pan !== undefined) {
-      const to = Math.max(-1, Math.min(1, spec.relative ? this.panner.pan.value + spec.pan : spec.pan))
-      rampParam(this.panner.pan, this.ctx, valueCurve(this.panner.pan.value, to, spec.curve, spec.intensity), spec.duration)
-    }
-    if (spec.stopWhenDone) {
-      if (this.stopTimeout) clearTimeout(this.stopTimeout)
-      this.stopTimeout = setTimeout(() => this.finish(), spec.duration * 1000 + 30)
-    }
+    this.chain.fadeLevelPan(spec)
+    if (spec.stopWhenDone) this.chain.scheduleFinish(spec.duration, () => this.finish())
   }
 
   duck(gain: number, seconds: number) {
-    const now = this.ctx.currentTime
-    const g = this.duckNode.gain
-    g.cancelScheduledValues(now)
-    g.setValueAtTime(g.value, now)
-    g.linearRampToValueAtTime(gain, now + Math.max(0.01, seconds))
+    this.chain.duck(gain, seconds)
   }
 
   private stopAllNodes() {
@@ -287,7 +254,7 @@ export class BufferVoice implements Handle {
     this.schedule(p, fileTime, this.ctx.currentTime + 0.02, 0)
     if (this.endFading && !this.manualFade) {
       this.endFading = false
-      this.rampLevel(dbToGain(this.opts.volumeDb), 0.05, 'linear')
+      this.chain.rampLevel(dbToGain(this.opts.volumeDb), 0.05, 'linear')
     }
     this.fillAhead()
   }
@@ -301,13 +268,10 @@ export class BufferVoice implements Handle {
   private finish() {
     if (this.finished) return
     this.finished = true
-    if (this.stopTimeout) clearTimeout(this.stopTimeout)
+    this.chain.clearFinish()
     this.stopAllNodes()
     try {
-      this.level.disconnect()
-      this.duckNode.disconnect()
-      this.trimNode.disconnect()
-      this.panner.disconnect()
+      this.chain.disconnect()
     } catch {
       /* ignore */
     }

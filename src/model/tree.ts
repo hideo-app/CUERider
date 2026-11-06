@@ -94,14 +94,6 @@ export function isSkipped(c: Cue): boolean {
   return !c.armed && c.skipIfDisarmed
 }
 
-/** next sibling that takes part in sequences */
-export function nextSibling(cues: Cue[], id: string): Cue | null {
-  const loc = locate(cues, id)
-  if (!loc) return null
-  for (let i = loc.index + 1; i < loc.siblings.length; i++) if (!isSkipped(loc.siblings[i])) return loc.siblings[i]
-  return null
-}
-
 /**
  * Cues the playhead can stand on, in order. Like QLab, the playhead does not enter
  * groups, except "Start first and enter" groups whose children are steps of the list.

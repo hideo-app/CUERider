@@ -29,7 +29,6 @@ tokio = { version = "1", features = ["sync", "net", "rt", "io-util", "macros"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 futures-util = { version = "0.3", features = ["sink"] }
-serde_urlencoded = "0.7"
 # OSC (QLab-compatible control + Network cues), HTTP for Network cues
 rosc = "0.11"
 ureq = "3"

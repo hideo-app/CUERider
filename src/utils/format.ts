@@ -10,6 +10,11 @@ export function gainToDb(g: number): number {
   return 20 * Math.log10(g)
 }
 
+/** level in dB for display: "-∞ dB" at silence, signed with one decimal otherwise */
+export function formatDb(v: number): string {
+  return v <= SILENCE_DB ? '-∞ dB' : `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`
+}
+
 /** 83.4 → "01:23.4" ; 3725 → "1:02:05.0" */
 export function formatTime(sec: number, tenths = true): string {
   if (!isFinite(sec) || sec < 0) sec = 0

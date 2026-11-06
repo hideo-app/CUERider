@@ -554,7 +554,6 @@ dependencies = [
  "rosc",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "symphonia",
  "tauri",
  "tauri-build",

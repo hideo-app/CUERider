@@ -3,12 +3,22 @@
  * a workspace holds cue lists and carts; cues form a tree (Group cues have children).
  */
 
-/** audio bus: "Queue" (queue, e.g. ch5 MUSIC) or "Instant" (cart, e.g. ch6) */
-export type BusId = 'queue' | 'cart'
+/**
+ * audio buses, each with its own output device: Bus 1 "Queue" (default for cue lists,
+ * id kept as 'queue' for older shows), Bus 2–4, and "Instant" (default for carts)
+ */
+export const BUS_IDS = ['queue', 'bus2', 'bus3', 'bus4', 'cart'] as const
+export type BusId = (typeof BUS_IDS)[number]
+
+export function isBusId(v: unknown): v is BusId {
+  return (BUS_IDS as readonly unknown[]).includes(v)
+}
 
 export interface BusSettings {
   deviceId: string
   volume: number
+  /** custom name; '' = default name ("Queue", "Bus 2", …) */
+  name: string
 }
 
 /** what happens to same-kind media already playing when a new one is started with GO / hotkey */
@@ -17,25 +27,28 @@ export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
 /** where a video / text cue is shown */
 export type VideoTarget = 'window' | 'obs'
 
-export type CueType =
-  | 'audio'
-  | 'video'
-  | 'text'
-  | 'group'
-  | 'fade'
-  | 'start'
-  | 'stop'
-  | 'pause'
-  | 'load'
-  | 'reset'
-  | 'devamp'
-  | 'goto'
-  | 'target'
-  | 'arm'
-  | 'disarm'
-  | 'wait'
-  | 'memo'
-  | 'network'
+export const CUE_TYPES = [
+  'audio',
+  'video',
+  'text',
+  'group',
+  'fade',
+  'start',
+  'stop',
+  'pause',
+  'load',
+  'reset',
+  'devamp',
+  'goto',
+  'target',
+  'arm',
+  'disarm',
+  'wait',
+  'memo',
+  'network',
+] as const
+
+export type CueType = (typeof CUE_TYPES)[number]
 
 /** none = stop here · auto-continue = fire next after post-wait · auto-follow = fire next when this one ends */
 export type ContinueMode = 'none' | 'auto-continue' | 'auto-follow'
@@ -143,7 +156,7 @@ export interface MediaCueFields {
   fileDuration: number
   /** -1 left … 0 centre … 1 right */
   pan: number
-  /** 'auto' = the list's default bus (list → queue, cart → cart) */
+  /** 'auto' = the default bus of the cue's list (CueList.bus) */
   bus: BusId | 'auto'
   /** 'default' = use the show setting */
   transition: TransitionMode | 'default'
@@ -324,6 +337,8 @@ export interface CueList {
   /** cart grid size */
   rows: number
   cols: number
+  /** bus for its cues set to "Automatic" (new lists → Bus 1, new carts → Instant) */
+  bus: BusId
 }
 
 export interface OscSettings {
@@ -371,11 +386,20 @@ export interface Show {
   settings: ShowSettings
 }
 
-export const MEDIA_TYPES: CueType[] = ['audio', 'video']
 export const TARGETING_TYPES: CueType[] = ['fade', 'start', 'stop', 'pause', 'load', 'reset', 'devamp', 'goto', 'target', 'arm', 'disarm']
 
 export function isMediaCue(c: Cue): c is MediaCue {
   return c.type === 'audio' || c.type === 'video'
+}
+
+/** end of the played part in file seconds (endAt 0 = end of file) */
+export function mediaEnd(c: MediaCue, fileDur = c.fileDuration): number {
+  return c.endAt > 0 ? c.endAt : fileDur
+}
+
+/** length of one pass in real seconds (trimmed, at the cue's rate) */
+export function mediaLength(c: MediaCue): number {
+  return Math.max(0, mediaEnd(c) - c.startAt) / (c.rate || 1)
 }
 
 export function isVisualCue(c: Cue): c is VisualCue {
@@ -388,9 +412,4 @@ export function isGroupCue(c: Cue): c is GroupCue {
 
 export function hasTarget(c: Cue): c is FadeCue | TransportCue {
   return TARGETING_TYPES.includes(c.type)
-}
-
-/** cues whose action has a duration (show progress, can be paused) */
-export function hasDuration(c: Cue): boolean {
-  return isMediaCue(c) || c.type === 'text' || c.type === 'wait' || c.type === 'fade' || c.type === 'group'
 }

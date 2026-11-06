@@ -5,7 +5,6 @@ const en: Record<keyof typeof it, string> = {
   // common
   'common.none': 'none',
   'common.choose': 'Choose…',
-  'common.done': 'Done',
   'common.close': 'Close',
   'key.space': 'Space',
 
@@ -19,12 +18,16 @@ const en: Record<keyof typeof it, string> = {
 
   // default cue names
   'cue.stopAllName': 'Stop all',
-  'cue.waitName': 'Wait',
   'cue.memoName': 'Note',
   'cue.fadeOutName': 'Fade out {name}',
 
   // buses
   'bus.queue': 'Queue',
+  'bus.bus2': 'Bus 2',
+  'bus.bus3': 'Bus 3',
+  'bus.bus4': 'Bus 4',
+  'bus.listDefault': 'Default output',
+  'bus.listDefaultTitle': 'Bus used by the cues of this list set to "Automatic" output',
   'bus.cart': 'Instant',
 
   // transitions
@@ -52,13 +55,9 @@ const en: Record<keyof typeof it, string> = {
   'top.outputTitle': 'Open video output window',
 
   // cue list
-  'list.title': 'Cue list',
   'list.addAudio': 'Add audio cue',
   'list.addVideo': 'Add video cue',
   'list.addFade': 'Add fade',
-  'list.addStop': 'Add stop',
-  'list.addWait': 'Add wait',
-  'list.addMemo': 'Add memo',
   'list.duplicate': 'Duplicate',
   'list.delete': 'Delete (Del)',
   'list.renumber': 'Renumber all cues',
@@ -95,7 +94,6 @@ const en: Record<keyof typeof it, string> = {
   'insp.contNone': 'Stop here',
   'insp.contAutoContinue': 'Auto-continue (together with the next)',
   'insp.contAutoFollow': 'Auto-follow (next starts when this ends)',
-  'insp.disabled': 'Disabled (skipped by GO)',
   'insp.noFile': 'No file',
   'insp.fileDuration': 'File length',
   'insp.inUse': 'in use',
@@ -104,7 +102,6 @@ const en: Record<keyof typeof it, string> = {
   'insp.start': 'Start',
   'insp.end': 'End',
   'insp.endHint': '0 = end of file',
-  'insp.loop': 'Loop (between start and end)',
   'insp.transition': 'Transition',
   'insp.transitionDefault': 'Default ({mode})',
   'insp.transitionTime': 'Transition time',
@@ -120,7 +117,6 @@ const en: Record<keyof typeof it, string> = {
   'insp.cueTarget': 'Target',
   'insp.chooseTarget': '— choose —',
   'insp.duration': 'Duration',
-  'insp.finalLevel': 'Final level',
   'insp.stopWhenDone': 'Stop the target when the fade ends',
   'insp.stopEverything': 'Everything that is playing',
   'insp.notes': 'Notes',
@@ -136,24 +132,7 @@ const en: Record<keyof typeof it, string> = {
   'active.restart': 'From the start',
   'active.back10': 'Back 10 s',
   'active.fwd10': 'Forward 10 s',
-  'active.fadeOut1': 'Fade out 1 s',
   'active.stopNow': 'Stop now',
-
-  // cart
-  'cart.title': 'Cart / Jingles',
-  'cart.edit': 'Edit',
-  'cart.editTitle': 'Edit mode: click a button to configure it',
-  'cart.addRow': 'row',
-  'cart.addRowTitle': 'Add a row',
-  'cart.slot': 'Cart button',
-  'cart.label': 'Label',
-  'cart.key': 'Key',
-  'cart.mode': 'Mode',
-  'cart.modeToggle': 'Play / Stop',
-  'cart.modeRestart': 'Restart from the top',
-  'cart.modeOverlap': 'Overlap',
-  'cart.fadeOutStop': 'Fade out (stop)',
-  'cart.clear': 'Clear',
 
   // hotkey input
   'hotkey.listening': 'press a key…',
@@ -173,6 +152,9 @@ const en: Record<keyof typeof it, string> = {
   'settings.title': 'Settings',
   'settings.language': 'Language',
   'settings.languageAuto': 'Automatic — system ({lang})',
+  'settings.playback': 'Playback',
+  'settings.busName': 'Bus name',
+  'settings.busDevice': 'Output device',
   'settings.outputs': 'Audio outputs',
   'settings.queueHint': 'Cue list and video sound (e.g. ch5 MUSIC).',
   'settings.cartHint': 'Cart / jingles (e.g. ch6 INSTANT).',
@@ -206,7 +188,6 @@ const en: Record<keyof typeof it, string> = {
 
   // errors / toasts
   'err.cue': 'Cue {n} "{name}": {msg}',
-  'err.cart': 'Cart "{name}": {msg}',
   'err.fadeNoTarget': 'Cue {n}: fade without a target',
   'err.noAudioFile': 'Cue {n}: no audio file',
   'err.noVideoFile': 'Cue {n}: no video file',
@@ -270,6 +251,7 @@ const en: Record<keyof typeof it, string> = {
   'cart.grid': 'Grid',
   'cart.rows': 'Rows',
   'cart.cols': 'Columns',
+  'cart.openFull': 'Open this cart full size to edit it',
   'cart.play': 'Play',
   'cart.emptyTitle': 'Click to choose a file, or drop one here',
   'common.cancel': 'Cancel',
@@ -281,7 +263,6 @@ const en: Record<keyof typeof it, string> = {
   'insp.tab.mode': 'Mode',
   'insp.tab.text': 'Text',
   'insp.tab.network': 'Network',
-  'insp.locked': 'Show mode: editing is locked',
   'insp.numberTaken': 'number already in use',
   'insp.postWait': 'Post-wait',
   'insp.postWaitFollow': '= duration (auto-follow)',
@@ -302,7 +283,7 @@ const en: Record<keyof typeof it, string> = {
   'insp.trim': 'Trim',
   'insp.opacity': 'Opacity',
   'insp.output': 'Output',
-  'insp.outputAuto': 'Automatic (list → Queue, cart → Instant)',
+  'insp.outputAuto': 'Automatic (default output of the list)',
   'insp.targetOverridden': 'Target temporarily changed by a Target cue (Reset to restore)',
   'trig.onRelease': 'Releasing the key acts as a second trigger (hold to play)',
   'trig.second': 'If already running',

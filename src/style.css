@@ -12,7 +12,6 @@
   --go-dark: #1e8c4c;
   --stop: #e5484d;
   --warn: #ffc53d;
-  --playhead: rgba(0, 144, 255, 0.18);
   --radius: 6px;
   --mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
   color-scheme: dark;
@@ -127,7 +126,7 @@ textarea {
   font-weight: 600;
   min-height: 34px;
 }
-.panel-head .spacer {
+.spacer {
   flex: 1;
 }
 
@@ -153,4 +152,17 @@ kbd {
   border-radius: 3px;
   color: var(--text-2);
   background: var(--bg);
+}
+
+/* "Default output" bus picker in list / cart headers */
+.bus-default {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  text-transform: none;
+}
+.bus-default select {
+  padding: 1px 6px;
+  font-size: 12px;
 }

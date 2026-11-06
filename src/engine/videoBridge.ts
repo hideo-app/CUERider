@@ -1,10 +1,13 @@
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
 import type { TextStyle, VideoFit, VideoTarget } from '../types'
-import { isTauri, openOutputWindow } from '../platform'
+import { isTauri, openOutputWindow, tauriInvoke } from '../platform'
 import { t } from '../i18n'
 
 export const VIDEO_CHANNEL = 'cuerider-video'
+
+/** shown in errors before the OBS server port is known (default port of obs.rs) */
+const OBS_FALLBACK_URL = 'http://127.0.0.1:7531/obs'
 
 /** voice options without the URL: each output resolves the file path its own way */
 export type OutputVoiceOptions = Omit<VoiceOptions, 'url'>
@@ -18,7 +21,6 @@ export type ToOutput =
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
   | ({ t: 'text'; text: string; style: TextStyle; fadeIn: number; opacity: number } & Targeted)
   | ({ t: 'stop'; fade: number } & Targeted)
-  | ({ t: 'fade'; gain: number; seconds: number; stopWhenDone: boolean } & Targeted)
   | ({ t: 'pause' } & Targeted)
   | ({ t: 'resume' } & Targeted)
   | ({ t: 'seek'; time: number } & Targeted)
@@ -65,8 +67,7 @@ class VideoBridge {
   private async connectObs() {
     if (!this.obsPort) {
       try {
-        const { invoke } = await import('@tauri-apps/api/core')
-        this.obsPort = await invoke<number>('obs_server_port')
+        this.obsPort = await tauriInvoke<number>('obs_server_port')
       } catch {
         return
       }
@@ -137,8 +138,11 @@ class VideoBridge {
   /** send to every output; each one ignores messages for the other target */
   post(m: ToOutput) {
     if (m.t === 'bus') this.lastBus = m
-    this.ch.postMessage(m)
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m))
+    // messages often carry Vue reactive proxies (cue.slices, text style, …), which
+    // BroadcastChannel cannot structured-clone → send plain JSON data instead
+    const json = JSON.stringify(m)
+    this.ch.postMessage(JSON.parse(json))
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(json)
   }
 
   /** make sure the output for `target` is listening; resolves false on timeout */
@@ -164,6 +168,12 @@ class VideoBridge {
         target === 'window' ? 6000 : 1500,
       )
     })
+  }
+
+  /** like ensureOutput, but throws a user-facing error when the output does not answer */
+  async requireOutput(target: VideoTarget): Promise<void> {
+    if (await this.ensureOutput(target)) return
+    throw new Error(target === 'obs' ? t('err.obsNotConnected', { url: this.obsUrl || OBS_FALLBACK_URL }) : t('err.outputUnavailable'))
   }
 
   register(p: VideoProxy) {
@@ -235,13 +245,11 @@ export class VideoProxy implements Handle {
   async start() {
     const b = videoBridge()
     b.register(this)
-    if (!(await b.ensureOutput(this.target))) {
+    try {
+      await b.requireOutput(this.target)
+    } catch (e) {
       b.unregister(this.iid)
-      throw new Error(
-        this.target === 'obs'
-          ? t('err.obsNotConnected', { url: b.obsUrl || 'http://127.0.0.1:7531/obs' })
-          : t('err.outputUnavailable'),
-      )
+      throw e
     }
     this.send({ t: 'play', file: this.file, opts: this.opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity })
   }
@@ -251,10 +259,6 @@ export class VideoProxy implements Handle {
     this.send({ t: 'stop', fade })
     // safety: if the output doesn't answer, end locally
     setTimeout(() => this.remoteEnded(), fade * 1000 + 1500)
-  }
-
-  fadeTo(gain: number, seconds: number, stopWhenDone: boolean) {
-    this.send({ t: 'fade', gain, seconds, stopWhenDone })
   }
 
   fade(spec: FadeSpec) {

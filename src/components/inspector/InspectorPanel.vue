@@ -78,8 +78,7 @@ function audition() {
       <div class="tabs">
         <button v-for="tb in tabs" :key="tb" :class="{ on: tab === tb }" @click="tab = tb">{{ t(tb === 'action' ? actionLabel : TAB_LABEL[tb]) }}</button>
       </div>
-      <div v-if="!show.canEdit" class="locked">🔒 {{ t('insp.locked') }}</div>
-      <fieldset class="body" :disabled="!show.canEdit">
+      <fieldset class="body">
         <BasicsTab v-if="tab === 'basics'" :cue="cue" />
         <TriggersTab v-else-if="tab === 'triggers'" :cue="cue" />
         <MediaTab v-else-if="(tab === 'time' || tab === 'levels') && isMediaCue(cue)" :cue="cue" :section="tab" />
@@ -117,11 +116,6 @@ function audition() {
   background: var(--bg-3);
   color: var(--text);
   font-weight: 600;
-}
-.locked {
-  font-size: 11px;
-  color: var(--warn);
-  padding: 6px 12px 0;
 }
 .body {
   border: none;

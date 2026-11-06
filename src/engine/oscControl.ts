@@ -3,10 +3,9 @@
  * Rust receives the packets (UDP/TCP 53000) and forwards them here as `osc-in` events.
  */
 import { watch } from 'vue'
-import { isTauri } from '../platform'
+import { isTauri, tauriInvoke as invoke } from '../platform'
 import type { Cue, CueList } from '../types'
 import { isGroupCue } from '../types'
-import { flattenAll } from '../model/tree'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
 
@@ -25,30 +24,27 @@ const VERSION = '5.0.0'
 const alwaysReply = new Set<string>()
 const authed = new Set<string>()
 
-async function invoke<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<T>(cmd, args)
+const COLOR_NAMES: Record<string, string> = {
+  '#e5484d': 'red',
+  '#f76b15': 'orange',
+  '#ffc53d': 'yellow',
+  '#46a758': 'green',
+  '#12a594': 'teal',
+  '#0090ff': 'blue',
+  '#8e4ec6': 'purple',
+  '#d6409f': 'pink',
+  '#8d8d8d': 'grey',
 }
 
 function colorName(hex: string): string {
-  const map: Record<string, string> = {
-    '#e5484d': 'red',
-    '#f76b15': 'orange',
-    '#ffc53d': 'yellow',
-    '#46a758': 'green',
-    '#12a594': 'teal',
-    '#0090ff': 'blue',
-    '#8e4ec6': 'purple',
-    '#d6409f': 'pink',
-    '#8d8d8d': 'grey',
-  }
-  return map[hex] ?? 'none'
+  return COLOR_NAMES[hex] ?? 'none'
 }
+
+const QLAB_TYPES: Record<string, string> = { goto: 'GoTo', network: 'Network', devamp: 'Devamp' }
 
 /** QLab cue type names */
 function qlabType(c: Cue): string {
-  const m: Record<string, string> = { goto: 'GoTo', network: 'Network', devamp: 'Devamp' }
-  return m[c.type] ?? c.type.charAt(0).toUpperCase() + c.type.slice(1)
+  return QLAB_TYPES[c.type] ?? c.type.charAt(0).toUpperCase() + c.type.slice(1)
 }
 
 export function startOscControl(show: ShowStore, transport: TransportStore) {
@@ -152,13 +148,13 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
         transport.runtime.stopCue(c.id, show.show.settings.panicFade)
         return true
       case 'pause':
-        transport.runtime.running(c.id).forEach((i) => transport.runtime.pause(i.iid))
+        transport.runtime.pauseCue(c.id)
         return true
       case 'resume':
-        transport.runtime.running(c.id).forEach((i) => transport.runtime.resume(i.iid))
+        transport.runtime.resumeCue(c.id)
         return true
       case 'togglePause':
-        transport.runtime.running(c.id).forEach((i) => transport.runtime.togglePause(i.iid))
+        transport.runtime.togglePauseCue(c.id)
         return true
       case 'load':
         transport.runtime.load(c, 0)
@@ -170,7 +166,7 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
         transport.runtime.resetCue(c)
         return true
       case 'devamp':
-        transport.runtime.running(c.id).forEach((i) => transport.runtime.handleOf(i.iid)?.devamp?.('cue'))
+        transport.runtime.devampCue(c.id)
         return true
       case 'playhead': {
         const l = show.listOfCue(c.id)
@@ -268,10 +264,10 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
         }
         return ack()
       case 'selectedCues':
-        return answer(show.selectedIds.map((id) => show.cueById(id)).filter((c): c is Cue => !!c).map((c) => cueJson(c, show.listOfCue(c.id)!)))
+        return answer(resolveCues('selected', false).map((c) => cueJson(c, show.listOfCue(c.id)!)))
       case 'runningCues':
       case 'runningOrPausedCues':
-        return answer(transport.running.map((r) => show.cueById(r.cueId)).filter((c): c is Cue => !!c).map((c) => cueJson(c, show.listOfCue(c.id)!)))
+        return answer(resolveCues('active', false).map((c) => cueJson(c, show.listOfCue(c.id)!)))
       case 'cueLists':
         return answer(listsJson())
       case 'cue':
@@ -307,24 +303,38 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
       invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}/cueList/${l.id}/playbackPosition`, args: l.playheadId ? [l.playheadId] : [] })
     }
   }
-  watch(() => show.lists.map((l) => l.playheadId).join(), pushPlayhead)
-  watch(
-    () => transport.running.map((r) => r.cueId + r.state).join(),
-    (now, before) => {
-      const ids = new Set([...(now ?? '').split(','), ...(before ?? '').split(',')].map((x) => x.replace(/(running|paused|prewait|stopping)$/, '')).filter(Boolean))
-      for (const id of ids) invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}/cue_id/${id}`, args: [] })
-      invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}/dashboard`, args: [] })
-    },
-  )
-  watch(
-    () => JSON.stringify(show.lists.map((l) => flattenAll(l.cues).map((r) => [r.cue.id, r.cue.number, r.cue.name]))),
-    () => invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}`, args: [] }),
-  )
+  // only while the server is on: with OSC off nobody can be subscribed (osc_stop clears them)
+  let stopUpdates: (() => void) | null = null
+  function startUpdates() {
+    if (stopUpdates) return
+    const stops = [
+      watch(() => show.lists.map((l) => l.playheadId).join(), pushPlayhead),
+      watch(
+        () => transport.running.map((r) => r.cueId + r.state).join(),
+        (now, before) => {
+          const ids = new Set([...(now ?? '').split(','), ...(before ?? '').split(',')].map((x) => x.replace(/(running|paused|prewait|stopping)$/, '')).filter(Boolean))
+          for (const id of ids) invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}/cue_id/${id}`, args: [] })
+          invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}/dashboard`, args: [] })
+        },
+      ),
+      // cached allCues (depth-first, list by list) + each list's first cue id, which marks where it starts
+      watch(
+        () => JSON.stringify([show.lists.map((l) => l.cues[0]?.id ?? ''), show.allCues.map((c) => [c.id, c.number, c.name])]),
+        () => invoke('osc_broadcast', { address: `/update/workspace/${WORKSPACE_ID}`, args: [] }),
+      ),
+    ]
+    stopUpdates = () => {
+      stops.forEach((s) => s())
+      stopUpdates = null
+    }
+  }
 
   // ---- server lifecycle follows the show settings ----
   watch(
     () => [show.show.settings.osc.enabled, show.show.settings.osc.port] as const,
     async ([enabled, port]) => {
+      if (enabled) startUpdates()
+      else stopUpdates?.()
       try {
         if (enabled) await invoke('osc_start', { port })
         else await invoke('osc_stop')

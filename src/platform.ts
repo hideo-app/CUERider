@@ -12,10 +12,8 @@ export interface PickedFile {
   name: string
 }
 
+/** set by ensurePlatformReady(), which both entry points await before use */
 let convert: ((p: string) => string) | null = null
-if (isTauri) {
-  import('@tauri-apps/api/core').then((m) => (convert = m.convertFileSrc))
-}
 
 /** Turns a stored file reference into a URL a media element can load */
 export function mediaUrl(file: string): string {
@@ -23,6 +21,12 @@ export function mediaUrl(file: string): string {
   if (/^(blob:|https?:|data:|asset:)/.test(file)) return file
   if (isTauri && convert) return convert(file)
   return file
+}
+
+/** Tauri IPC call; the core API is imported lazily so the browser build never loads it */
+export async function tauriInvoke<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<T>(cmd, args)
 }
 
 export async function ensurePlatformReady(): Promise<void> {
@@ -50,10 +54,15 @@ export async function pickMediaFiles(kind: 'audio' | 'video' | 'any', multiple =
     const res = await open({ multiple, filters: [{ name: 'Media', extensions: exts }] })
     if (!res) return []
     const paths = Array.isArray(res) ? res : [res]
-    return paths.map((p) => ({ file: p, name: p.split(/[\\/]/).pop() ?? p }))
+    return paths.map(pathToPicked)
   }
   const files = await browserPick(exts.map((e) => '.' + e).join(','), multiple)
   return files.map(fileToPicked)
+}
+
+/** a native file path (Tauri) as a picked file */
+export function pathToPicked(p: string): PickedFile {
+  return { file: p, name: p.split(/[\\/]/).pop() ?? p }
 }
 
 export function fileToPicked(f: File): PickedFile {

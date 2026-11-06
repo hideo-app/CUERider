@@ -5,13 +5,14 @@
  * Vanilla TS – no framework needed here.
  */
 import { MediaVoice } from '../engine/mediaVoice'
+import type { SinkContext } from '../engine/audioEngine'
 import { VIDEO_CHANNEL, type FromOutput, type ToOutput } from '../engine/videoBridge'
 import type { TextStyle, VideoTarget } from '../types'
 import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
+import { ensurePlatformReady, isTauri, mediaUrl } from '../platform'
 import './output.css'
 
-const isTauri = '__TAURI_INTERNALS__' in window
 const wsPort = new URLSearchParams(location.search).get('ws')
 const target: VideoTarget = wsPort ? 'obs' : 'window'
 document.documentElement.dataset.mode = target
@@ -41,9 +42,6 @@ function handle(m: ToOutput) {
       } else post({ t: 'ended', target, iid: m.iid })
       break
     }
-    case 'fade':
-      layers.get(m.iid)?.voice.fadeTo(m.gain, m.seconds, m.stopWhenDone)
-      break
     case 'fadeSpec':
       if (texts.has(m.iid)) {
         if (m.spec.opacity !== undefined) setOpacity(texts.get(m.iid)!, m.spec.opacity, m.spec.duration)
@@ -90,6 +88,9 @@ function handle(m: ToOutput) {
   }
 }
 
+// media paths must be convertible before the first 'play' can arrive
+await ensurePlatformReady()
+
 if (target === 'obs') {
   const connect = () => {
     const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/ws`)
@@ -117,7 +118,7 @@ if (target === 'obs') {
 }
 
 // ---------- audio ----------
-const ctx = new AudioContext() as AudioContext & { setSinkId?: (id: string) => Promise<void> }
+const ctx = new AudioContext() as SinkContext
 const master = ctx.createGain()
 master.connect(ctx.destination)
 let currentSink = ''
@@ -135,13 +136,10 @@ async function applyBus(sinkId: string, volumeDb: number) {
   }
 }
 
-let toFileUrl: ((p: string) => string) | null = null
-if (isTauri) import('@tauri-apps/api/core').then((m) => (toFileUrl = m.convertFileSrc))
-
 function resolveUrl(file: string): string {
-  if (/^(blob:|https?:|data:)/.test(file) || file.startsWith('/')) return file
-  if (target === 'obs') return `http://127.0.0.1:${wsPort}/media?path=${encodeURIComponent(file)}`
-  return toFileUrl ? toFileUrl(file) : file
+  if (target === 'window') return mediaUrl(file)
+  if (/^(blob:|https?:|data:)/.test(file)) return file
+  return `http://127.0.0.1:${wsPort}/media?path=${encodeURIComponent(file)}`
 }
 
 // ---------- text layers (titles / lower thirds) ----------
@@ -196,7 +194,6 @@ interface Layer {
   el: HTMLVideoElement
   voice: MediaVoice
   explicitStop: boolean
-  ended: boolean
 }
 const layers = new Map<string, Layer>()
 const held: HTMLVideoElement[] = []
@@ -217,19 +214,22 @@ ident.className = 'ident'
 ident.hidden = true
 document.body.appendChild(ident)
 
+/** detach a video element and release its source */
+function unloadVideo(el: HTMLVideoElement) {
+  el.removeAttribute('src')
+  el.load()
+  el.remove()
+}
+
 function clearHeld() {
-  held.splice(0).forEach((el) => {
-    el.removeAttribute('src')
-    el.load()
-    el.remove()
-  })
+  held.splice(0).forEach(unloadVideo)
 }
 
 function removeLayer(iid: string) {
   const l = layers.get(iid)
   if (!l) return
   layers.delete(iid)
-  l.el.remove()
+  unloadVideo(l.el)
 }
 
 async function play(m: Extract<ToOutput, { t: 'play' }>) {
@@ -247,21 +247,16 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
     el.style.transition = `opacity ${Math.max(0, seconds)}s linear`
     el.style.opacity = String(value)
   }
-  const layer: Layer = { el, voice, explicitStop: false, ended: false }
+  const layer: Layer = { el, voice, explicitStop: false }
   layers.set(m.iid, layer)
   voice.onError = (msg) => post({ t: 'error', target, iid: m.iid, message: msg })
   voice.onEnded = () => {
-    layer.ended = true
     post({ t: 'ended', target, iid: m.iid })
     layers.delete(m.iid)
     if (m.holdLastFrame && !layer.explicitStop) {
       clearHeld()
       held.push(el)
-    } else {
-      el.removeAttribute('src')
-      el.load()
-      el.remove()
-    }
+    } else unloadVideo(el)
   }
   try {
     await voice.start()
@@ -282,8 +277,9 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
 
 setInterval(() => {
   layers.forEach((l, iid) => {
-    if (l.ended) return
     l.voice.tick()
+    // tick() may have ended the voice: no status after 'ended'
+    if (layers.get(iid) !== l) return
     post({ t: 'status', target, iid, elapsed: l.voice.elapsed, duration: l.voice.duration })
   })
 }, 200)

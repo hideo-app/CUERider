@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Request, State};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, Request, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -36,7 +36,7 @@ pub struct ObsServer {
 }
 
 struct Hub<R: Runtime> {
-  tx: broadcast::Sender<(u64, String)>,
+  tx: broadcast::Sender<(u64, Utf8Bytes)>,
   next_id: AtomicU64,
   app: AppHandle<R>,
   port: u16,
@@ -98,10 +98,7 @@ struct MediaQuery {
   path: String,
 }
 
-async fn media(req: Request) -> Response {
-  let Some(q) = req.uri().query().and_then(|q| serde_urlencoded::from_str::<MediaQuery>(q).ok()) else {
-    return StatusCode::BAD_REQUEST.into_response();
-  };
+async fn media(Query(q): Query<MediaQuery>, req: Request) -> Response {
   let path = PathBuf::from(&q.path);
   let ok_ext = path
     .extension()
@@ -129,7 +126,7 @@ async fn client<R: Runtime>(socket: WebSocket, hub: Arc<Hub<R>>) {
     loop {
       match rx.recv().await {
         Ok((from, text)) if from != id => {
-          if sink.send(Message::Text(text.into())).await.is_err() {
+          if sink.send(Message::Text(text)).await.is_err() {
             break;
           }
         }
@@ -141,7 +138,7 @@ async fn client<R: Runtime>(socket: WebSocket, hub: Arc<Hub<R>>) {
   });
   while let Some(Ok(msg)) = stream.next().await {
     if let Message::Text(t) = msg {
-      let _ = hub.tx.send((id, t.to_string()));
+      let _ = hub.tx.send((id, t));
     }
   }
   forward.abort();

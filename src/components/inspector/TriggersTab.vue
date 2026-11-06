@@ -53,7 +53,7 @@ function toggleDay(days: number[], d: number) {
         <button :class="{ learning: midiState.learning }" @click="learn" :disabled="!midiState.supported">
           {{ midiState.learning ? t('trig.midiListening') : '🎹 ' + t('trig.midiLearn') }}
         </button>
-        <span v-if="cue.triggers.midi.enabled" class="muted small mono">{{ describeMidi({ kind: cue.triggers.midi.kind, channel: cue.triggers.midi.channel, data1: cue.triggers.midi.data1, data2: cue.triggers.midi.data2 }) }}</span>
+        <span v-if="cue.triggers.midi.enabled" class="muted small mono">{{ describeMidi(cue.triggers.midi) }}</span>
       </div>
       <template v-if="cue.triggers.midi.enabled">
         <label>{{ t('trig.midiMessage') }}</label>

@@ -6,9 +6,10 @@
  * the next cue after the post-wait, auto-follow when the action ends.
  */
 import type { Cue, CueList, GroupCue, ShowSettings, TransitionMode, VideoTarget } from '../../types'
-import { isGroupCue, isMediaCue, isVisualCue } from '../../types'
+import { isGroupCue, isMediaCue, isVisualCue, mediaEnd } from '../../types'
 import { Timer, TimerHandle, type FadeSpec, type Handle } from '../handle'
 import { isSkipped, locate } from '../../model/tree'
+import { dbToGain } from '../../utils/format'
 
 export type RunState = 'prewait' | 'running' | 'paused' | 'stopping'
 
@@ -129,8 +130,6 @@ export class Runtime {
           live.forEach((i) => this.stop(i.iid, this.d.settings().panicFade))
           return null
         case 'stop':
-          live.forEach((i) => this.stop(i.iid, 0))
-          return null
         case 'hardStop':
           live.forEach((i) => this.stop(i.iid, 0))
           return null
@@ -233,7 +232,7 @@ export class Runtime {
     ctl.handle = handle
     handle.onEnded = () => this.finish(ctl, cue, via)
     if (cue.triggers.duck.enabled && via !== 'preview') {
-      this.duckers.set(inst.iid, { listId: inst.listId, gain: Math.pow(10, -Math.abs(cue.triggers.duck.amount) / 20), fade: cue.triggers.duck.fadeTime })
+      this.duckers.set(inst.iid, { listId: inst.listId, gain: dbToGain(-Math.abs(cue.triggers.duck.amount)), fade: cue.triggers.duck.fadeTime })
       this.applyDucking(inst.listId)
     } else if (handle.duck) this.applyDuckTo(inst, handle, 0)
     handle
@@ -405,8 +404,7 @@ export class Runtime {
       return
     }
     if (c.handle.fade) c.handle.fade(spec)
-    else if (spec.level !== undefined) c.handle.fadeTo(Math.pow(10, spec.level / 20), spec.duration, spec.stopWhenDone)
-    else if (spec.stopWhenDone) c.handle.stop(spec.duration)
+    else if (spec.level === undefined && spec.stopWhenDone) c.handle.stop(spec.duration)
     if (spec.stopWhenDone) {
       c.inst.state = 'stopping'
       c.stopped = true
@@ -593,7 +591,7 @@ export class Runtime {
           break
         }
         case 'playlist':
-          this.runPlaylist(group, ctl, h)
+          this.runPlaylist(group, ctl, h, children)
           break
       }
       // nothing actually started (all instant cues) → done
@@ -602,10 +600,9 @@ export class Runtime {
     return h
   }
 
-  private runPlaylist(group: GroupCue, ctl: Control, h: GroupHandle) {
+  private runPlaylist(group: GroupCue, ctl: Control, h: GroupHandle, children: Cue[]) {
     const iid = ctl.inst.iid
-    let order = group.children.filter((c) => !isSkipped(c) && this.d.isArmed(c))
-    if (group.shuffle) order = shuffle(order, this.d.random ?? Math.random)
+    let order = group.shuffle ? shuffle(children, this.d.random ?? Math.random) : children
     let index = 0
     let crossfadeStarted = false
     let current: Instance | null = null
@@ -724,30 +721,51 @@ export class Runtime {
     for (const i of this.instances.filter((x) => x.cueId === cueId)) this.stop(i.iid, fade)
   }
 
+  /** pause all running instances of a cue */
+  pauseCue(cueId: string) {
+    for (const i of this.running(cueId)) this.pause(i.iid)
+  }
+
+  /** resume all paused instances of a cue */
+  resumeCue(cueId: string) {
+    for (const i of this.running(cueId)) this.resume(i.iid)
+  }
+
+  togglePauseCue(cueId: string) {
+    for (const i of this.running(cueId)) this.togglePause(i.iid)
+  }
+
+  /** leave the loops of every instance of a cue */
+  devampCue(cueId: string) {
+    for (const i of this.running(cueId)) this.handleOf(i.iid)?.devamp?.('cue')
+  }
+
   /** Panic: fade out and stop everything; a second panic during the fade hard-stops */
   panic(fade: number) {
     this.paused = false
     // pending chains of cues that already ended must not fire after a panic
     this.cancelPostWaits(this.allPostWaits)
     for (const i of [...this.instances]) if (!i.parentIid) this.stop(i.iid, fade)
+    this.onChange?.()
   }
 
   pauseAll() {
     this.paused = true
     this.allPostWaits.forEach((t) => t.pause())
     for (const i of this.instances) if (!i.parentIid && i.state !== 'stopping') this.pause(i.iid)
+    this.onChange?.()
   }
 
   resumeAll() {
     this.paused = false
     this.allPostWaits.forEach((t) => t.resume())
     for (const i of this.instances) if (!i.parentIid && i.state === 'paused') this.resume(i.iid)
+    this.onChange?.()
   }
 
   load(cue: Cue, time: number) {
     if (!isMediaCue(cue)) return
-    const end = cue.endAt > 0 ? cue.endAt : cue.fileDuration
-    const len = Math.max(0, end - cue.startAt)
+    const len = Math.max(0, mediaEnd(cue) - cue.startAt)
     const t = time < 0 ? Math.max(0, len + time) : Math.min(time, len)
     this.loaded.set(cue.id, t)
     this.onChange?.()
@@ -824,7 +842,6 @@ export class GroupHandle implements Handle {
     this.stopped = true
     this.stopChildren()
   }
-  fadeTo() {}
   pause() {
     this.watch.pause()
   }

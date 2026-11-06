@@ -4,7 +4,7 @@ import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
 import type { Cue, CueType } from './types'
 import { eventToHotkey } from './utils/format'
-import { fileToPicked, onNativeFileDrop, pickMediaFiles } from './platform'
+import { fileToPicked, onNativeFileDrop, pathToPicked, type PickedFile } from './platform'
 import { videoBridge } from './engine/videoBridge'
 import { t } from './i18n'
 import { startOscControl } from './engine/oscControl'
@@ -42,15 +42,6 @@ function cueForHotkey(hk: string): Cue | undefined {
   return show.allCues.find((c) => c.triggers.hotkey === hk && show.listOfCue(c.id)?.id === show.activeList.id) ?? show.allCues.find((c) => c.triggers.hotkey === hk)
 }
 
-async function newCue(type: CueType) {
-  if (!show.canEdit) return
-  if (type === 'audio' || type === 'video') {
-    const files = await pickMediaFiles(type)
-    if (files.length) show.addMediaFiles(files, type)
-  } else if (type === 'group' && show.selectedIds.length) show.groupSelected()
-  else show.addCue(type)
-}
-
 /** returns true if the hotkey was handled */
 function handleHotkey(hk: string, repeat = false): boolean {
   switch (hk) {
@@ -67,7 +58,7 @@ function handleHotkey(hk: string, repeat = false): boolean {
     return true
   }
   if (NEW_CUE[hk]) {
-    newCue(NEW_CUE[hk])
+    show.newCueOfType(NEW_CUE[hk])
     return true
   }
   switch (hk) {
@@ -209,11 +200,15 @@ function onKeyup(e: KeyboardEvent) {
 }
 
 // ---------- drag & drop of files ----------
-function cellAt(x: number, y: number): { r: number; c: number } | undefined {
+/** files dropped at (x, y): onto a cart cell → that cart (also the docked one), else the active list */
+function dropFiles(files: PickedFile[], x: number, y: number) {
   const el = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('[data-cell]')
-  if (!el) return undefined
-  const [r, c] = el.dataset.cell!.split(',').map(Number)
-  return { r, c }
+  const list = el && show.lists.find((l) => l.id === el.dataset.list)
+  if (el && list) {
+    const [r, c] = el.dataset.cell!.split(',').map(Number)
+    if (list.id === show.activeList.id) show.addMediaFiles(files, undefined, { r, c })
+    else show.addMediaToCart(list, files, { r, c })
+  } else show.addMediaFiles(files)
 }
 
 function onDragOver(e: DragEvent) {
@@ -226,7 +221,7 @@ function onDrop(e: DragEvent) {
   e.preventDefault()
   dropping.value = false
   const files = Array.from(e.dataTransfer?.files ?? [])
-  if (files.length) show.addMediaFiles(files.map(fileToPicked), undefined, show.isCart ? cellAt(e.clientX, e.clientY) : undefined)
+  if (files.length) dropFiles(files.map(fileToPicked), e.clientX, e.clientY)
 }
 
 let unlistenDrop: (() => void) | null = null
@@ -254,13 +249,7 @@ onMounted(async () => {
   window.addEventListener('keyup', onKeyup)
   window.addEventListener('beforeunload', onBeforeUnload)
   videoBridge().onKey = (hk) => handleHotkey(hk)
-  unlistenDrop = await onNativeFileDrop((paths, x, y) =>
-    show.addMediaFiles(
-      paths.map((p) => ({ file: p, name: p.split(/[\\/]/).pop() ?? p })),
-      undefined,
-      show.isCart ? cellAt(x, y) : undefined,
-    ),
-  )
+  unlistenDrop = await onNativeFileDrop((paths, x, y) => dropFiles(paths.map(pathToPicked), x, y))
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -271,7 +260,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app" :class="{ 'show-mode': !show.canEdit }" @dragover="onDragOver" @dragleave.self="dropping = false" @drop="onDrop">
+  <div class="app" @dragover="onDragOver" @dragleave.self="dropping = false" @drop="onDrop">
     <TopBar @settings="dialog = 'settings'" />
     <main class="main">
       <div class="lists">
@@ -288,6 +277,7 @@ onBeforeUnmount(() => {
           <select class="dock-select" :value="dockCart.id" @change="dockCartId = ($event.target as HTMLSelectElement).value">
             <option v-for="c in dockCarts" :key="c.id" :value="c.id">▦ {{ c.name }}</option>
           </select>
+          <button class="dock-edit" @click="show.setActiveList(dockCart.id)" :title="t('cart.openFull')">✎</button>
         </template>
       </CartGrid>
     </section>
@@ -355,6 +345,11 @@ onBeforeUnmount(() => {
   padding: 1px 6px;
   font-size: 12px;
   text-transform: none;
+}
+.dock-edit {
+  margin-left: 4px;
+  padding: 0 6px;
+  font-size: 12px;
 }
 .footer {
   display: flex;

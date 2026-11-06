@@ -53,7 +53,8 @@ export function gainCurve(from: number, to: number, kind: FadeCurveKind, intensi
 /** value curve for non-gain params (pan, opacity): same shape, linear values */
 export function valueCurve(from: number, to: number, kind: FadeCurveKind, intensity = 0.5, points = 64): Float32Array<ArrayBuffer> {
   const out = new Float32Array(points)
-  for (let i = 0; i < points; i++) out[i] = from + (to - from) * shape(kind === 'scurve' ? 'scurve' : kind, i / (points - 1), to > from, intensity)
+  const rising = to > from
+  for (let i = 0; i < points; i++) out[i] = from + (to - from) * shape(kind, i / (points - 1), rising, intensity)
   return out
 }
 

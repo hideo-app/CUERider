@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { MediaCue } from '../types'
+import { mediaEnd } from '../types'
 import { getPeaks, type PeakData } from '../engine/waveform'
 import { useTransportStore } from '../stores/transport'
 import { formatTime } from '../utils/format'
@@ -14,7 +15,7 @@ const error = ref(false)
 const loading = ref(false)
 
 const duration = computed(() => data.value?.duration || props.cue.fileDuration || 0)
-const end = computed(() => (props.cue.endAt > 0 ? props.cue.endAt : duration.value))
+const end = computed(() => mediaEnd(props.cue, duration.value))
 
 /** playhead in file seconds while the cue is running */
 const playPos = computed(() => {
@@ -24,6 +25,9 @@ const playPos = computed(() => {
   if (len <= 0) return null
   return props.cue.startAt + ((r.elapsed * (props.cue.rate || 1)) % len)
 })
+
+/** playhead as a fraction of the canvas width (an overlay, so moving it never repaints the canvas) */
+const playFrac = computed(() => (playPos.value === null ? null : duration.value ? playPos.value / duration.value : 0))
 
 async function load() {
   data.value = null
@@ -48,8 +52,11 @@ function draw() {
   const c = canvas.value
   if (!c) return
   const ratio = window.devicePixelRatio || 1
-  const w = (c.width = c.clientWidth * ratio)
-  const h = (c.height = c.clientHeight * ratio)
+  const w = c.clientWidth * ratio
+  const h = c.clientHeight * ratio
+  // resizing reallocates and clears the backing store, so only do it when the size changed
+  if (c.width !== Math.floor(w)) c.width = w
+  if (c.height !== Math.floor(h)) c.height = h
   const g = c.getContext('2d')!
   g.clearRect(0, 0, w, h)
   g.fillStyle = '#0d0e11'
@@ -79,11 +86,6 @@ function draw() {
   g.fillRect(x(props.cue.startAt, w), 0, 2 * ratio, h)
   g.fillStyle = '#e5484d'
   g.fillRect(x(end.value, w) - 2 * ratio, 0, 2 * ratio, h)
-  // playhead
-  if (playPos.value !== null) {
-    g.fillStyle = '#ffc53d'
-    g.fillRect(x(playPos.value, w), 0, 2 * ratio, h)
-  }
 }
 
 // ---------- marker dragging ----------
@@ -155,7 +157,7 @@ function setFromPlayhead(which: 'start' | 'end') {
 
 watch(() => props.cue.file, load)
 watch(
-  () => [props.cue.startAt, props.cue.endAt, props.cue.slices.map((s) => s.time).join(), playPos.value, data.value],
+  () => [props.cue.startAt, props.cue.endAt, props.cue.slices.map((s) => s.time).join(), data.value],
   () => draw(),
 )
 let ro: ResizeObserver | null = null
@@ -169,7 +171,10 @@ onBeforeUnmount(() => ro?.disconnect())
 
 <template>
   <div class="wave">
-    <canvas ref="canvas" :style="{ cursor }" @mousedown="onDown" @mousemove="onHover" @dblclick="onDbl"></canvas>
+    <div class="canvas">
+      <canvas ref="canvas" :style="{ cursor }" @mousedown="onDown" @mousemove="onHover" @dblclick="onDbl"></canvas>
+      <div v-if="playFrac !== null" class="playhead" :style="{ left: `calc(1px + (100% - 2px) * ${playFrac})` }"></div>
+    </div>
     <div v-if="loading" class="msg muted">{{ t('wave.loading') }}</div>
     <div v-else-if="error" class="msg muted">{{ t('wave.error') }}</div>
     <div class="row">
@@ -191,12 +196,26 @@ onBeforeUnmount(() => ro?.disconnect())
   flex-direction: column;
   gap: 4px;
 }
+.canvas {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+}
 canvas {
   width: 100%;
   height: 84px;
   border-radius: 6px;
   border: 1px solid var(--line);
   display: block;
+}
+/* inside the canvas's 1px border, clipped at the right edge like the old canvas-drawn line */
+.playhead {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 2px;
+  background: #ffc53d;
+  pointer-events: none;
 }
 .msg {
   position: absolute;
@@ -211,9 +230,6 @@ canvas {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.spacer {
-  flex: 1;
 }
 .small {
   font-size: 11px;

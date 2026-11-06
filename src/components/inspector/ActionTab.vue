@@ -4,7 +4,7 @@ import type { Cue, FadeCurve, GroupMode } from '../../types'
 import { hasTarget, isMediaCue } from '../../types'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
 import { useTransportStore } from '../../stores/transport'
-import { SILENCE_DB } from '../../utils/format'
+import { formatDb } from '../../utils/format'
 import { flattenAll } from '../../model/tree'
 import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
@@ -39,9 +39,6 @@ function acceptsTarget(c: Cue): boolean {
   }
 }
 
-function dbLabel(v: number) {
-  return v <= SILENCE_DB ? '-∞ dB' : `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`
-}
 
 /** QLab "Set from target": copy the target's current/configured level */
 function setFromTarget() {
@@ -129,7 +126,7 @@ function setFromTarget() {
         <label class="check"><input type="checkbox" v-model="cue.level.enabled" /> {{ t('insp.volume') }}</label>
         <div class="slider">
           <input type="range" :min="cue.relative ? -40 : -60" :max="cue.relative ? 40 : 12" step="0.5" v-model.number="cue.level.value" :disabled="!cue.level.enabled" />
-          <span class="val">{{ cue.relative ? (cue.level.value > 0 ? '+' : '') + cue.level.value.toFixed(1) + ' dB' : dbLabel(cue.level.value) }}</span>
+          <span class="val">{{ cue.relative ? (cue.level.value > 0 ? '+' : '') + cue.level.value.toFixed(1) + ' dB' : formatDb(cue.level.value) }}</span>
         </div>
         <label class="check"><input type="checkbox" v-model="cue.pan.enabled" /> {{ t('insp.pan') }}</label>
         <div class="slider">

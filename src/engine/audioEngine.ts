@@ -4,7 +4,7 @@ import { BufferVoice } from './bufferVoice'
 import type { BusId } from '../types'
 import { t } from '../i18n'
 
-type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
+export type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
 
 /**
  * One audio bus = its own AudioContext, so it can be routed to its own output device.
@@ -79,14 +79,33 @@ export class AudioBus {
 }
 
 class AudioEngine {
-  private buses: Record<BusId, AudioBus> = { queue: new AudioBus(), cart: new AudioBus() }
+  /** created on first use: an unused bus does not hold an AudioContext open */
+  private buses = new Map<BusId, AudioBus>()
+  /** applies the current volume / device to a bus when it is created */
+  onCreate?: (id: BusId, bus: AudioBus) => void
 
   bus(id: BusId): AudioBus {
-    return this.buses[id]
+    let b = this.buses.get(id)
+    if (!b) {
+      this.buses.set(id, (b = new AudioBus()))
+      this.onCreate?.(id, b)
+      void b.unlock()
+    }
+    return b
+  }
+
+  /** the bus if it was already created */
+  existing(id: BusId): AudioBus | undefined {
+    return this.buses.get(id)
+  }
+
+  /** peaks without creating the bus (meters of unused buses stay at 0) */
+  peaks(id: BusId): [number, number] {
+    return this.buses.get(id)?.peaks() ?? [0, 0]
   }
 
   async unlock() {
-    await Promise.all(Object.values(this.buses).map((b) => b.unlock()))
+    await Promise.all([...this.buses.values()].map((b) => b.unlock()))
   }
 
   get supportsDeviceSelection(): boolean {
@@ -151,7 +170,7 @@ export function onDeviceChange(cb: () => void): () => void {
 
 /** short two-note chime on a given output, to identify it */
 export async function playTestTone(deviceId: string): Promise<void> {
-  const ctx = new AudioContext() as AudioContext & { setSinkId?: (id: string) => Promise<void> }
+  const ctx = new AudioContext() as SinkContext
   try {
     if (deviceId && ctx.setSinkId) await ctx.setSinkId(deviceId)
     const t0 = ctx.currentTime + 0.05

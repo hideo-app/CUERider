@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode } from '../types'
-import { isGroupCue, isMediaCue } from '../types'
+import { BUS_IDS, isGroupCue, isMediaCue } from '../types'
 import { uid } from '../utils/format'
 import { mediaUrl } from '../platform'
-import { audioEngine } from '../engine/audioEngine'
+import { audioEngine, type AudioBus } from '../engine/audioEngine'
 import { videoBridge, VideoProxy } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
@@ -18,6 +18,12 @@ import { t, type MessageKey } from '../i18n'
 
 export type { Instance as RunningCue } from '../engine/runtime/runtime'
 
+/** progress bar fraction of a running instance (pre-wait has its own bar) */
+export function instanceProgress(r: Instance): number {
+  if (r.state === 'prewait') return r.prewaitDuration ? r.prewaitElapsed / r.prewaitDuration : 0
+  return r.duration ? Math.min(1, r.elapsed / r.duration) : 0
+}
+
 export interface Toast {
   id: string
   text: string
@@ -30,9 +36,9 @@ export function transitionLabel(m: TransitionMode): string {
 }
 
 /** output bus for a media cue */
-export function busOf(cue: MediaCue, list: CueList | null): BusId {
+function busOf(cue: MediaCue, list: CueList | null): BusId {
   if (cue.bus !== 'auto') return cue.bus
-  return list?.kind === 'cart' ? 'cart' : 'queue'
+  return list?.bus ?? 'queue'
 }
 
 export const useTransportStore = defineStore('transport', () => {
@@ -64,7 +70,6 @@ export const useTransportStore = defineStore('transport', () => {
       endAt: cue.endAt,
       fadeIn: o.fadeIn,
       fadeOut: cue.fadeOut,
-      loop: cue.playCount === 0,
       playCount: cue.playCount,
       slices: cue.slices,
       firstSlicePlayCount: cue.firstSlicePlayCount,
@@ -138,12 +143,14 @@ export const useTransportStore = defineStore('transport', () => {
 
   /** cueId → most recent instance (for list highlighting) */
   const runningByRef = computed(() => {
+    void version.value
     const m = new Map<string, Instance>()
-    for (const r of running.value) m.set(r.cueId, r)
+    for (const r of runtime.instances) m.set(r.cueId, r)
     return m
   })
 
-  const allPaused = ref(false)
+  /** pause-all state lives in the runtime; `version` makes it reactive */
+  const allPaused = computed(() => (void version.value, runtime.paused))
 
   function isLoaded(cueId: string): boolean {
     void version.value
@@ -220,7 +227,6 @@ export const useTransportStore = defineStore('transport', () => {
     const fade = now - lastPanic < Math.max(1000, settings.value.panicFade * 1000) ? 0 : settings.value.panicFade
     lastPanic = now
     runtime.panic(fade)
-    allPaused.value = false
     if (fade === 0) videoBridge().post({ t: 'clear' })
   }
 
@@ -234,15 +240,13 @@ export const useTransportStore = defineStore('transport', () => {
 
   /** P: pause / resume the selected cues */
   function togglePauseSelected() {
-    for (const c of selectedCues()) for (const i of runtime.running(c.id)) runtime.togglePause(i.iid)
+    for (const c of selectedCues()) runtime.togglePauseCue(c.id)
   }
 
   function pauseAll() {
-    allPaused.value = true
     runtime.pauseAll()
   }
   function resumeAll() {
-    allPaused.value = false
     runtime.resumeAll()
   }
   function togglePauseAll() {
@@ -270,7 +274,6 @@ export const useTransportStore = defineStore('transport', () => {
   /** Reset workspace: hard stop, forget temporary changes, playheads to the top */
   function resetWorkspace() {
     runtime.resetAll()
-    allPaused.value = false
     videoBridge().post({ t: 'clear' })
     showStore.resetRuntimeOverrides()
     for (const l of showStore.lists) {
@@ -283,18 +286,25 @@ export const useTransportStore = defineStore('transport', () => {
   setInterval(() => runtime.tick(), 33)
 
   // ---------------------------------------------------------------- bus routing
-  for (const id of ['queue', 'cart'] as BusId[]) {
+  // buses are created on first use (see audioEngine): apply settings then, and on change
+  async function applyDevice(id: BusId, bus: AudioBus, dev: string) {
+    if (!(await bus.setDevice(dev)) && dev) notify(t('err.device', { bus: showStore.busName(id) }), 'info')
+  }
+  audioEngine().onCreate = (id, bus) => {
+    bus.setVolume(settings.value.buses[id].volume)
+    void applyDevice(id, bus, settings.value.buses[id].deviceId)
+  }
+  for (const id of BUS_IDS) {
     watch(
       () => settings.value.buses[id].volume,
-      (v) => audioEngine().bus(id).setVolume(v),
-      { immediate: true },
+      (v) => audioEngine().existing(id)?.setVolume(v),
     )
     watch(
       () => settings.value.buses[id].deviceId,
-      async (dev) => {
-        if (!(await audioEngine().bus(id).setDevice(dev)) && dev) notify(t('err.device', { bus: t(id === 'queue' ? 'bus.queue' : 'bus.cart') }), 'info')
+      (dev) => {
+        const bus = audioEngine().existing(id)
+        if (bus) void applyDevice(id, bus, dev)
       },
-      { immediate: true },
     )
   }
   // the sound of window videos follows the queue bus (device + volume)

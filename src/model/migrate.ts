@@ -2,13 +2,11 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import type { Cue, CueList, CueType, GroupCue, SecondTrigger, Show } from '../types'
-import { createCue, createList, defaultSettings, defaultTriggers, type NameFn } from './factory'
+import { CUE_TYPES, isBusId, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { createCue, createList, defaultSettings, type NameFn } from './factory'
 import { uid } from '../utils/format'
 
 type Raw = Record<string, unknown>
-
-const KNOWN: CueType[] = ['audio', 'video', 'text', 'group', 'fade', 'start', 'stop', 'pause', 'load', 'reset', 'devamp', 'goto', 'target', 'arm', 'disarm', 'wait', 'memo', 'network']
 
 export interface MigrateNames {
   cueName: NameFn
@@ -26,15 +24,18 @@ function fill<T>(defaults: T, raw: unknown): T {
   const out: Raw = { ...defaults }
   for (const [k, v] of Object.entries(raw)) {
     const d = (defaults as Raw)[k]
-    out[k] = isObj(d) && isObj(v) ? fill(d, v) : v
+    // a default object is never replaced by a non-object (e.g. `triggers: null`)
+    out[k] = isObj(d) ? (isObj(v) ? fill(d, v) : d) : v
   }
   return out as T
 }
 
 export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
-  const type = (KNOWN.includes(raw.type as CueType) ? raw.type : 'memo') as CueType
+  const type = ((CUE_TYPES as readonly string[]).includes(raw.type as string) ? raw.type : 'memo') as CueType
   const base = createCue(type, String(raw.number ?? ''), names.cueName)
   const c = fill(base, raw) as Cue & Raw
+  c.type = type
+  if ('bus' in c && c.bus !== 'auto' && !isBusId(c.bus)) c.bus = 'auto'
 
   // ---- v1 → v2 field renames ----
   if (typeof raw.hotkey === 'string' && !(isObj(raw.triggers) && raw.triggers.hotkey)) c.triggers.hotkey = raw.hotkey
@@ -56,7 +57,6 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
     g.children = (Array.isArray(raw.children) ? raw.children : []).filter(isObj).map((ch) => normalizeCue(ch, names))
   }
   if (!c.id) c.id = uid()
-  c.triggers = fill(defaultTriggers(), c.triggers)
   return c
 }
 
@@ -97,7 +97,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   const settings = fill(defaultSettings(), settingsRaw)
   // v1 had masterVolume / outputDeviceId before buses existed
   if (!isObj(settingsRaw.buses) && (settingsRaw.outputDeviceId !== undefined || settingsRaw.masterVolume !== undefined)) {
-    settings.buses.queue = { deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0) }
+    settings.buses.queue = { deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' }
   }
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
 
@@ -115,6 +115,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
         rows: Number(l.rows ?? base.rows),
         cols: Number(l.cols ?? base.cols),
         playheadId: (l.playheadId as string | null) ?? null,
+        bus: isBusId(l.bus) ? l.bus : base.bus,
       } as CueList
     })
   } else {

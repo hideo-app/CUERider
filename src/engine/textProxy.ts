@@ -6,7 +6,6 @@ import type { FadeSpec, Handle } from './handle'
 import { Timer } from './handle'
 import { videoBridge } from './videoBridge'
 import type { TextCue } from '../types'
-import { t } from '../i18n'
 
 export class TextProxy implements Handle {
   private readonly iid: string
@@ -42,9 +41,7 @@ export class TextProxy implements Handle {
   }
 
   async start() {
-    const b = videoBridge()
-    if (!(await b.ensureOutput(this.cue.target)))
-      throw new Error(this.cue.target === 'obs' ? t('err.obsNotConnected', { url: b.obsUrl || 'http://127.0.0.1:7531/obs' }) : t('err.outputUnavailable'))
+    await videoBridge().requireOutput(this.cue.target)
     this.send({ t: 'text', text: this.cue.text, style: this.cue.style, fadeIn: this.fadeIn, opacity: this.opacity })
     this.timer.start()
   }
@@ -55,10 +52,6 @@ export class TextProxy implements Handle {
     this.send({ t: 'stop', fade })
     if (this.stopTimeout) clearTimeout(this.stopTimeout)
     this.stopTimeout = setTimeout(() => this.finish(), Math.max(0, fade) * 1000 + 30)
-  }
-
-  fadeTo(gain: number, seconds: number, stopWhenDone: boolean) {
-    this.fade({ duration: seconds, curve: 'linear', intensity: 0.5, relative: false, opacity: gain, stopWhenDone })
   }
 
   fade(spec: FadeSpec) {

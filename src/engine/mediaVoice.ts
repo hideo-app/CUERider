@@ -1,8 +1,8 @@
 import type { FadeSpec, Handle } from './handle'
-import { dbToGain, gainToDb } from '../utils/format'
+import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
-import { gainCurve, rampParam, valueCurve } from './curves'
+import { VoiceChain } from './voiceChain'
 
 export interface VoiceOptions {
   url: string
@@ -13,10 +13,8 @@ export interface VoiceOptions {
   endAt: number
   fadeIn: number
   fadeOut: number
-  /** legacy: infinite loop */
-  loop: boolean
-  /** 1 once · n times · 0 infinite (wins over `loop` when set) */
-  playCount?: number
+  /** 1 once · n times · 0 infinite */
+  playCount: number
   slices?: { time: number; playCount: number }[]
   firstSlicePlayCount?: number
   rate?: number
@@ -36,16 +34,12 @@ export class MediaVoice implements Handle {
   readonly el: HTMLMediaElement
   protected ctx: AudioContext
   private source: MediaElementAudioSourceNode | null = null
-  protected level: GainNode
-  protected duckNode: GainNode
-  protected trimNode: GainNode
-  protected panner: StereoPannerNode
+  protected chain: VoiceChain
   protected opts: VoiceOptions
   protected plan: SegmentPlan
   protected finished = false
   private endFading = false
   private manualFade = false
-  private stopTimeout: ReturnType<typeof setTimeout> | null = null
   private _paused = false
   private devampCb: (() => void) | null = null
   private devampIndex = -1
@@ -63,16 +57,7 @@ export class MediaVoice implements Handle {
     this.ctx = ctx
     this.el = el
     this.opts = opts
-    this.level = ctx.createGain()
-    this.duckNode = ctx.createGain()
-    this.trimNode = ctx.createGain()
-    this.trimNode.gain.value = dbToGain(opts.trimDb ?? 0)
-    this.panner = ctx.createStereoPanner()
-    this.panner.pan.value = Math.max(-1, Math.min(1, opts.pan || 0))
-    this.panner.connect(this.level)
-    this.level.connect(this.duckNode)
-    this.duckNode.connect(this.trimNode)
-    this.trimNode.connect(destination)
+    this.chain = new VoiceChain(ctx, destination, opts)
     this.plan = new SegmentPlan([], 1)
     el.crossOrigin = 'anonymous'
     el.preload = 'auto'
@@ -81,8 +66,7 @@ export class MediaVoice implements Handle {
   }
 
   protected get playCount(): number {
-    if (this.opts.playCount !== undefined) return this.opts.playCount
-    return this.opts.loop ? 0 : 1
+    return this.opts.playCount
   }
 
   protected get rate(): number {
@@ -108,7 +92,7 @@ export class MediaVoice implements Handle {
   }
 
   get levelDb(): number {
-    return gainToDb(this.level.gain.value)
+    return this.chain.levelDb
   }
 
   private get targetGain() {
@@ -125,7 +109,7 @@ export class MediaVoice implements Handle {
     this.el.src = this.opts.url
     if (!this.source) {
       this.source = this.ctx.createMediaElementSource(this.el)
-      this.source.connect(this.panner)
+      this.source.connect(this.chain.panner)
     }
     await new Promise<void>((resolve, reject) => {
       if (this.el.readyState >= 1) return resolve()
@@ -155,7 +139,7 @@ export class MediaVoice implements Handle {
     this.el.playbackRate = this.rate
     ;(this.el as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch = this.opts.preservePitch ?? true
     const now = this.ctx.currentTime
-    const g = this.level.gain
+    const g = this.chain.level.gain
     g.cancelScheduledValues(now)
     if (this.opts.fadeIn > 0) {
       g.setValueAtTime(0, now)
@@ -193,7 +177,7 @@ export class MediaVoice implements Handle {
     const remaining = (pass.end - pos) / this.rate
     if (remaining <= this.opts.fadeOut) {
       this.endFading = true
-      this.rampLevel(0, remaining, 'linear')
+      this.chain.rampLevel(0, remaining, 'linear')
     }
   }
 
@@ -207,29 +191,12 @@ export class MediaVoice implements Handle {
     if (k >= 1) this.rateFade = null
   }
 
-  protected rampLevel(gain: number, seconds: number, curve: FadeSpec['curve'], intensity = 0.5) {
-    const from = this.level.gain.value
-    rampParam(this.level.gain, this.ctx, gainCurve(from, gain, curve, intensity), seconds)
-  }
-
-  /** legacy simple fade */
-  fadeTo(gain: number, seconds: number, stopWhenDone: boolean) {
-    this.fade({ duration: seconds, curve: 'linear', intensity: 0.5, relative: false, level: gainToDb(gain), stopWhenDone })
-  }
-
   /** QLab fade: level / pan / rate / opacity, absolute or relative, with a curve */
   fade(spec: FadeSpec) {
     if (this.finished) return
     this.manualFade = true
     this.endFading = false
-    if (spec.level !== undefined) {
-      const db = spec.relative ? Math.min(12, this.levelDb + spec.level) : spec.level
-      this.rampLevel(dbToGain(db), spec.duration, spec.curve, spec.intensity)
-    }
-    if (spec.pan !== undefined) {
-      const to = Math.max(-1, Math.min(1, spec.relative ? this.panner.pan.value + spec.pan : spec.pan))
-      rampParam(this.panner.pan, this.ctx, valueCurve(this.panner.pan.value, to, spec.curve, spec.intensity), spec.duration)
-    }
+    this.chain.fadeLevelPan(spec)
     if (spec.rate !== undefined) {
       const to = Math.max(0.03, Math.min(33, spec.relative ? this.rate * spec.rate : spec.rate))
       this.rateFade = { from: this.rate, to, start: performance.now(), dur: Math.max(0.01, spec.duration) }
@@ -239,15 +206,11 @@ export class MediaVoice implements Handle {
       this.opacity = to
       this.onOpacity?.(to, spec.duration)
     }
-    if (spec.stopWhenDone) this.scheduleFinish(spec.duration)
+    if (spec.stopWhenDone) this.chain.scheduleFinish(spec.duration, () => this.finish())
   }
 
   duck(gain: number, seconds: number) {
-    const now = this.ctx.currentTime
-    const g = this.duckNode.gain
-    g.cancelScheduledValues(now)
-    g.setValueAtTime(g.value, now)
-    g.linearRampToValueAtTime(gain, now + Math.max(0.01, seconds))
+    this.chain.duck(gain, seconds)
   }
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
@@ -265,7 +228,7 @@ export class MediaVoice implements Handle {
     if (this.endFading && !this.manualFade) {
       // rewound out of the end fade: restore level and re-arm it
       this.endFading = false
-      this.rampLevel(this.targetGain, 0.05, 'linear')
+      this.chain.rampLevel(this.targetGain, 0.05, 'linear')
     }
   }
 
@@ -273,11 +236,6 @@ export class MediaVoice implements Handle {
     if (this.finished) return
     if (fade <= 0) return this.finish()
     this.fade({ duration: fade, curve: 'scurve', intensity: 0.5, relative: false, level: -60, stopWhenDone: true })
-  }
-
-  private scheduleFinish(seconds: number) {
-    if (this.stopTimeout) clearTimeout(this.stopTimeout)
-    this.stopTimeout = setTimeout(() => this.finish(), seconds * 1000 + 30)
   }
 
   pause() {
@@ -309,16 +267,13 @@ export class MediaVoice implements Handle {
   protected finish() {
     if (this.finished) return
     this.finished = true
-    if (this.stopTimeout) clearTimeout(this.stopTimeout)
+    this.chain.clearFinish()
     this.el.pause()
     this.el.removeEventListener('ended', this.handleEnded)
     this.el.removeEventListener('error', this.handleError)
     try {
       this.source?.disconnect()
-      this.level.disconnect()
-      this.duckNode.disconnect()
-      this.trimNode.disconnect()
-      this.panner.disconnect()
+      this.chain.disconnect()
     } catch {
       /* already disconnected */
     }

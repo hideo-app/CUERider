@@ -1,5 +1,6 @@
 /** Default values for every cue type, list and workspace (pure, testable). */
-import type { Cue, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
+import { BUS_IDS } from '../types'
+import type { BusSettings, Cue, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
 import { uid } from '../utils/format'
 
 export function defaultMidi(): MidiTrigger {
@@ -19,7 +20,7 @@ export function defaultTriggers(): Triggers {
 
 export function defaultSettings(): ShowSettings {
   return {
-    buses: { queue: { deviceId: '', volume: 0 }, cart: { deviceId: '', volume: 0 } },
+    buses: Object.fromEntries(BUS_IDS.map((id) => [id, { deviceId: '', volume: 0, name: '' }])) as Record<(typeof BUS_IDS)[number], BusSettings>,
     transition: 'crossfade',
     transitionTime: 2,
     autoRemovePlayed: false,
@@ -137,7 +138,7 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
 }
 
 export function createList(kind: ListKind, name: string): CueList {
-  return { id: uid(), name, kind, cues: [], playheadId: null, rows: 4, cols: 4 }
+  return { id: uid(), name, kind, cues: [], playheadId: null, rows: 4, cols: 4, bus: kind === 'cart' ? 'cart' : 'queue' }
 }
 
 export function emptyShow(names: { show: string; list: string; cart: string }): Show {

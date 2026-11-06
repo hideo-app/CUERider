@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTransportStore, type RunningCue } from '../stores/transport'
+import { instanceProgress, useTransportStore, type RunningCue } from '../stores/transport'
 import { formatTime } from '../utils/format'
 import { t } from '../i18n'
 import { useShowStore } from '../stores/show'
@@ -7,10 +7,6 @@ import { useShowStore } from '../stores/show'
 const transport = useTransportStore()
 const show = useShowStore()
 
-function frac(r: RunningCue) {
-  if (r.state === 'prewait') return r.prewaitDuration ? r.prewaitElapsed / r.prewaitDuration : 0
-  return r.duration ? Math.min(1, r.elapsed / r.duration) : 0
-}
 function remaining(r: RunningCue) {
   if (r.state === 'prewait') return r.prewaitDuration - r.prewaitElapsed
   return r.duration ? r.duration - r.elapsed : 0
@@ -40,7 +36,7 @@ function warn(r: RunningCue) {
         :key="r.iid"
         class="item"
         :class="[r.state, { warn: warn(r), child: !!r.parentIid }]"
-        :style="{ '--p': frac(r), '--c': r.color || 'var(--accent)' }"
+        :style="{ '--p': instanceProgress(r), '--c': r.color || 'var(--accent)' }"
       >
         <div class="bar"></div>
         <div

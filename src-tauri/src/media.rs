@@ -50,12 +50,7 @@ fn decode_peaks(path: &str, buckets: usize) -> Result<Peaks, String> {
   let mut buf: Option<SampleBuffer<f32>> = None;
 
   loop {
-    let packet = match format.next_packet() {
-      Ok(p) => p,
-      Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-      Err(SymError::ResetRequired) => break,
-      Err(_) => break,
-    };
+    let Ok(packet) = format.next_packet() else { break };
     if packet.track_id() != track.id {
       continue;
     }

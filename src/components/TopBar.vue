@@ -7,11 +7,8 @@ import { openOutputWindow } from '../platform'
 import LevelMeter from './LevelMeter.vue'
 
 const emit = defineEmits<{ settings: [] }>()
-const BUSES = computed(() => [
-  { id: 'queue' as const, label: t('bus.queue') },
-  { id: 'cart' as const, label: t('bus.cart') },
-])
 const show = useShowStore()
+const BUSES = computed(() => show.visibleBuses.map((id) => ({ id, label: show.busName(id) })))
 const transport = useTransportStore()
 
 const clock = ref(new Date())
@@ -79,9 +76,9 @@ function go() {
         <button class="icon" @click="show.newShow()" :title="t('top.new') + ' (Ctrl+N)'">{{ t('top.new') }}</button>
         <button class="icon" @click="show.open()" :title="t('top.open') + ' (Ctrl+O)'">{{ t('top.open') }}</button>
         <button class="icon" @click="show.save()" :title="t('top.save') + ' (Ctrl+S)'">{{ t('top.save') }}{{ show.dirty ? ' •' : '' }}</button>
-        <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + ' (Ctrl+Shift+S)'">…</button>
+        <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + ' (Ctrl+Shift+S)'">{{ t('top.saveAs') }}…</button>
         <button class="icon" @click="openOutputWindow()" :title="t('top.outputTitle')">{{ t('top.output') }}</button>
-        <button class="icon" @click="emit('settings')" :title="t('settings.title')" data-action="settings">⚙</button>
+        <button class="icon" @click="emit('settings')" :title="t('settings.title')">⚙</button>
       </div>
     </div>
   </header>
@@ -170,9 +167,6 @@ function go() {
 .active {
   background: #4a3a10;
   border-color: var(--warn);
-}
-.spacer {
-  flex: 1;
 }
 .buses {
   display: flex;

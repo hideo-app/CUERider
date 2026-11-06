@@ -59,7 +59,7 @@ describe('migrateShow', () => {
 
   it('maps the oldest v1 settings (master volume + single device)', () => {
     const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [], cart: [], settings: { masterVolume: -6, outputDeviceId: 'old' } }, names)
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6 })
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6, name: '' })
   })
 
   it('round-trips v2 and fills new fields in nested groups', () => {
@@ -71,6 +71,40 @@ describe('migrateShow', () => {
     expect(grp.mode).toBe('timeline')
     expect((grp.children[0] as AudioCue).slices).toEqual([])
     expect(again.lists[0].id).toBe(s.lists[0].id)
+  })
+
+  it('keeps default triggers when the saved value is not an object', () => {
+    const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [{ id: 'a', type: 'audio', hotkey: 'Q', triggers: null }], cart: [] }, names)
+    const a = s.lists[0].cues[0]
+    expect(a.triggers.hotkey).toBe('Q')
+    expect(a.triggers.secondTrigger).toBe('nothing')
+  })
+
+  it('loads unknown cue types as memos', () => {
+    const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [{ id: 'a', type: 'hologram' }, { id: 'b', type: 'toString' }], cart: [] }, names)
+    expect(s.lists[0].cues.map((c) => c.type)).toEqual(['memo', 'memo'])
+  })
+
+  it('fills the multibus settings and per-list default buses of older shows', () => {
+    const s = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [
+          { id: 'l', kind: 'list', name: 'L', cues: [{ id: 'a', type: 'audio', bus: 'nowhere' }] },
+          { id: 'c', kind: 'cart', name: 'C', cues: [] },
+          { id: 'm', kind: 'list', name: 'M', cues: [], bus: 'bus3' },
+        ],
+        settings: { buses: { queue: { deviceId: 'd1', volume: -3 }, cart: { deviceId: 'd2', volume: 0 } } },
+      },
+      names,
+    )
+    expect(Object.keys(s.settings.buses).sort()).toEqual(['bus2', 'bus3', 'bus4', 'cart', 'queue'])
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '' })
+    expect(s.settings.buses.bus2).toEqual({ deviceId: '', volume: 0, name: '' })
+    expect(s.lists.map((l) => l.bus)).toEqual(['queue', 'cart', 'bus3'])
+    expect((s.lists[0].cues[0] as AudioCue).bus).toBe('auto')
   })
 
   it('rejects other files', () => {

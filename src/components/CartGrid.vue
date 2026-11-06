@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Cue, CueList } from '../types'
-import { isMediaCue } from '../types'
+import type { BusId, Cue, CueList } from '../types'
+import BusSelect from './BusSelect.vue'
+import { isMediaCue, mediaLength } from '../types'
 import { useShowStore } from '../stores/show'
-import { useTransportStore } from '../stores/transport'
+import { useTransportStore, type RunningCue } from '../stores/transport'
 import { formatTime } from '../utils/format'
 import { TYPE_ICON } from '../utils/cueIcons'
 import { pickMediaFiles } from '../platform'
@@ -13,23 +14,23 @@ const props = withDefaults(defineProps<{ list: CueList; compact?: boolean }>(), 
 const show = useShowStore()
 const transport = useTransportStore()
 
+/** each cell's running instance is looked up once here, not per template binding */
 const cells = computed(() => {
-  const out: { r: number; c: number; cue: Cue | undefined }[] = []
-  for (let r = 0; r < props.list.rows; r++) for (let c = 0; c < props.list.cols; c++) out.push({ r, c, cue: show.cueAtCell(props.list, r, c) })
+  const out: { r: number; c: number; cue: Cue | undefined; run: RunningCue | undefined }[] = []
+  for (let r = 0; r < props.list.rows; r++)
+    for (let c = 0; c < props.list.cols; c++) {
+      const cue = show.cueAtCell(props.list, r, c)
+      out.push({ r, c, cue, run: cue && transport.runningByRef.get(cue.id) })
+    }
   return out
 })
+const selectedSet = computed(() => new Set(show.selectedIds))
 
-function run(cue: Cue) {
-  return transport.runningByRef.get(cue.id)
-}
-function frac(cue: Cue) {
-  const r = run(cue)
+function frac(r: RunningCue | undefined) {
   return r?.duration ? Math.min(1, r.elapsed / r.duration) : 0
 }
 function length(cue: Cue) {
-  if (!isMediaCue(cue)) return 0
-  const end = cue.endAt > 0 ? cue.endAt : cue.fileDuration
-  return Math.max(0, end - cue.startAt) / (cue.rate || 1)
+  return isMediaCue(cue) ? mediaLength(cue) : 0
 }
 
 function ensureActive() {
@@ -44,24 +45,36 @@ function release(cue: Cue) {
   transport.releaseCue(cue)
 }
 
+/**
+ * Full-size cart in edit mode: click selects (inspector) and drags.
+ * Docked (compact) cart, or show mode: click plays, release = "on release" trigger.
+ * Empty cell (edit mode): quick file pick straight into this cart, no list switch.
+ */
+const playOnClick = computed(() => props.compact || !show.canEdit)
+let pressed: Cue | null = null
+
 async function onCellDown(e: MouseEvent, cell: { r: number; c: number; cue: Cue | undefined }) {
   if (e.button !== 0) return
   if (!cell.cue) {
     if (!show.canEdit) return
-    ensureActive()
     const files = await pickMediaFiles('any', false)
-    if (files.length) show.addMediaFiles(files, undefined, { r: cell.r, c: cell.c })
+    const added = show.addMediaToCart(props.list, files, { r: cell.r, c: cell.c })
+    if (added.length && !props.compact) show.selectedIds = added.map((c) => c.id)
     return
   }
-  if (show.canEdit) {
+  if (playOnClick.value) {
+    pressed = cell.cue
+    press(cell.cue)
+  } else {
     ensureActive()
     show.select(cell.cue.id)
     startDrag(e, cell.cue)
-  } else press(cell.cue)
+  }
 }
 
-function onCellUp(cell: { cue: Cue | undefined }) {
-  if (cell.cue && !show.canEdit) release(cell.cue)
+function onCellUp() {
+  if (pressed) release(pressed)
+  pressed = null
 }
 
 // ---------- drag between cells (edit mode) ----------
@@ -105,7 +118,11 @@ function resize(rows: number, cols: number) {
         <span>{{ list.name }}</span>
       </slot>
       <div class="spacer"></div>
-      <template v-if="show.canEdit">
+      <template v-if="show.canEdit && !compact">
+        <label class="bus-default muted" :title="t('bus.listDefaultTitle')">
+          {{ t('bus.listDefault') }}
+          <BusSelect :model-value="list.bus" @update:model-value="(v) => (list.bus = v as BusId)" />
+        </label>
         <span class="muted">{{ t('cart.grid') }}</span>
         <input class="num" type="number" min="1" max="15" :value="list.rows" @change="resize(+($event.target as HTMLInputElement).value, list.cols)" :title="t('cart.rows')" />
         ×
@@ -117,20 +134,21 @@ function resize(rows: number, cols: number) {
         v-for="cell in cells"
         :key="cell.r + ',' + cell.c"
         :data-cell="cell.r + ',' + cell.c"
+        :data-list="list.id"
         class="cell"
         :class="{
           empty: !cell.cue,
-          playing: cell.cue && !!run(cell.cue),
-          selected: cell.cue && show.selectedIds.includes(cell.cue.id),
+          playing: cell.cue && !!cell.run,
+          selected: cell.cue && selectedSet.has(cell.cue.id),
           over: over === cell.r + ',' + cell.c,
           dragging: cell.cue && dragging === cell.cue.id,
           broken: cell.cue && show.issues.has(cell.cue.id),
           disarmed: cell.cue && !show.isArmed(cell.cue),
         }"
-        :style="{ '--c': cell.cue?.color || '#3a3f4b', '--p': cell.cue ? frac(cell.cue) : 0 }"
+        :style="{ '--c': cell.cue?.color || '#3a3f4b', '--p': cell.cue ? frac(cell.run) : 0 }"
         @mousedown="onCellDown($event, cell)"
-        @mouseup="onCellUp(cell)"
-        @mouseleave="onCellUp(cell)"
+        @mouseup="onCellUp()"
+        @mouseleave="onCellUp()"
         :title="cell.cue ? cell.cue.notes || cell.cue.name : show.canEdit ? t('cart.emptyTitle') : ''"
       >
         <template v-if="cell.cue">
@@ -138,11 +156,11 @@ function resize(rows: number, cols: number) {
           <span class="top">
             <span class="ico">{{ TYPE_ICON[cell.cue.type] }}</span>
             <span class="label">{{ cell.cue.name }}</span>
-            <button v-if="show.canEdit" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')">▶</button>
+            <button v-if="!playOnClick" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')">▶</button>
           </span>
           <span class="meta">
             <kbd v-if="cell.cue.triggers.hotkey">{{ cell.cue.triggers.hotkey }}</kbd>
-            <span class="mono" v-if="run(cell.cue) && run(cell.cue)!.duration">-{{ formatTime(Math.max(0, run(cell.cue)!.duration - run(cell.cue)!.elapsed), false) }}</span>
+            <span class="mono" v-if="cell.run && cell.run.duration">-{{ formatTime(Math.max(0, cell.run.duration - cell.run.elapsed), false) }}</span>
             <span class="mono" v-else-if="length(cell.cue)">{{ formatTime(length(cell.cue), false) }}</span>
             <span v-if="isMediaCue(cell.cue) && cell.cue.playCount === 0">⟲</span>
             <span v-if="show.issues.has(cell.cue.id)" class="x">✕</span>

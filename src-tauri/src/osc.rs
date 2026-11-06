@@ -125,21 +125,25 @@ fn encode(address: &str, args: Vec<OscType>) -> Option<Vec<u8>> {
   encoder::encode(&OscPacket::Message(OscMessage { addr: address.to_string(), args })).ok()
 }
 
-impl OscState {
-  fn send_to(&self, conn: &str, bytes: Vec<u8>) {
-    let clients = self.clients.lock().unwrap();
-    if let Some(id) = conn.strip_prefix("tcp:") {
-      if let Some(tx) = id.parse::<u64>().ok().and_then(|id| clients.tcp.get(&id)) {
-        let _ = tx.send(slip_encode(&bytes));
-      }
-    } else if let Some(addr) = conn.strip_prefix("udp:") {
-      if let (Some(sock), Ok(sa)) = (clients.udp.clone(), addr.parse::<SocketAddr>()) {
-        let target = SocketAddr::new(sa.ip(), REPLY_PORT);
-        tauri::async_runtime::spawn(async move {
-          let _ = sock.send_to(&bytes, target).await;
-        });
-      }
+fn send_locked(clients: &Clients, conn: &str, bytes: &[u8]) {
+  if let Some(id) = conn.strip_prefix("tcp:") {
+    if let Some(tx) = id.parse::<u64>().ok().and_then(|id| clients.tcp.get(&id)) {
+      let _ = tx.send(slip_encode(bytes));
     }
+  } else if let Some(addr) = conn.strip_prefix("udp:") {
+    if let (Some(sock), Ok(sa)) = (clients.udp.clone(), addr.parse::<SocketAddr>()) {
+      let target = SocketAddr::new(sa.ip(), REPLY_PORT);
+      let bytes = bytes.to_vec();
+      tauri::async_runtime::spawn(async move {
+        let _ = sock.send_to(&bytes, target).await;
+      });
+    }
+  }
+}
+
+impl OscState {
+  fn send_to(&self, conn: &str, bytes: &[u8]) {
+    send_locked(&self.clients.lock().unwrap(), conn, bytes);
   }
 }
 
@@ -276,7 +280,7 @@ pub fn osc_status(state: tauri::State<'_, OscState>) -> OscStatus {
 #[tauri::command]
 pub fn osc_reply(state: tauri::State<'_, OscState>, conn: String, address: String, json: String) {
   if let Some(bytes) = encode(&format!("/reply{address}"), vec![OscType::String(json)]) {
-    state.send_to(&conn, bytes);
+    state.send_to(&conn, &bytes);
   }
 }
 
@@ -293,10 +297,13 @@ pub fn osc_subscribe(state: tauri::State<'_, OscState>, conn: String, on: bool) 
 /// push an update to every subscribed client
 #[tauri::command]
 pub fn osc_broadcast(state: tauri::State<'_, OscState>, address: String, args: Vec<Value>) {
-  let subs: Vec<String> = state.clients.lock().unwrap().subscribers.iter().cloned().collect();
+  let c = state.clients.lock().unwrap();
+  if c.subscribers.is_empty() {
+    return;
+  }
   if let Some(bytes) = encode(&address, from_json(&args)) {
-    for conn in subs {
-      state.send_to(&conn, bytes.clone());
+    for conn in &c.subscribers {
+      send_locked(&c, conn, &bytes);
     }
   }
 }

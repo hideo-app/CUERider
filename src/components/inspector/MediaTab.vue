@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import BusSelect from '../BusSelect.vue'
 import { computed } from 'vue'
 import type { MediaCue } from '../../types'
+import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
-import { formatTime, SILENCE_DB } from '../../utils/format'
+import { formatDb, formatTime } from '../../utils/format'
 import { pickMediaFiles } from '../../platform'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
@@ -13,8 +15,8 @@ const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
 
 const effectiveTransition = computed(() => (props.cue.transition !== 'default' ? props.cue.transition : show.show.settings.transition))
-const fileEnd = computed(() => (props.cue.endAt > 0 ? props.cue.endAt : props.cue.fileDuration))
-const effectiveLength = computed(() => Math.max(0, fileEnd.value - props.cue.startAt) / (props.cue.rate || 1))
+const fileEnd = computed(() => mediaEnd(props.cue))
+const effectiveLength = computed(() => mediaLength(props.cue))
 const infinite = computed({
   get: () => props.cue.playCount === 0,
   set: (v: boolean) => (props.cue.playCount = v ? 0 : 1),
@@ -25,9 +27,6 @@ async function replaceFile() {
   if (f) show.setCueFile(props.cue, f)
 }
 
-function dbLabel(v: number) {
-  return v <= SILENCE_DB ? '-∞ dB' : `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`
-}
 
 function addSlice() {
   const s = props.cue.slices
@@ -108,12 +107,12 @@ function sortSlices() {
         <label>{{ t('insp.volume') }}</label>
         <div class="slider">
           <input type="range" min="-60" max="12" step="0.5" v-model.number="cue.volume" @dblclick="cue.volume = 0" />
-          <span class="val">{{ dbLabel(cue.volume) }}</span>
+          <span class="val">{{ formatDb(cue.volume) }}</span>
         </div>
         <label>{{ t('insp.trim') }}</label>
         <div class="slider">
           <input type="range" min="-24" max="12" step="0.5" v-model.number="cue.trim" @dblclick="cue.trim = 0" />
-          <span class="val">{{ dbLabel(cue.trim) }}</span>
+          <span class="val">{{ formatDb(cue.trim) }}</span>
         </div>
         <label>{{ t('insp.pan') }}</label>
         <div class="slider">
@@ -122,11 +121,7 @@ function sortSlices() {
         </div>
         <template v-if="cue.type === 'audio'">
           <label>{{ t('insp.output') }}</label>
-          <select v-model="cue.bus">
-            <option value="auto">{{ t('insp.outputAuto') }}</option>
-            <option value="queue">{{ t('bus.queue') }}</option>
-            <option value="cart">{{ t('bus.cart') }}</option>
-          </select>
+          <BusSelect v-model="cue.bus" :auto-label="t('insp.outputAuto')" />
         </template>
         <label>{{ t('insp.transition') }}</label>
         <select v-model="cue.transition">

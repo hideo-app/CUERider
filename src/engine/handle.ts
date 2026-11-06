@@ -6,7 +6,6 @@ export interface Handle {
   readonly paused: boolean
   start(): Promise<void>
   stop(fade: number): void
-  fadeTo(gain: number, duration: number, stopWhenDone: boolean): void
   pause(): void
   resume(): void
   /** optional: jump to a position in seconds (media only) */
@@ -138,7 +137,6 @@ export class TimerHandle implements Handle {
   stop() {
     this.finish()
   }
-  fadeTo() {}
   pause() {
     this.timer.pause()
   }
