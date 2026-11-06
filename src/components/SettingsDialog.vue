@@ -72,14 +72,15 @@ function channelOptions(r: NativeRouting) {
   if (!r.outMono && r.outStart % 2) out.unshift({ value: 's' + r.outStart, label: t('settings.channelsPair', { a: r.outStart + 1, b: r.outStart + 2 }) })
   return out
 }
-function statusOf(id: EngineBusId): string {
+/** device status of a bus, one fact per line */
+function statusOf(id: EngineBusId): string[] {
   const d = native.info.status.find((x) => x.buses.includes(id))
-  if (!d) return ''
-  if (!d.ok) return t('settings.deviceError', { error: d.error })
-  const parts = [t('settings.deviceStatus', { rate: d.rate / 1000, frames: d.bufferFrames, out: d.latencyMs.toFixed(1) })]
+  if (!d) return []
+  if (!d.ok) return [t('settings.deviceError', { error: d.error })]
+  const lines = [t('settings.deviceStatus', { rate: d.rate / 1000, frames: d.bufferFrames }), t('settings.outLatency', { out: d.latencyMs.toFixed(1) })]
   const go = native.info.startLatency[id]
-  if (go) parts.push(t('settings.goLatency', { ms: go.toFixed(1) }))
-  return parts.join(' · ')
+  if (go) lines.push(t('settings.goLatency', { ms: go.toFixed(1) }))
+  return lines
 }
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
 
@@ -213,7 +214,9 @@ function onToggle(sec: Section, e: Event) {
             <span v-else class="muted small">—</span>
             <span class="muted small bus-info">
               <span>{{ busHint(id) }}</span>
-              <span v-if="nativeOn && statusOf(id)" class="mono">{{ statusOf(id) }}</span>
+              <template v-if="nativeOn">
+                <span v-for="line in statusOf(id)" :key="line" class="mono">{{ line }}</span>
+              </template>
             </span>
           </template>
         </div>
@@ -231,7 +234,7 @@ function onToggle(sec: Section, e: Event) {
             <input type="range" min="-40" max="10" step="0.5" v-model.number="s.audition.volume" @dblclick="s.audition.volume = 0" />
             <span class="mono small">{{ s.audition.volume.toFixed(1) }} dB</span>
           </div>
-          <span v-if="nativeOn && statusOf('audition')" class="muted small mono">{{ statusOf('audition') }}</span>
+          <span v-if="nativeOn && statusOf('audition').length" class="muted small mono">{{ statusOf('audition').join(' · ') }}</span>
           <span class="muted small">{{ t('audition.hint') }}</span>
         </div>
       </details>
@@ -472,14 +475,16 @@ details > :not(summary) {
 .engine .hint {
   flex-basis: 100%;
 }
+/* device picker + channels: the picker takes what is left, long names are cut */
 .native-dev {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px;
   gap: 8px;
   min-width: 0;
 }
 .native-dev .chan {
-  flex-shrink: 0;
-  width: 92px;
+  width: 100%;
+  min-width: 0;
 }
 .audition-row .native-dev {
   flex: 1;
@@ -489,13 +494,28 @@ details > :not(summary) {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 /* outputs: one row per bus */
 .buses {
   display: grid;
-  grid-template-columns: minmax(180px, 220px) minmax(240px, 1fr) minmax(0, 1fr);
+  /* fixed name and device columns, so every row lines up; the info column wraps */
+  grid-template-columns: 200px 340px minmax(0, 1fr);
   gap: 8px 12px;
   align-items: center;
+}
+/* narrow window: the info goes under the device */
+@media (max-width: 780px) {
+  .buses {
+    grid-template-columns: 160px minmax(0, 1fr);
+  }
+  .buses .th:nth-child(3) {
+    display: none;
+  }
+  .bus-info {
+    grid-column: 2;
+  }
 }
 .th {
   font-size: 11px;
