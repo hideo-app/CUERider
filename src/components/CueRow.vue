@@ -8,6 +8,7 @@ import type { Cue } from '../types'
 import { hasTarget, isGroupCue, isMediaCue, mediaLength } from '../types'
 import { formatTime, parseTime } from '../utils/format'
 import { TYPE_ICON } from '../utils/cueIcons'
+import { canHold, describeMidi } from '../engine/midi'
 import { t, type MessageKey } from '../i18n'
 
 const props = defineProps<{
@@ -40,19 +41,21 @@ const duration = computed(() => {
     return c.playCount > 1 ? once * c.playCount : once
   }
   if (c.type === 'fade' || c.type === 'wait' || c.type === 'text') return c.duration
+  if (c.type === 'midi' && c.hold && canHold(c.kind)) return c.duration
   if (c.type === 'stop') return c.fadeTime
   return 0
 })
 
 const infinite = computed(() => {
   const c = props.cue
-  return (isMediaCue(c) && (c.playCount === 0 || c.slices.some((s) => s.playCount < 0) || c.firstSlicePlayCount < 0)) || (c.type === 'text' && c.duration === 0)
+  return (isMediaCue(c) && (c.playCount === 0 || c.slices.some((s) => s.playCount < 0) || c.firstSlicePlayCount < 0)) || (c.type === 'text' && c.duration === 0) || (c.type === 'midi' && c.hold && canHold(c.kind) && c.duration === 0)
 })
 
 const targetText = computed(() => {
   const c = props.cue
   if (isMediaCue(c)) return c.fileName || '⚠ ' + t('list.noFile')
   if (c.type === 'text') return c.text.split('\n')[0]
+  if (c.type === 'midi') return describeMidi(c) + (c.hold && canHold(c.kind) ? ' · ⇥' : '')
   if (c.type === 'network') return c.protocol === 'osc' ? `${c.host}:${c.port} ${c.address} ${c.args}` : `${c.method} ${c.url}`
   if (isGroupCue(c)) return t(`group.mode.${c.mode}` as MessageKey)
   if (hasTarget(c)) {
@@ -107,7 +110,7 @@ const FIELDS: InlineField[] = ['number', 'name', 'preWait', 'duration', 'postWai
 function canEditField(f: InlineField): boolean {
   const c = props.cue
   if (!props.editable) return false
-  if (f === 'duration') return c.type === 'wait' || c.type === 'fade' || c.type === 'text'
+  if (f === 'duration') return c.type === 'wait' || c.type === 'fade' || c.type === 'text' || (c.type === 'midi' && c.hold)
   if (f === 'postWait') return c.continueMode === 'auto-continue' && show.activeList.kind === 'list'
   return true
 }

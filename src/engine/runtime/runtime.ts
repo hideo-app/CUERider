@@ -58,6 +58,8 @@ export interface RuntimeDeps {
   setTarget(id: string, target: string): void
   setPlayhead(list: CueList, id: string): void
   sendNetwork(cue: Cue): void
+  /** MIDI cue: its message ('on') or the matching release of a held Note On / CC ('off') */
+  sendMidi?(cue: Cue, phase: 'on' | 'off'): void
   /** a top-level list cue finished playing (auto-remove) */
   played(cue: Cue): void
   notify(msg: string, cue?: Cue): void
@@ -362,6 +364,12 @@ export class Runtime {
       case 'network':
         this.d.sendNetwork(cue)
         return null
+      case 'midi': {
+        this.d.sendMidi?.(cue, 'on')
+        if (!cue.hold || (cue.kind !== 'noteOn' && cue.kind !== 'cc')) return null
+        // held: running until stopped / its duration, then the "off" goes out
+        return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity, () => this.d.sendMidi?.(cue, 'off'))
+      }
       case 'memo':
         return null
     }

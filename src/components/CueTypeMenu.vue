@@ -29,7 +29,7 @@ const SECTIONS: { title: MessageKey; items: { type: CueType; key?: string }[] }[
     title: 'menu.control',
     items: [{ type: 'fade', key: '7' }, { type: 'start' }, { type: 'stop' }, { type: 'pause' }, { type: 'load' }, { type: 'reset' }, { type: 'devamp' }, { type: 'goto' }, { type: 'target' }, { type: 'arm' }, { type: 'disarm' }],
   },
-  { title: 'menu.network', items: [{ type: 'network', key: '8' }] },
+  { title: 'menu.network', items: [{ type: 'network', key: '8' }, { type: 'midi' }] },
 ]
 
 function pick(type: CueType) {

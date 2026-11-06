@@ -3,7 +3,8 @@
  * optional workspace GO / Stop all / Pause all from MIDI; "learn" captures the next message.
  */
 import { reactive, watch } from 'vue'
-import type { MidiKind, MidiTrigger } from '../types'
+import type { MidiKind, MidiOutCue, MidiTrigger } from '../types'
+import { t } from '../i18n'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
 
@@ -19,6 +20,7 @@ export const midiState = reactive({
   ready: false,
   error: '',
   inputs: [] as { id: string; name: string }[],
+  outputs: [] as { id: string; name: string }[],
   last: '',
   learning: false,
 })
@@ -62,6 +64,26 @@ export function midiMatches(t: MidiTrigger, m: MidiMessage): boolean {
   }
 }
 
+const clamp7 = (n: number) => Math.max(0, Math.min(127, Math.round(n) || 0))
+const status = (kind: MidiOutCue['kind'], channel: number) =>
+  ({ noteOff: 0x80, noteOn: 0x90, cc: 0xb0, pc: 0xc0 })[kind] | (Math.max(1, Math.min(16, Math.round(channel) || 1)) - 1)
+
+/** bytes of a MIDI cue's message; `off` = the message that undoes a held Note On / CC */
+export function midiCueBytes(c: Pick<MidiOutCue, 'kind' | 'channel' | 'data1' | 'data2'>, off = false): number[] {
+  if (off) {
+    if (c.kind === 'noteOn') return [status('noteOff', c.channel), clamp7(c.data1), 0]
+    if (c.kind === 'cc') return [status('cc', c.channel), clamp7(c.data1), 0]
+    return []
+  }
+  if (c.kind === 'pc') return [status('pc', c.channel), clamp7(c.data1)]
+  return [status(c.kind, c.channel), clamp7(c.data1), clamp7(c.data2)]
+}
+
+/** only Note On and CC have an "off" to send when a held cue stops */
+export function canHold(kind: MidiOutCue['kind']): boolean {
+  return kind === 'noteOn' || kind === 'cc'
+}
+
 export function describeMidi(m: MidiMessage): string {
   const k = { noteOn: 'Note On', noteOff: 'Note Off', cc: 'CC', pc: 'Program' }[m.kind]
   return `${k} ch${m.channel} ${m.data1}${m.kind === 'pc' ? '' : ' / ' + m.data2}`
@@ -91,6 +113,46 @@ export function applyLearned(t: MidiTrigger, m: MidiMessage) {
   t.data1 = m.data1
   t.data2Op = m.kind === 'cc' ? 'eq' : 'any'
   t.data2 = m.data2
+}
+
+let accessPromise: Promise<MIDIAccess> | null = null
+
+function listPorts() {
+  if (!access) return
+  midiState.inputs = []
+  midiState.outputs = []
+  access.inputs.forEach((i) => midiState.inputs.push({ id: i.id, name: i.name ?? i.id }))
+  access.outputs.forEach((o) => midiState.outputs.push({ id: o.id, name: o.name ?? o.id }))
+}
+
+/** Web MIDI access, requested once (inputs and outputs share it) */
+export async function getMidiAccess(): Promise<MIDIAccess> {
+  if (access) return access
+  if (!midiState.supported) throw new Error(t('settings.midiUnsupported'))
+  accessPromise ??= navigator.requestMIDIAccess({ sysex: false })
+  try {
+    access = await accessPromise
+  } catch (e) {
+    accessPromise = null
+    midiState.error = String((e as Error).message ?? e)
+    throw e
+  }
+  midiState.ready = true
+  midiState.error = ''
+  listPorts()
+  // ports plugged in / out later (also when MIDI input triggers are off)
+  access.addEventListener('statechange', listPorts)
+  return access
+}
+
+/** sends bytes to an output ('' = the first one) */
+export async function sendMidiBytes(outputId: string, bytes: number[]): Promise<void> {
+  if (!bytes.length) return
+  const a = await getMidiAccess()
+  let out: MIDIOutput | undefined = outputId ? a.outputs.get(outputId) : undefined
+  if (!out) a.outputs.forEach((o) => (out ??= outputId ? undefined : o))
+  if (!out) throw new Error(outputId ? t('midiOut.portMissing') : t('midiOut.noPorts'))
+  out.send(bytes)
 }
 
 export function startMidi(show: ReturnType<typeof useShowStore>, transport: ReturnType<typeof useTransportStore>) {
@@ -123,23 +185,22 @@ export function startMidi(show: ReturnType<typeof useShowStore>, transport: Retu
 
   function bind() {
     if (!access) return
-    midiState.inputs = []
+    listPorts()
     access.inputs.forEach((input) => {
-      midiState.inputs.push({ id: input.id, name: input.name ?? input.id })
       input.onmidimessage = (ev) => onMessage(ev as MIDIMessageEvent, input.id)
     })
   }
 
+  let bound = false
   async function open() {
-    if (access) return
+    if (bound) return
     try {
-      access = await navigator.requestMIDIAccess({ sysex: false })
-      midiState.ready = true
-      midiState.error = ''
+      await getMidiAccess()
+      bound = true
       bind()
-      access.onstatechange = () => bind()
-    } catch (e) {
-      midiState.error = String((e as Error).message ?? e)
+      access!.onstatechange = () => bind()
+    } catch {
+      /* midiState.error is set */
     }
   }
 

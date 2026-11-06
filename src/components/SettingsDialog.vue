@@ -11,11 +11,25 @@ import DevicePicker from './DevicePicker.vue'
 import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
-import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../engine/midi'
+import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
 import { BUS_IDS, type BusId, type MidiTrigger } from '../types'
 
 const emit = defineEmits<{ close: []; open: [dialog: 'relink' | 'collect'] }>()
 const show = useShowStore()
+/** "Test": middle C on channel 1 for half a second on the default MIDI output */
+async function testMidiOut() {
+  const id = s.value.midi.outputId
+  try {
+    await sendMidiBytes(id, [0x90, 60, 100])
+    setTimeout(() => sendMidiBytes(id, [0x80, 60, 0]).catch(() => {}), 500)
+    const port = id ? midiState.outputs.find((o) => o.id === id) : midiState.outputs[0]
+    show.lastInfo = t('midiOut.testSent', { name: port?.name ?? '' })
+  } catch (e) {
+    show.lastError = String((e as Error).message ?? e)
+  }
+}
+getMidiAccess().catch(() => {})
+
 async function openBackups() {
   try {
     await openBackupFolder()
@@ -217,6 +231,14 @@ function onToggle(sec: Section, e: Event) {
                 {{ !midiState.supported ? t('settings.midiUnsupported') : midiState.error ? midiState.error : t('settings.midiInputs', { n: midiState.inputs.length }) }}
                 <template v-if="midiState.last"> · {{ t('settings.midiLast') }}: <span class="mono">{{ midiState.last }}</span></template>
               </span>
+              <div class="midi-out">
+                <span>{{ t('midiOut.defaultOutput') }}</span>
+                <select v-model="s.midi.outputId" :disabled="!midiState.supported">
+                  <option value="">{{ t('midiOut.defaultNone') }}</option>
+                  <option v-for="o in midiState.outputs" :key="o.id" :value="o.id">{{ o.name }}</option>
+                </select>
+                <button class="small-btn" :disabled="!midiState.supported" @click="testMidiOut">{{ t('midiOut.test') }}</button>
+              </div>
               <div v-if="s.midi.enabled" class="midi-ws">
                 <template v-for="k in (['go', 'stop', 'pause'] as const)" :key="k">
                   <span>{{ t(`settings.midi.${k}`) }}</span>
@@ -432,6 +454,12 @@ details > :not(summary) {
   border-radius: 4px;
   padding: 3px 6px;
   user-select: all;
+}
+.midi-out {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
 }
 .midi-ws {
   display: grid;

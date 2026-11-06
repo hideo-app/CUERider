@@ -40,6 +40,8 @@ let played: string[]
 let previews: Record<string, boolean>
 /** as-run events: "+A" on air, "-A" ended, "-A!" stopped */
 let onAir: string[]
+/** MIDI cue sends: "on:name" / "off:name" */
+let midiSent: string[]
 let rt: Runtime
 let currentSettings: ReturnType<typeof defaultSettings>
 const settings = () => currentSettings
@@ -54,6 +56,7 @@ function setup(cues: Cue[], cart: Cue[] = []) {
   played = []
   previews = {}
   onAir = []
+  midiSent = []
   handles = new Map()
   currentSettings = { ...defaultSettings(), transition: 'overlap' }
   const settings = currentSettings
@@ -63,6 +66,7 @@ function setup(cues: Cue[], cart: Cue[] = []) {
     isArmed: (c) => c.armed,
     targetOf: (c) => ('targetId' in c ? c.targetId : ''),
     settings: () => settings,
+    sendMidi: (cue, phase) => midiSent.push(`${phase}:${cue.name}`),
     onAir: (inst) => onAir.push('+' + inst.name),
     offAir: (inst, stopped) => onAir.push('-' + inst.name + (stopped ? '!' : '')),
     createHandle: (cue, iid, opts) => {
@@ -103,6 +107,32 @@ describe('preview', () => {
     rt.trigger(l.cues[1], 'go')
     await advance(10)
     expect(previews).toEqual({ A: true, B: true, C: false })
+  })
+})
+
+describe('MIDI cues', () => {
+  it('send once, or hold and send the release on stop / after the duration', async () => {
+    const l = setup([
+      make('midi', 'M', { kind: 'pc' }),
+      make('midi', 'H', { kind: 'noteOn', hold: true, duration: 0 }),
+      make('midi', 'T', { kind: 'cc', hold: true, duration: 2 }),
+      make('midi', 'N', { kind: 'pc', hold: true }),
+    ])
+    expect(rt.trigger(l.cues[0], 'go')).not.toBeNull()
+    const h = rt.trigger(l.cues[1], 'go')!
+    rt.trigger(l.cues[2], 'go')
+    rt.trigger(l.cues[3], 'go')
+    await advance(10)
+    expect(midiSent).toEqual(['on:M', 'on:H', 'on:T', 'on:N'])
+    // a held cue keeps running until stopped (panic included)
+    expect(rt.instances.map((i) => i.name).sort()).toEqual(['H', 'T'])
+    await advance(2100)
+    expect(midiSent).toContain('off:T')
+    rt.panic(0)
+    await advance(10)
+    expect(midiSent.filter((m) => m.startsWith('off'))).toEqual(['off:T', 'off:H'])
+    expect(rt.instances).toEqual([])
+    expect(h).toBeTruthy()
   })
 })
 

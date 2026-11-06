@@ -46,6 +46,7 @@ export const CUE_TYPES = [
   'wait',
   'memo',
   'network',
+  'midi',
 ] as const
 
 export type CueType = (typeof CUE_TYPES)[number]
@@ -330,9 +331,32 @@ export interface NetworkCue extends CueBase {
   body: string
 }
 
+/** MIDI message sent by a MIDI cue */
+export type MidiOutKind = 'noteOn' | 'noteOff' | 'cc' | 'pc'
+
+export interface MidiOutCue extends CueBase {
+  type: 'midi'
+  /** '' = the workspace default MIDI output */
+  outputId: string
+  kind: MidiOutKind
+  /** 1–16 */
+  channel: number
+  /** note / controller / program 0–127 */
+  data1: number
+  /** velocity / value 0–127 */
+  data2: number
+  /**
+   * Note On / CC only: the cue stays running and sends the matching "off" (Note Off,
+   * CC 0) when it is stopped, panicked or its duration ends (e.g. mixer fader start)
+   */
+  hold: boolean
+  /** with hold: seconds, 0 = until stopped */
+  duration: number
+}
+
 export type TransportCue = StartCue | StopCue | PauseCue | LoadCue | ResetCue | DevampCue | GotoCue | TargetChangeCue | ArmCue | DisarmCue
 
-export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue
+export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue | MidiOutCue
 export type MediaCue = AudioCue | VideoCue
 /** cues shown on the video outputs */
 export type VisualCue = VideoCue | TextCue
@@ -363,6 +387,8 @@ export interface MidiSettings {
   enabled: boolean
   /** '' = all inputs */
   inputId: string
+  /** default output of MIDI cues; '' = the first one available */
+  outputId: string
   /** optional workspace-level MIDI controls */
   go: MidiTrigger
   stop: MidiTrigger

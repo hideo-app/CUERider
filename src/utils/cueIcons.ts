@@ -19,4 +19,5 @@ export const TYPE_ICON: Record<CueType, string> = {
   wait: '⏱',
   memo: '✎',
   network: '⇄',
+  midi: '🎛',
 }

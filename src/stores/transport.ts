@@ -15,6 +15,7 @@ import { isSkipped, locate, playheadAfterGo, walk } from '../model/tree'
 import { useShowStore } from './show'
 import { TextProxy } from '../engine/textProxy'
 import { sendNetworkCue } from '../engine/oscControl'
+import { midiCueBytes, sendMidiBytes } from '../engine/midi'
 import { t, type MessageKey } from '../i18n'
 
 export type { Instance as RunningCue } from '../engine/runtime/runtime'
@@ -175,6 +176,12 @@ export const useTransportStore = defineStore('transport', () => {
     },
     sendNetwork: (cue) => {
       if (cue.type === 'network') sendNetworkCue(cue).catch((e) => notify(cueMsg(cue, String((e as Error).message ?? e))))
+    },
+    sendMidi: (cue, phase) => {
+      if (cue.type !== 'midi') return
+      sendMidiBytes(cue.outputId || settings.value.midi.outputId, midiCueBytes(cue, phase === 'off')).catch((e) =>
+        notify(cueMsg(cue, String((e as Error).message ?? e))),
+      )
     },
     played: (cue) => {
       if (settings.value.autoRemovePlayed && showStore.listOfCue(cue.id)?.kind === 'list') showStore.removeCue(cue.id)

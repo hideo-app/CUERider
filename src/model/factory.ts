@@ -32,7 +32,7 @@ export function defaultSettings(): ShowSettings {
     videoTarget: 'window',
     videoBus: 'auto',
     osc: { enabled: true, port: 53000, passcode: '' },
-    midi: { enabled: true, inputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
+    midi: { enabled: true, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
   }
 }
 
@@ -137,6 +137,8 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
       return { ...base, type }
     case 'network':
       return { ...base, type, protocol: 'osc', host: '127.0.0.1', port: 53000, address: '/go', args: '', url: 'http://', method: 'GET', body: '' }
+    case 'midi':
+      return { ...base, type, outputId: '', kind: 'noteOn', channel: 1, data1: 60, data2: 127, hold: false, duration: 0 }
   }
 }
 

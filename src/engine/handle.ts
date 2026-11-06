@@ -103,9 +103,13 @@ export class TimerHandle implements Handle {
   private timer: Timer
   onEnded?: () => void
   private ended = false
+  /** runs once when the timer ends or is stopped (e.g. a held MIDI cue sends its "off") */
+  private onFinish?: () => void
 
-  constructor(duration: number) {
+  /** `duration`: seconds; Infinity = runs until stopped */
+  constructor(duration: number, onFinish?: () => void) {
     this.timer = new Timer(duration, () => this.finish())
+    this.onFinish = onFinish
   }
 
   get elapsed() {
@@ -131,6 +135,7 @@ export class TimerHandle implements Handle {
     if (this.ended) return
     this.ended = true
     this.timer.cancel()
+    this.onFinish?.()
     this.onEnded?.()
   }
 
