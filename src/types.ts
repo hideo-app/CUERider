@@ -156,8 +156,12 @@ export interface MediaCueFields {
   fileDuration: number
   /** -1 left … 0 centre … 1 right */
   pan: number
-  /** 'auto' = the default bus of the cue's list (CueList.bus) */
-  bus: BusId | 'auto'
+  /**
+   * 'auto' = the default bus of the cue's list (CueList.bus); for a video shown in
+   * OBS, 'auto' = 'embed'. 'embed' (videos on OBS only) = the sound stays in the OBS
+   * Browser Source, mixed by OBS.
+   */
+  bus: BusId | 'auto' | 'embed'
   /** 'default' = use the show setting */
   transition: TransitionMode | 'default'
   /** seconds; 0 = use the show setting */

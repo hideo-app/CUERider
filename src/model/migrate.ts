@@ -35,7 +35,7 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
   const base = createCue(type, String(raw.number ?? ''), names.cueName)
   const c = fill(base, raw) as Cue & Raw
   c.type = type
-  if ('bus' in c && c.bus !== 'auto' && !isBusId(c.bus)) c.bus = 'auto'
+  if ('bus' in c && c.bus !== 'auto' && c.bus !== 'embed' && !isBusId(c.bus)) c.bus = 'auto'
 
   // ---- v1 → v2 field renames ----
   if (typeof raw.hotkey === 'string' && !(isObj(raw.triggers) && raw.triggers.hotkey)) c.triggers.hotkey = raw.hotkey

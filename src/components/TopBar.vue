@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import { t, intlLocale } from '../i18n'
 import { useTransportStore } from '../stores/transport'
-import { openOutputWindow } from '../platform'
+import { videoBridge } from '../engine/videoBridge'
 import LevelMeter from './LevelMeter.vue'
 
 const emit = defineEmits<{ settings: [] }>()
@@ -77,7 +77,7 @@ function go() {
         <button class="icon" @click="show.open()" :title="t('top.open') + ' (Ctrl+O)'">{{ t('top.open') }}</button>
         <button class="icon" @click="show.save()" :title="t('top.save') + ' (Ctrl+S)'">{{ t('top.save') }}{{ show.dirty ? ' •' : '' }}</button>
         <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + ' (Ctrl+Shift+S)'">{{ t('top.saveAs') }}…</button>
-        <button class="icon" @click="openOutputWindow()" :title="t('top.outputTitle')">{{ t('top.output') }}</button>
+        <button class="icon" @click="videoBridge().openWindow()" :title="t('top.outputTitle')">{{ t('top.output') }}</button>
         <button class="icon" @click="emit('settings')" :title="t('settings.title')">⚙</button>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
-import type { TextStyle, VideoFit, VideoTarget } from '../types'
+import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
+import type { MediaVoice } from './mediaVoice'
 import { isTauri, openOutputWindow, tauriInvoke } from '../platform'
 import { t } from '../i18n'
 
@@ -14,8 +15,12 @@ export type OutputVoiceOptions = Omit<VoiceOptions, 'url'>
 
 type Targeted = { target: VideoTarget; iid: string }
 
+/** where the output page plays a video's sound: a bus (its device), OBS' own mixer, or muted */
+export type VideoAudio = BusId | 'embed' | 'none'
+export type BusOutputs = Partial<Record<BusId, { sinkId: string; volumeDb: number }>>
+
 export type ToOutput =
-  | ({ t: 'play'; file: string; opts: OutputVoiceOptions; fit: VideoFit; holdLastFrame: boolean; opacity: number } & Targeted)
+  | ({ t: 'play'; file: string; opts: OutputVoiceOptions; fit: VideoFit; holdLastFrame: boolean; opacity: number; audio: VideoAudio } & Targeted)
   | ({ t: 'fadeSpec'; spec: FadeSpec } & Targeted)
   | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
@@ -27,8 +32,8 @@ export type ToOutput =
   | { t: 'clear' }
   | { t: 'ping' }
   | { t: 'identify'; text: string }
-  /** audio routing for the video sound (output device = queue bus device) */
-  | { t: 'bus'; sinkId: string; volumeDb: number }
+  /** device + volume of every bus, for the sound of videos in the output window */
+  | { t: 'buses'; buses: BusOutputs }
 
 export type FromOutput =
   | { t: 'ready'; target: VideoTarget }
@@ -49,7 +54,7 @@ class VideoBridge {
   private ws: WebSocket | null = null
   private proxies = new Map<string, VideoProxy>()
   private waiters: Record<VideoTarget, (() => void)[]> = { window: [], obs: [] }
-  private lastBus: ToOutput | null = null
+  private lastBuses: ToOutput | null = null
   ready: Record<VideoTarget, boolean> = { window: false, obs: false }
   /** port of the local server for OBS (0 = not available) */
   obsPort = 0
@@ -106,7 +111,7 @@ class VideoBridge {
       case 'ready':
         this.ready[m.target] = true
         this.waiters[m.target].splice(0).forEach((f) => f())
-        if (this.lastBus) this.post(this.lastBus)
+        if (this.lastBuses) this.post(this.lastBuses)
         this.onStatus?.()
         break
       case 'closed':
@@ -137,7 +142,7 @@ class VideoBridge {
 
   /** send to every output; each one ignores messages for the other target */
   post(m: ToOutput) {
-    if (m.t === 'bus') this.lastBus = m
+    if (m.t === 'buses') this.lastBuses = m
     // messages often carry Vue reactive proxies (cue.slices, text style, …), which
     // BroadcastChannel cannot structured-clone → send plain JSON data instead
     const json = JSON.stringify(m)
@@ -147,9 +152,8 @@ class VideoBridge {
 
   /** make sure the output for `target` is listening; resolves false on timeout */
   async ensureOutput(target: VideoTarget): Promise<boolean> {
-    // Tauri: the output window may be loaded but hidden → always show it.
-    // Browser: an output tab/window may already be listening → only open if nobody answered.
-    if (target === 'window' && (isTauri || !this.ready.window)) await openOutputWindow()
+    // the output window is never opened by a cue: the operator opens it (Output button).
+    // A hidden output window does not answer, so it counts as not available.
     if (this.ready[target]) return true
     return new Promise<boolean>((resolve) => {
       const ok = () => {
@@ -165,7 +169,7 @@ class VideoBridge {
           this.waiters[target] = this.waiters[target].filter((f) => f !== ok)
           resolve(this.ready[target])
         },
-        target === 'window' ? 6000 : 1500,
+        1500,
       )
     })
   }
@@ -174,6 +178,12 @@ class VideoBridge {
   async requireOutput(target: VideoTarget): Promise<void> {
     if (await this.ensureOutput(target)) return
     throw new Error(target === 'obs' ? t('err.obsNotConnected', { url: this.obsUrl || OBS_FALLBACK_URL }) : t('err.outputUnavailable'))
+  }
+
+  /** show the output window (Output button) and let it announce itself */
+  async openWindow() {
+    await openOutputWindow()
+    this.post({ t: 'ping' })
   }
 
   register(p: VideoProxy) {
@@ -199,6 +209,9 @@ export class VideoProxy implements Handle {
   private fit: VideoFit
   private hold: boolean
   private opacity: number
+  private audio: VideoAudio
+  /** OBS video with its sound on a bus: the sound plays here, the OBS video is muted */
+  private companion: MediaVoice | null
   private devampCb: (() => void) | null = null
   private _elapsed = 0
   private _duration = 0
@@ -208,8 +221,21 @@ export class VideoProxy implements Handle {
   onEnded?: () => void
   onError?: (msg: string) => void
 
-  constructor(iid: string, target: VideoTarget, file: string, opts: OutputVoiceOptions, fit: VideoFit, holdLastFrame: boolean, knownDuration: number, opacity = 1) {
+  constructor(
+    iid: string,
+    target: VideoTarget,
+    file: string,
+    opts: OutputVoiceOptions,
+    fit: VideoFit,
+    holdLastFrame: boolean,
+    knownDuration: number,
+    opacity = 1,
+    audio: VideoAudio = 'embed',
+    companion: MediaVoice | null = null,
+  ) {
     this.iid = iid
+    this.audio = companion ? 'none' : audio
+    this.companion = companion
     this.target = target
     this.file = file
     this.opts = opts
@@ -251,11 +277,17 @@ export class VideoProxy implements Handle {
       b.unregister(this.iid)
       throw e
     }
-    this.send({ t: 'play', file: this.file, opts: this.opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity })
+    this.send({ t: 'play', file: this.file, opts: this.opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio })
+    this.companion?.start().catch((e) => this.onError?.(String((e as Error).message ?? e)))
+  }
+
+  get levelDb() {
+    return this.companion?.levelDb ?? this.opts.volumeDb
   }
 
   stop(fade: number) {
     if (this.finished) return
+    this.companion?.stop(fade)
     this.send({ t: 'stop', fade })
     // safety: if the output doesn't answer, end locally
     setTimeout(() => this.remoteEnded(), fade * 1000 + 1500)
@@ -263,14 +295,19 @@ export class VideoProxy implements Handle {
 
   fade(spec: FadeSpec) {
     this.send({ t: 'fadeSpec', spec })
+    // the companion follows level / pan / rate; opacity is the video's alone
+    if (this.companion && (spec.level !== undefined || spec.pan !== undefined || spec.rate !== undefined))
+      this.companion.fade({ ...spec, opacity: undefined, stopWhenDone: false })
   }
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
     this.devampCb = onSliceEnd ?? null
+    this.companion?.devamp(mode)
     this.send({ t: 'devamp', mode })
   }
 
   duck(gain: number, seconds: number) {
+    this.companion?.duck(gain, seconds)
     this.send({ t: 'duck', gain, seconds })
   }
 
@@ -283,18 +320,21 @@ export class VideoProxy implements Handle {
   pause() {
     this._elapsed = this.elapsed
     this._paused = true
+    this.companion?.pause()
     this.send({ t: 'pause' })
   }
 
   resume() {
     this._paused = false
     this.lastUpdate = performance.now()
+    this.companion?.resume()
     this.send({ t: 'resume' })
   }
 
   seek(time: number) {
     this._elapsed = Math.max(0, time)
     this.lastUpdate = performance.now()
+    this.companion?.seek(time)
     this.send({ t: 'seek', time })
   }
 
@@ -303,6 +343,11 @@ export class VideoProxy implements Handle {
   remoteEnded() {
     if (this.finished) return
     this.finished = true
+    // the video drives the end: its sound must not outlive it
+    if (this.companion) {
+      this.companion.onEnded = undefined
+      this.companion.stop(0)
+    }
     videoBridge().unregister(this.iid)
     this.onEnded?.()
   }

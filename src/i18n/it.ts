@@ -193,11 +193,14 @@ export default {
   'err.mediaLoad': 'Impossibile caricare il media',
   'err.playback': 'Errore di riproduzione',
   'err.obsNotConnected': 'fonte OBS non connessa. In OBS aggiungi una "Fonte browser" con URL {url}',
-  'err.outputUnavailable': 'finestra output non disponibile',
+  'err.outputUnavailable': 'finestra output non aperta: aprila con il pulsante Output',
 
   // app / output
   'app.dropHint': 'Rilascia per aggiungere le cue',
   'output.enableAudio': 'Clicca per abilitare l’audio dell’output',
+  'output.obsBadge': 'CueRider · uscita OBS (sfondo trasparente, aggiungila come Sorgente browser in OBS)',
+  'output.obsConnected': 'connessa',
+  'output.obsWaiting': 'in attesa di CueRider…',
   'output.window': 'Finestra output',
 
   // ---- QLab model (phase 1-2) ----
@@ -281,6 +284,9 @@ export default {
   'insp.trim': 'Trim',
   'insp.opacity': 'Opacità',
   'insp.output': 'Uscita',
+  'insp.outputAutoObs': 'Automatica (incorporato in OBS)',
+  'insp.outputEmbed': 'Incorporato in OBS (mixer di OBS)',
+  'insp.outputObsBusHint': 'Il video resta su OBS senza audio; il suono esce dal bus scelto, in parallelo (possibile leggero disallineamento).',
   'insp.outputAuto': 'Automatica (uscita predefinita della lista)',
   'insp.targetOverridden': 'Target cambiato temporaneamente da una cue Target (Reset per ripristinare)',
   'trig.onRelease': 'Al rilascio del tasto agisce come secondo trigger (tieni premuto per suonare)',

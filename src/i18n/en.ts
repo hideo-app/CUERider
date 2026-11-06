@@ -195,11 +195,14 @@ const en: Record<keyof typeof it, string> = {
   'err.mediaLoad': 'Cannot load the media file',
   'err.playback': 'Playback error',
   'err.obsNotConnected': 'OBS source not connected. In OBS add a "Browser source" with URL {url}',
-  'err.outputUnavailable': 'output window not available',
+  'err.outputUnavailable': 'output window not open: open it with the Output button',
 
   // app / output
   'app.dropHint': 'Drop to add cues',
   'output.enableAudio': 'Click to enable output audio',
+  'output.obsBadge': 'CueRider · OBS output (transparent background, add it as a Browser Source in OBS)',
+  'output.obsConnected': 'connected',
+  'output.obsWaiting': 'waiting for CueRider…',
   'output.window': 'Output window',
 
   // ---- QLab model (phase 1-2) ----
@@ -283,6 +286,9 @@ const en: Record<keyof typeof it, string> = {
   'insp.trim': 'Trim',
   'insp.opacity': 'Opacity',
   'insp.output': 'Output',
+  'insp.outputAutoObs': 'Automatic (embedded in OBS)',
+  'insp.outputEmbed': 'Embedded in OBS (OBS mixer)',
+  'insp.outputObsBusHint': 'The video stays on OBS without sound; the sound plays on the chosen bus, in parallel (may drift slightly).',
   'insp.outputAuto': 'Automatic (default output of the list)',
   'insp.targetOverridden': 'Target temporarily changed by a Target cue (Reset to restore)',
   'trig.onRelease': 'Releasing the key acts as a second trigger (hold to play)',

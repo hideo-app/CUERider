@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import BusSelect from '../BusSelect.vue'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import type { MediaCue } from '../../types'
 import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
@@ -13,6 +13,14 @@ import Waveform from '../Waveform.vue'
 
 const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
+
+// "embedded in OBS" only exists for videos on OBS: moving the video to the window resets it
+watch(
+  () => props.cue.type === 'video' && props.cue.target,
+  (target) => {
+    if (target === 'window' && props.cue.bus === 'embed') props.cue.bus = 'auto'
+  },
+)
 
 const effectiveTransition = computed(() => (props.cue.transition !== 'default' ? props.cue.transition : show.show.settings.transition))
 const fileEnd = computed(() => mediaEnd(props.cue))
@@ -119,10 +127,15 @@ function sortSlices() {
           <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
           <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
         </div>
-        <template v-if="cue.type === 'audio'">
-          <label>{{ t('insp.output') }}</label>
-          <BusSelect v-model="cue.bus" :auto-label="t('insp.outputAuto')" />
-        </template>
+        <label>{{ t('insp.output') }}</label>
+        <div class="out-col">
+          <BusSelect
+            v-model="cue.bus"
+            :auto-label="cue.type === 'video' && cue.target === 'obs' ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+            :embed-label="cue.type === 'video' && cue.target === 'obs' ? t('insp.outputEmbed') : undefined"
+          />
+          <span v-if="cue.type === 'video' && cue.target === 'obs' && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
+        </div>
         <label>{{ t('insp.transition') }}</label>
         <select v-model="cue.transition">
           <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(show.show.settings.transition) }) }}</option>
@@ -161,6 +174,15 @@ function sortSlices() {
 </template>
 
 <style scoped>
+.out-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.out-col select {
+  width: 100%;
+}
 .file-row {
   display: flex;
   gap: 8px;

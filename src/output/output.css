@@ -80,6 +80,23 @@ html[data-mode='obs'] #app {
   transform: translate(calc(-50% + var(--dx, 0%)), var(--dy, 0%));
 }
 
+/* OBS page opened in a normal browser: connection status */
+.obs-badge {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(20, 22, 28, 0.85);
+  color: #ffc53d;
+  font: 600 13px system-ui, sans-serif;
+  z-index: 100000;
+  pointer-events: none;
+}
+.obs-badge.on {
+  color: #7dffb0;
+}
+
 /* the hidden attribute must win over display rules */
 .ident[hidden],
 .overlay[hidden] {

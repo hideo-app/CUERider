@@ -6,8 +6,8 @@
  */
 import { MediaVoice } from '../engine/mediaVoice'
 import type { SinkContext } from '../engine/audioEngine'
-import { VIDEO_CHANNEL, type FromOutput, type ToOutput } from '../engine/videoBridge'
-import type { TextStyle, VideoTarget } from '../types'
+import { VIDEO_CHANNEL, type BusOutputs, type FromOutput, type ToOutput, type VideoAudio } from '../engine/videoBridge'
+import type { BusId, TextStyle, VideoTarget } from '../types'
 import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
 import { ensurePlatformReady, isTauri, mediaUrl } from '../platform'
@@ -21,11 +21,24 @@ document.documentElement.dataset.mode = target
 type Send = (m: FromOutput) => void
 let post: Send = () => {}
 
+/**
+ * tell the operator window this output can play. The desktop output window exists
+ * hidden from startup: while hidden it stays silent, so cues never play into an
+ * invisible window (it is only shown with the Output button).
+ */
+async function announce() {
+  if (target === 'window' && isTauri) {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    if (!(await getCurrentWindow().isVisible())) return
+  }
+  post({ t: 'ready', target })
+}
+
 function handle(m: ToOutput) {
   if ('target' in m && m.target !== target) return
   switch (m.t) {
     case 'ping':
-      post({ t: 'ready', target })
+      void announce()
       break
     case 'play':
       play(m)
@@ -82,8 +95,8 @@ function handle(m: ToOutput) {
       ident.hidden = false
       setTimeout(() => (ident.hidden = true), 2500)
       break
-    case 'bus':
-      applyBus(m.sinkId, m.volumeDb)
+    case 'buses':
+      applyBuses(m.buses)
       break
   }
 }
@@ -92,11 +105,25 @@ function handle(m: ToOutput) {
 await ensurePlatformReady()
 
 if (target === 'obs') {
+  // opened in a normal browser (not inside OBS): the page is transparent by design,
+  // so show a small connection badge instead of an apparently broken white page
+  const badge = 'obsstudio' in window ? null : document.createElement('div')
+  if (badge) {
+    badge.className = 'obs-badge'
+    document.body.appendChild(badge)
+  }
+  const setStatus = (connected: boolean) => {
+    if (!badge) return
+    badge.classList.toggle('on', connected)
+    badge.textContent = `${t('output.obsBadge')} · ${t(connected ? 'output.obsConnected' : 'output.obsWaiting')}`
+  }
+  setStatus(false)
   const connect = () => {
     const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/ws`)
     ws.onopen = () => {
       post = (m) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))
-      post({ t: 'ready', target })
+      void announce()
+      setStatus(true)
     }
     ws.onmessage = (ev) => {
       try {
@@ -107,6 +134,7 @@ if (target === 'obs') {
     }
     ws.onclose = () => {
       post = () => {}
+      setStatus(false)
       setTimeout(connect, 1500)
     }
   }
@@ -118,22 +146,49 @@ if (target === 'obs') {
 }
 
 // ---------- audio ----------
-const ctx = new AudioContext() as SinkContext
-const master = ctx.createGain()
-master.connect(ctx.destination)
-let currentSink = ''
+// one AudioContext per bus in use (each on that bus's device, at its volume);
+// 'embed' = default output at unity gain (in OBS: OBS' own mixer)
+interface AudioOut {
+  ctx: SinkContext
+  master: GainNode
+  sink: string
+}
+const outs = new Map<BusId | 'embed', AudioOut>()
+let buses: BusOutputs = {}
 
-async function applyBus(sinkId: string, volumeDb: number) {
-  master.gain.setTargetAtTime(dbToGain(volumeDb), ctx.currentTime, 0.02)
-  // in OBS the sound goes to OBS' own mixer: no device routing there
-  if (target === 'window' && ctx.setSinkId && sinkId !== currentSink) {
+function audioOut(key: VideoAudio): AudioOut {
+  const k = key === 'none' ? 'embed' : key
+  let o = outs.get(k)
+  if (!o) {
+    const ctx = new AudioContext() as SinkContext
+    const master = ctx.createGain()
+    master.connect(ctx.destination)
+    o = { ctx, master, sink: '' }
+    outs.set(k, o)
+    if (k !== 'embed') void applyOut(k, o)
+    void ctx.resume().catch(() => {})
+  }
+  return o
+}
+
+async function applyOut(id: BusId, o: AudioOut) {
+  const b = buses[id]
+  if (!b) return
+  o.master.gain.setTargetAtTime(dbToGain(b.volumeDb), o.ctx.currentTime, 0.02)
+  // device routing only in CueRider's own window: OBS has its own mixer
+  if (target === 'window' && o.ctx.setSinkId && b.sinkId !== o.sink) {
     try {
-      await ctx.setSinkId(sinkId)
-      currentSink = sinkId
+      await o.ctx.setSinkId(b.sinkId)
+      o.sink = b.sinkId
     } catch (e) {
       console.warn('setSinkId failed', e)
     }
   }
+}
+
+function applyBuses(b: BusOutputs) {
+  buses = b
+  outs.forEach((o, k) => k !== 'embed' && void applyOut(k, o))
 }
 
 function resolveUrl(file: string): string {
@@ -204,8 +259,9 @@ overlay.textContent = t('output.enableAudio')
 overlay.hidden = true
 document.body.appendChild(overlay)
 overlay.onclick = () => {
-  ctx.resume()
-  layers.forEach((l) => (l.el.muted = false))
+  outs.forEach((o) => void o.ctx.resume())
+  // videos whose sound plays on a bus in the operator window stay muted here
+  layers.forEach((l) => (l.el.muted = l.el.dataset.silent === '1'))
   overlay.hidden = true
 }
 
@@ -239,8 +295,14 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   el.style.zIndex = String(++z)
   el.style.opacity = String(m.opacity ?? 1)
   el.playsInline = true
+  // 'none': the sound is played by the operator window on a bus (OBS video with bus output)
+  if (m.audio === 'none') {
+    el.muted = true
+    el.dataset.silent = '1'
+  }
   stage.appendChild(el)
-  const voice = new MediaVoice(ctx, master, el, { ...m.opts, url: resolveUrl(m.file) })
+  const out = audioOut(m.audio ?? 'embed')
+  const voice = new MediaVoice(out.ctx, out.master, el, { ...m.opts, url: resolveUrl(m.file) })
   voice.unloadOnEnd = !m.holdLastFrame
   voice.opacity = m.opacity ?? 1
   voice.onOpacity = (value, seconds) => {
@@ -326,4 +388,4 @@ if (target === 'window') {
 }
 
 window.addEventListener('beforeunload', () => post({ t: 'closed', target }))
-post({ t: 'ready', target })
+void announce()

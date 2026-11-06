@@ -35,10 +35,15 @@ export function transitionLabel(m: TransitionMode): string {
   return t(`transition.${m}` as MessageKey)
 }
 
-/** output bus for a media cue */
+/** output bus for a media cue ('embed' only applies to videos on OBS) */
 function busOf(cue: MediaCue, list: CueList | null): BusId {
-  if (cue.bus !== 'auto') return cue.bus
+  if (cue.bus !== 'auto' && cue.bus !== 'embed') return cue.bus
   return list?.bus ?? 'queue'
+}
+
+/** a video on OBS keeps its sound inside OBS unless a bus is picked explicitly */
+function videoKeepsSoundInObs(cue: MediaCue): boolean {
+  return cue.bus === 'auto' || cue.bus === 'embed'
 }
 
 export const useTransportStore = defineStore('transport', () => {
@@ -104,7 +109,13 @@ export const useTransportStore = defineStore('transport', () => {
         case 'video': {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
           const { url: _url, ...opts } = voiceOpts(cue, o)
-          const p = new VideoProxy(iid, cue.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity)
+          const target = cue.target
+          const bus = busOf(cue, showStore.listOfCue(cue.id))
+          // window: the output window plays the sound on the bus device itself (keeps lip sync).
+          // OBS + bus: device ids differ in OBS, so the sound plays here, on the bus, in parallel.
+          const companion = target === 'obs' && !videoKeepsSoundInObs(cue) ? audioEngine().bus(bus).createVoice(voiceOpts(cue, o)) : null
+          const audio = target === 'obs' ? 'embed' : bus
+          const p = new VideoProxy(iid, target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
           return p
         }
@@ -307,11 +318,11 @@ export const useTransportStore = defineStore('transport', () => {
       },
     )
   }
-  // the sound of window videos follows the queue bus (device + volume)
+  // the output window plays video sound on the bus devices: keep it informed
   watch(
-    () => [settings.value.buses.queue.deviceId, settings.value.buses.queue.volume] as const,
-    ([sinkId, volumeDb]) => videoBridge().post({ t: 'bus', sinkId, volumeDb }),
-    { immediate: true },
+    () => Object.fromEntries(BUS_IDS.map((id) => [id, { sinkId: settings.value.buses[id].deviceId, volumeDb: settings.value.buses[id].volume }])),
+    (buses) => videoBridge().post({ t: 'buses', buses }),
+    { immediate: true, deep: true },
   )
 
   return {
