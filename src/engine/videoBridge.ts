@@ -1,7 +1,6 @@
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
 import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
-import type { MediaVoice } from './mediaVoice'
 import { isTauri, openOutputWindow, tauriInvoke } from '../platform'
 import { t } from '../i18n'
 
@@ -228,7 +227,7 @@ export function videoBridge(): VideoBridge {
 
 /** Main-window stand-in for a video playing in an output (window or OBS) */
 /** builds the bus voice that plays an OBS video's sound here, from a file position */
-export type CompanionFactory = (offset: number, playCount: number) => MediaVoice
+export type CompanionFactory = (offset: number, playCount: number) => Handle
 
 /** lip sync: realign the output picture to the sound when they drift apart by this much… */
 const RESYNC_DRIFT_S = 0.2
@@ -246,7 +245,7 @@ export class VideoProxy implements Handle, LinkedOutput {
   private opacity: number
   private audio: VideoAudio
   /** OBS video with its sound on a bus: the sound plays here, the OBS video is muted */
-  private companion: MediaVoice | null
+  private companion: Handle | null
   private devampCb: (() => void) | null = null
   private _elapsed = 0
   private _duration = 0
@@ -285,7 +284,7 @@ export class VideoProxy implements Handle, LinkedOutput {
     knownDuration: number,
     opacity = 1,
     audio: VideoAudio = 'embed',
-    companion: MediaVoice | null = null,
+    companion: Handle | null = null,
   ) {
     this.iid = iid
     this.audio = companion ? 'none' : audio
@@ -491,17 +490,17 @@ export class VideoProxy implements Handle, LinkedOutput {
     this.send({ t: 'fadeSpec', spec })
     // the companion follows level / pan / rate; opacity is the video's alone
     if (this.companion && (spec.level !== undefined || spec.pan !== undefined || spec.rate !== undefined))
-      this.companion.fade({ ...spec, opacity: undefined, stopWhenDone: false })
+      this.companion.fade?.({ ...spec, opacity: undefined, stopWhenDone: false })
   }
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
     this.devampCb = onSliceEnd ?? null
-    this.companion?.devamp(mode)
+    this.companion?.devamp?.(mode)
     this.send({ t: 'devamp', mode })
   }
 
   duck(gain: number, seconds: number) {
-    this.companion?.duck(gain, seconds)
+    this.companion?.duck?.(gain, seconds)
     this.send({ t: 'duck', gain, seconds })
   }
 
@@ -528,7 +527,7 @@ export class VideoProxy implements Handle, LinkedOutput {
   seek(time: number) {
     this._elapsed = Math.max(0, time)
     this.lastUpdate = performance.now()
-    this.companion?.seek(time)
+    this.companion?.seek?.(time)
     this.send({ t: 'seek', time })
   }
 

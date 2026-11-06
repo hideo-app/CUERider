@@ -33,6 +33,18 @@ pub struct Peaks {
   pub duration: f64,
 }
 
+/// the sound of a media file: its first audio track (in a video the default track can be
+/// the picture), else the default one
+pub fn audio_track(format: &dyn symphonia::core::formats::FormatReader) -> Option<symphonia::core::formats::Track> {
+  use symphonia::core::codecs::CODEC_TYPE_NULL;
+  format
+    .tracks()
+    .iter()
+    .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some())
+    .or_else(|| format.default_track())
+    .cloned()
+}
+
 /// fine peaks (CHUNKS_PER_SECOND per second, max |sample| of each) and the duration
 fn decode_chunks(path: &str) -> Result<(Vec<f32>, f64), String> {
   let file = File::open(path).map_err(|e| e.to_string())?;
@@ -45,10 +57,7 @@ fn decode_chunks(path: &str) -> Result<(Vec<f32>, f64), String> {
     .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
     .map_err(|e| format!("unsupported format: {e}"))?;
   let mut format = probed.format;
-  let track = format
-    .default_track()
-    .ok_or_else(|| "no audio track".to_string())?
-    .clone();
+  let track = audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
   let rate = track.codec_params.sample_rate.unwrap_or(44100) as f64;
   let mut decoder = symphonia::default::get_codecs()
     .make(&track.codec_params, &DecoderOptions::default())

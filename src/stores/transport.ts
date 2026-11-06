@@ -127,6 +127,17 @@ export const useTransportStore = defineStore('transport', () => {
     )
   }
 
+  /** video files whose sound the native engine decodes (MP4 / QuickTime with AAC, ALAC, MP3…) */
+  const NATIVE_VIDEO = /\.(mp4|m4v|mov)$/i
+  /**
+   * the sound of a video played here on a bus: through the native engine when it can read
+   * the file, else Web Audio (other containers, rate changes that keep the pitch)
+   */
+  function videoSound(bus: EngineBusId, cue: VideoCue, opts: VoiceOptions): Handle {
+    const native = nativeAudio().available && isLocalPath(cue.file) && NATIVE_VIDEO.test(cue.file) && !(cue.preservePitch && (cue.rate || 1) !== 1)
+    return native ? new NativeVoice(bus, cue.file, opts, cue.fileDuration) : audioEngine().bus(bus).createVoice(opts)
+  }
+
   /** a preview plays on the preview output when there is one, never on air */
   function audioBusFor(cue: MediaCue, preview: boolean): EngineBusId {
     return preview && settings.value.audition.enabled ? 'audition' : busOf(cue, showStore.listOfCue(cue.id), settings.value)
@@ -181,7 +192,7 @@ export const useTransportStore = defineStore('transport', () => {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
           const { url: _url, ...opts } = voiceOpts(cue, o)
           const route = videoRoute(cue, showStore.listOfCue(cue.id), settings.value)
-          const companion = route.separate ? audioEngine().bus(route.bus).createVoice(voiceOpts(cue, o)) : null
+          const companion = route.separate ? videoSound(route.bus, cue, voiceOpts(cue, o)) : null
           const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
@@ -424,7 +435,7 @@ export const useTransportStore = defineStore('transport', () => {
         if (route.key === v.key) continue
         v.key = route.key
         const make = route.separate
-          ? (offset: number, playCount: number) => audioEngine().bus(route.bus).createVoice({ ...voiceOpts(cue, v.o), offset, playCount, fadeIn: 0 })
+          ? (offset: number, playCount: number) => videoSound(route.bus, cue, { ...voiceOpts(cue, v.o), offset, playCount, fadeIn: 0 })
           : null
         v.proxy.reroute(route.target, route.audio, make)
       }

@@ -170,7 +170,7 @@ fn measure(path: &str, start: f64, end: f64) -> Result<Loudness, String> {
     .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
     .map_err(|e| format!("unsupported format: {e}"))?;
   let mut format = probed.format;
-  let track = format.default_track().ok_or_else(|| "no audio track".to_string())?.clone();
+  let track = crate::media::audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
   let rate = track.codec_params.sample_rate.unwrap_or(44100);
   let mut decoder = symphonia::default::get_codecs()
     .make(&track.codec_params, &DecoderOptions::default())

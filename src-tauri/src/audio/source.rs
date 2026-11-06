@@ -347,7 +347,7 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
     .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
     .map_err(|e| format!("unsupported format: {e}"))?;
   let format = probed.format;
-  let track = format.default_track().ok_or_else(|| "no audio track".to_string())?.clone();
+  let track = crate::media::audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
   let src_rate = track.codec_params.sample_rate.unwrap_or(44100);
   let ts_secs = track.codec_params.time_base.map_or(1.0 / src_rate as f64, |tb| tb.numer as f64 / tb.denom as f64);
   let file_duration = track.codec_params.n_frames.map_or(0.0, |n| n as f64 * ts_secs);
@@ -560,5 +560,29 @@ pub mod tests {
     plan.next();
     plan.devamp(false);
     assert!(drain(Source::open(&p, &spec, Start::Continue(plan), 48000)).is_empty());
+  }
+
+  /// the sound of a video file (the picture is the first track); skipped without ffmpeg
+  #[test]
+  fn plays_the_audio_track_of_a_video() {
+    let out = std::env::temp_dir().join(format!("cuerider-video-{}.mp4", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=64x36:d=1", "-f", "lavfi", "-i", "sine=f=1000:d=1:sample_rate=48000"])
+      .args(["-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "aac", "-shortest"])
+      .arg(&out)
+      .status()
+      .is_ok_and(|s| s.success());
+    if !made {
+      eprintln!("ffmpeg not available: skipped");
+      return;
+    }
+    let src = Source::open(&out.to_string_lossy(), &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000);
+    let sh = src.shared.clone();
+    let s = drain(src);
+    assert!(sh.error.lock().unwrap().is_none(), "{:?}", sh.error.lock().unwrap());
+    let secs = s.len() as f64 / 2.0 / 48000.0;
+    assert!((secs - 1.0).abs() < 0.1, "{secs}");
+    assert!(s.iter().fold(0f32, |a, v| a.max(v.abs())) > 0.1, "silent");
+    let _ = std::fs::remove_file(&out);
   }
 }
