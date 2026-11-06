@@ -2,15 +2,32 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
-import { nativeAudio } from '../engine/nativeAudio'
+import { isAsioDevice, nativeAudio, type NativeDevice } from '../engine/nativeAudio'
 import { t } from '../i18n'
 
 const model = defineModel<string>({ required: true })
 /** pick among the native engine's devices instead of the browser outputs */
 const props = defineProps<{ native?: boolean }>()
 
-const devices = ref<(OutputDevice & { sub?: string })[]>([])
-const systemDefault = ref('')
+const webDevices = ref<OutputDevice[]>([])
+const webDefault = ref('')
+const native = nativeAudio()
+// native lists are shared by every picker: a scan in one shows in all
+const devices = computed<(OutputDevice & { sub?: string })[]>(() =>
+  props.native
+    ? native.info.devices.map((d) => ({ id: d.id, label: d.name, sub: nativeSub(d) }))
+    : webDevices.value,
+)
+/** ASIO drivers are listed by name: channels and rate show once the driver is in use */
+function nativeSub(d: NativeDevice): string {
+  const asio = isAsioDevice(d)
+  const st = asio && !d.channels ? native.info.status.find((s) => s.device === d.id && s.ok) : undefined
+  const ch = d.channels || st?.channels || 0
+  const rate = d.rate || st?.rate || 0
+  const spec = ch ? `${ch} ch · ${rate / 1000} kHz` : ''
+  return asio ? (spec ? `ASIO · ${spec}` : 'ASIO') : spec
+}
+const systemDefault = computed(() => (props.native ? (native.info.devices.find((d) => d.isDefault)?.name ?? '') : webDefault.value))
 const loading = ref(true)
 const testing = ref<string | null>(null)
 const open = ref(false)
@@ -39,17 +56,17 @@ const current = computed<Option>(() =>
 async function refresh() {
   if (props.native) {
     try {
-      const list = await nativeAudio().devices()
-      devices.value = list.map((d) => ({ id: d.id, label: d.name, sub: `${d.host.toUpperCase() === 'ASIO' ? 'ASIO · ' : ''}${d.channels} ch · ${d.rate / 1000} kHz` }))
-      systemDefault.value = list.find((d) => d.isDefault)?.name ?? ''
+      await native.devices()
+    } catch {
+      /* the list stays as it was */
     } finally {
       loading.value = false
     }
     return
   }
   const res = await listOutputDevices()
-  devices.value = res.devices
-  systemDefault.value = res.systemDefault
+  webDevices.value = res.devices
+  webDefault.value = res.systemDefault
   loading.value = false
 }
 
@@ -155,6 +172,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="loading" class="hint">{{ t('device.searching') }}</div>
       <div v-else-if="!devices.length" class="hint">{{ t('device.noOthers') }}</div>
+
     </div>
   </div>
 </template>

@@ -122,7 +122,7 @@ pub struct DeviceStatus {
   pub buses: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
   pub id: String,
@@ -133,13 +133,43 @@ pub struct DeviceInfo {
   pub host: String,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceList {
+  pub devices: Vec<DeviceInfo>,
+  /// this build can use ASIO drivers
+  pub asio_available: bool,
+}
+
+/// installed ASIO drivers, by name, read from the registry: no driver is loaded
+/// (loading one is slow and some show a window)
+#[cfg(all(windows, feature = "asio"))]
+fn asio_driver_names() -> Vec<String> {
+  asio_sys::Asio::new().driver_names()
+}
+
+#[cfg(not(all(windows, feature = "asio")))]
+fn asio_driver_names() -> Vec<String> {
+  Vec::new()
+}
+
+/// ASIO drivers are loaded to be listed or looked up, and some show a window when they
+/// load: they are only touched when the user asks (scan) or when a bus uses one
+fn is_asio(id: cpal::HostId) -> bool {
+  id.name().eq_ignore_ascii_case("asio")
+}
+
+fn is_asio_device(id: &str) -> bool {
+  cpal::DeviceId::from_str(id).is_ok_and(|d| is_asio(d.0))
+}
+
 // ------------------------------------------------------------------ control thread
 
 enum Ctl {
   Configure(EngineConfig, mpsc::Sender<()>),
   Failed(u32),
   /// lists the output devices of every audio host (WASAPI, and ASIO when built with it)
-  Devices(mpsc::Sender<Vec<DeviceInfo>>),
+  Devices(mpsc::Sender<DeviceList>),
 }
 
 struct OpenStream {
@@ -211,6 +241,9 @@ struct Control {
   streams: Vec<OpenStream>,
   config: EngineConfig,
   errors: HashMap<String, String>,
+  /// the ASIO device last opened: kept (its driver stays loaded) so reopening it, e.g. for a
+  /// new block size, does not look it up again
+  asio_device: Option<(String, cpal::Device)>,
   next_serial: u32,
   tx: mpsc::Sender<Ctl>,
   status: Arc<Mutex<Vec<DeviceStatus>>>,
@@ -231,16 +264,48 @@ impl Control {
       return self.host(cpal::default_host().id())?.default_output_device();
     }
     let did = cpal::DeviceId::from_str(id).ok()?;
+    if is_asio(did.0) {
+      if let Some((kept, dev)) = &self.asio_device {
+        if kept == id {
+          return Some(dev.clone());
+        }
+      }
+      // ASIO loads one driver at a time: let the previous one go first
+      self.asio_device = None;
+      let dev = self.host(did.0)?.device_by_id(&did)?;
+      self.asio_device = Some((id.to_string(), dev.clone()));
+      return Some(dev);
+    }
     self.host(did.0)?.device_by_id(&did)
   }
 
-  fn devices(&mut self) -> Vec<DeviceInfo> {
+  fn devices(&mut self) -> DeviceList {
     let default_host = cpal::default_host().id();
     let mut out = Vec::new();
+    let mut asio_available = false;
     for hid in cpal::available_hosts() {
-      let Some(host) = self.host(hid) else { continue };
+      if is_asio(hid) {
+        asio_available = true;
+        // names only; channels and rate are known for the driver in use (from its stream)
+        for name in asio_driver_names() {
+          let id = format!("{hid}:{name}");
+          let open = self.streams.iter().find(|s| s.resolved == id);
+          let (channels, rate) = open.map_or((0, 0), |s| (s.channels, s.rate));
+          out.push(DeviceInfo { id, name, channels, rate, is_default: false, host: hid.name().to_string() });
+        }
+        continue;
+      }
+      out.extend(self.list_host(hid, default_host));
+    }
+    DeviceList { devices: out, asio_available }
+  }
+
+  fn list_host(&mut self, hid: cpal::HostId, default_host: cpal::HostId) -> Vec<DeviceInfo> {
+    let mut out = Vec::new();
+    {
+      let Some(host) = self.host(hid) else { return out };
       let def = if hid == default_host { host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string()) } else { None };
-      let Ok(devices) = host.output_devices() else { continue };
+      let Ok(devices) = host.output_devices() else { return out };
       for d in devices {
         let Ok(id) = d.id().map(|i| i.to_string()) else { continue };
         let (channels, rate) = d.default_output_config().map(|c| (c.channels(), c.sample_rate())).unwrap_or((0, 0));
@@ -251,6 +316,20 @@ impl Control {
   }
 
   fn open(&mut self, requested: &str) -> Result<usize, String> {
+    // a device already open is reused without looking it up again (an ASIO lookup loads drivers)
+    if let Some(i) = self.streams.iter().position(|s| s.requested == requested || (!requested.is_empty() && s.resolved == requested)) {
+      return Ok(i);
+    }
+    if is_asio_device(requested) {
+      // another ASIO driver still open would keep this one from loading
+      let other: Vec<u32> = self.streams.iter().filter(|s| is_asio_device(&s.resolved) && s.resolved != requested).map(|s| s.serial).collect();
+      for b in self.shared.buses.iter() {
+        if other.contains(&b.stream.load(Ordering::Relaxed)) {
+          b.stream.store(0, Ordering::Relaxed);
+        }
+      }
+      self.streams.retain(|s| !other.contains(&s.serial));
+    }
     let device = self.find_device(requested).ok_or_else(|| "device not found".to_string())?;
     let resolved = device.id().map(|i| i.to_string()).unwrap_or_default();
     if let Some(i) = self.streams.iter().position(|s| s.resolved == resolved && !resolved.is_empty()) {
@@ -332,6 +411,10 @@ impl Control {
     }
     // streams nobody renders on are closed (after the buses left them)
     self.streams.retain(|s| used.contains(&s.serial));
+    // no bus on ASIO any more: let the driver go (other programs can use the card)
+    if !self.streams.iter().any(|s| is_asio_device(&s.resolved)) {
+      self.asio_device = None;
+    }
     for s in &self.streams {
       log::info!("audio: {} open, {} Hz, {} ch", s.name, s.rate, s.channels);
     }
@@ -380,6 +463,15 @@ impl Control {
     *self.status.lock().unwrap() = out;
   }
 
+  /// when to try failed devices again: soon, but rarely for ASIO (a lookup loads every driver)
+  fn retry_time(&self, soon: u64) -> Option<Instant> {
+    if self.errors.is_empty() {
+      return None;
+    }
+    let only_asio = self.errors.keys().all(|d| is_asio_device(d));
+    Some(Instant::now() + Duration::from_secs(if only_asio { 15 } else { soon }))
+  }
+
   fn run(mut self, rx: mpsc::Receiver<Ctl>) {
     let mut retry_at: Option<Instant> = None;
     loop {
@@ -394,7 +486,7 @@ impl Control {
           }
           self.config = cfg;
           self.apply();
-          retry_at = (!self.errors.is_empty()).then(|| Instant::now() + Duration::from_secs(2));
+          retry_at = self.retry_time(2);
           let _ = done.send(());
         }
         Ok(Ctl::Failed(serial)) => {
@@ -407,12 +499,12 @@ impl Control {
           }
           self.streams.retain(|s| s.serial != serial);
           self.publish();
-          retry_at = Some(Instant::now() + Duration::from_secs(1));
+          retry_at = self.retry_time(1);
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
           if retry_at.is_some_and(|t| Instant::now() >= t) && self.config.enabled {
             self.apply();
-            retry_at = (!self.errors.is_empty()).then(|| Instant::now() + Duration::from_secs(2));
+            retry_at = self.retry_time(2);
           } else {
             self.publish();
           }
@@ -548,6 +640,7 @@ impl AudioEngine {
           streams: Vec::new(),
           config: EngineConfig::default(),
           errors: HashMap::new(),
+          asio_device: None,
           next_serial: 0,
           tx: ctl_tx,
           status: st,
@@ -562,7 +655,7 @@ impl AudioEngine {
   }
 
   /// devices are listed on the control thread, which owns the audio hosts
-  fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
+  fn devices(&self) -> Result<DeviceList, String> {
     let (tx, rx) = mpsc::channel();
     self.ctl.lock().unwrap().send(Ctl::Devices(tx)).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(15)).map_err(|e| e.to_string())
@@ -744,7 +837,7 @@ impl AudioEngine {
 type EngineState<'a> = tauri::State<'a, Arc<AudioEngine>>;
 
 #[tauri::command]
-pub async fn audio_devices(engine: EngineState<'_>) -> Result<Vec<DeviceInfo>, String> {
+pub async fn audio_devices(engine: EngineState<'_>) -> Result<DeviceList, String> {
   let e = engine.inner().clone();
   tauri::async_runtime::spawn_blocking(move || e.devices()).await.map_err(|e| e.to_string())?
 }
@@ -826,7 +919,7 @@ mod tests {
         l.push((v.id, v.state.to_string(), v.elapsed, v.start_latency_ms, v.splices));
       }
     }));
-    let devices = engine.devices().unwrap();
+    let devices = engine.devices().unwrap().devices;
     for d in &devices {
       println!("{} · {} · {} ch · {} Hz{}", d.host, d.name, d.channels, d.rate, if d.is_default { " (default)" } else { "" });
     }

@@ -51,7 +51,9 @@ if (native.available) native.devices().catch(() => {})
 
 function deviceChannels(dev: string): number {
   const d = native.info.devices.find((x) => (dev ? x.id === dev : x.isDefault))
-  return Math.max(2, d?.channels ?? 2)
+  // ASIO drivers are listed without loading them: their channels come from the open stream
+  const open = native.info.status.find((s) => s.ok && (dev ? s.device === dev : !s.device))
+  return Math.max(2, d?.channels || open?.channels || 2)
 }
 /** 's<start>' = stereo pair from that channel, 'm<n>' = mono on channel n (0-based) */
 function routeValue(r: NativeRouting) {

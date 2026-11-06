@@ -20,6 +20,17 @@ export interface NativeDevice {
   host: string
 }
 
+export interface NativeDeviceList {
+  /** ASIO drivers are listed by name only (channels / rate 0 until the driver is in use) */
+  devices: NativeDevice[]
+  /** this build can use ASIO drivers */
+  asioAvailable: boolean
+}
+
+export function isAsioDevice(d: Pick<NativeDevice, 'host'>): boolean {
+  return d.host.toLowerCase() === 'asio'
+}
+
 export interface NativeDeviceStatus {
   device: string
   name: string
@@ -101,7 +112,9 @@ class NativeAudio {
     /** bus → last GO-to-sound time measured by the engine (ms) */
     startLatency: {} as Record<string, number>,
     devices: [] as NativeDevice[],
+    asioAvailable: false,
   })
+  private listing: Promise<NativeDevice[]> | null = null
 
   listen(): Promise<void> {
     if (!this.listening) {
@@ -136,10 +149,23 @@ class NativeAudio {
     this.info.startLatency[bus] = ms
   }
 
-  async devices(): Promise<NativeDevice[]> {
-    const list = await tauriInvoke<NativeDevice[]>('audio_devices')
-    this.info.devices = list
-    return list
+  /**
+   * Output devices of the native engine (no ASIO driver is loaded to list them).
+   * Concurrent calls share one request.
+   */
+  devices(): Promise<NativeDevice[]> {
+    if (this.listing) return this.listing
+    const p = (async () => {
+      const res = await tauriInvoke<NativeDeviceList>('audio_devices')
+      this.info.devices = res.devices
+      this.info.asioAvailable = res.asioAvailable
+      return res.devices
+    })()
+    this.listing = p
+    p.finally(() => {
+      if (this.listing === p) this.listing = null
+    }).catch(() => {})
+    return p
   }
 
   async configure(config: NativeConfig): Promise<NativeDeviceStatus[]> {

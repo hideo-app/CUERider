@@ -42,7 +42,14 @@ audioadapter-buffers = "2"
 [target.'cfg(windows)'.dependencies]
 # same versions Tauri/wry already use: lets us auto-grant media permissions in WebView2
 webview2-com = "0.39"
+# ASIO driver names straight from the registry (listing them does not load the drivers)
+asio-sys = { version = "0.2.6", optional = true }
 
 [features]
 # ASIO output (Windows): needs the Steinberg ASIO SDK, see README "ASIO"
-asio = ["cpal/asio"]
+asio = ["cpal/asio", "dep:asio-sys"]
+
+[patch.crates-io]
+# cpal with one change: an ASIO device is opened by loading only its own driver
+# (upstream walks and loads every installed driver first). See vendor/cpal/src/host/asio/mod.rs
+cpal = { path = "vendor/cpal" }
