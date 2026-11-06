@@ -293,7 +293,8 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   el.className = 'layer'
   el.style.objectFit = m.fit
   el.style.zIndex = String(++z)
-  el.style.opacity = String(m.opacity ?? 1)
+  // picture fade-in: start transparent, the voice dissolves it in once playing
+  el.style.opacity = m.opts.fadePicture && m.opts.fadeIn > 0 ? '0' : String(m.opacity ?? 1)
   el.playsInline = true
   // 'none': the sound is played by the operator window on a bus (OBS video with bus output)
   if (m.audio === 'none') {

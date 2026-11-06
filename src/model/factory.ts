@@ -93,7 +93,7 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
     case 'audio':
       return { ...base, ...mediaDefaults(), type }
     case 'video':
-      return { ...base, ...mediaDefaults(), type, fit: 'contain', holdLastFrame: false, target: 'window', opacity: 1 }
+      return { ...base, ...mediaDefaults(), type, fit: 'contain', holdLastFrame: false, target: 'window', opacity: 1, fadePicture: true }
     case 'text':
       return { ...base, type, text: '', style: defaultTextStyle(), duration: 0, fadeIn: 0.3, fadeOut: 0.3, target: 'window', opacity: 1 }
     case 'group':

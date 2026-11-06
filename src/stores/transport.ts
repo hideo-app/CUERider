@@ -82,6 +82,7 @@ export const useTransportStore = defineStore('transport', () => {
       preservePitch: cue.preservePitch,
       pan: cue.pan,
       offset: o.offset,
+      fadePicture: cue.type === 'video' && cue.fadePicture,
     }
   }
 

@@ -285,6 +285,8 @@ const en: Record<keyof typeof it, string> = {
   'insp.addSlice': 'Add slice',
   'insp.slicePlaysHint': '0 = skip · -1 = infinite',
   'insp.trim': 'Trim',
+  'insp.fadePicture': 'Fade the picture too',
+  'insp.fadePictureHint': 'Fade in, fade out, stop fades and transitions also dissolve the video, not only the sound',
   'insp.opacity': 'Opacity',
   'insp.output': 'Output',
   'insp.outputAutoObs': 'Automatic (embedded in OBS)',

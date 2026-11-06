@@ -69,6 +69,10 @@ function sortSlices() {
         <TimeInput v-model="cue.fadeIn" />
         <label>Fade out</label>
         <TimeInput v-model="cue.fadeOut" />
+        <template v-if="cue.type === 'video'">
+          <label></label>
+          <label class="check" :title="t('insp.fadePictureHint')"><input type="checkbox" v-model="cue.fadePicture" /> {{ t('insp.fadePicture') }}</label>
+        </template>
         <label>{{ t('insp.playCount') }}</label>
         <div class="inline">
           <input type="number" min="1" max="999" :disabled="infinite" :value="cue.playCount || 1" @change="cue.playCount = Math.max(1, +($event.target as HTMLInputElement).value)" style="width: 70px" />

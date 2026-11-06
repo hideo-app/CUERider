@@ -22,6 +22,8 @@ export interface VoiceOptions {
   pan: number
   /** start this many seconds after startAt (Load to time) */
   offset?: number
+  /** video: fade in / end fade / stop fade also dissolve the picture (via onOpacity) */
+  fadePicture?: boolean
 }
 
 /**
@@ -146,6 +148,8 @@ export class MediaVoice implements Handle {
       g.linearRampToValueAtTime(this.targetGain, now + this.opts.fadeIn)
     } else g.setValueAtTime(this.targetGain, now)
     await this.el.play()
+    // the output starts the element transparent when it fades in
+    if (this.opts.fadePicture && this.opts.fadeIn > 0) this.onOpacity?.(this.opacity, this.opts.fadeIn)
   }
 
   /** called periodically by the transport */
@@ -178,6 +182,7 @@ export class MediaVoice implements Handle {
     if (remaining <= this.opts.fadeOut) {
       this.endFading = true
       this.chain.rampLevel(0, remaining, 'linear')
+      if (this.opts.fadePicture) this.onOpacity?.(0, remaining)
     }
   }
 
@@ -235,6 +240,7 @@ export class MediaVoice implements Handle {
   stop(fade: number) {
     if (this.finished) return
     if (fade <= 0) return this.finish()
+    if (this.opts.fadePicture) this.onOpacity?.(0, fade)
     this.fade({ duration: fade, curve: 'scurve', intensity: 0.5, relative: false, level: -60, stopWhenDone: true })
   }
 

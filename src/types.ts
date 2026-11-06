@@ -182,6 +182,8 @@ export interface VideoCue extends CueBase, MediaCueFields {
   target: VideoTarget
   /** 0…1 */
   opacity: number
+  /** fade in / fade out / stop and transition fades also dissolve the picture, not only the sound */
+  fadePicture: boolean
 }
 
 export type TextPosition = 'lowerThird' | 'center' | 'top' | 'bottom'

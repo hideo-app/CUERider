@@ -283,6 +283,8 @@ export default {
   'insp.addSlice': 'Aggiungi slice',
   'insp.slicePlaysHint': '0 = salta · -1 = infinito',
   'insp.trim': 'Trim',
+  'insp.fadePicture': 'Fade anche l’immagine',
+  'insp.fadePictureHint': 'Fade in, fade out, stop con fade e transizioni dissolvono anche il video, non solo l’audio',
   'insp.opacity': 'Opacità',
   'insp.output': 'Uscita',
   'insp.outputAutoObs': 'Automatica (incorporato in OBS)',
