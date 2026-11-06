@@ -4,7 +4,7 @@ import { useShowStore } from '../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
 import { videoBridge } from '../engine/videoBridge'
-import { isTauri } from '../platform'
+import { isTauri, openBackupFolder } from '../platform'
 import { t, localePref, systemLocale, type MessageKey } from '../i18n'
 import TimeInput from './TimeInput.vue'
 import DevicePicker from './DevicePicker.vue'
@@ -16,6 +16,13 @@ import { BUS_IDS, type BusId, type MidiTrigger } from '../types'
 
 const emit = defineEmits<{ close: [] }>()
 const show = useShowStore()
+async function openBackups() {
+  try {
+    await openBackupFolder()
+  } catch (e) {
+    show.lastError = String(e)
+  }
+}
 const s = computed(() => show.show.settings)
 const supportsSink = audioEngine().supportsDeviceSelection
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
@@ -258,6 +265,14 @@ function onToggle(sec: Section, e: Event) {
         </div>
       </details>
 
+      <div v-if="isTauri" class="backups">
+        <div class="col">
+          <strong>{{ t('settings.backups') }}</strong>
+          <span class="muted small">{{ t('settings.backupsHint') }}</span>
+        </div>
+        <button @click="openBackups">{{ t('settings.openBackups') }}</button>
+      </div>
+
       <p class="muted small footer-note">
         {{ isTauri ? t('settings.footerDesktop') : t('settings.footerBrowser') }}
         {{ t('settings.footerSaved') }}
@@ -351,6 +366,21 @@ details > :not(summary) {
 .field > label:first-child {
   color: var(--text-2);
   padding-top: 6px;
+}
+.backups {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 2px 0;
+}
+.backups .col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+.backups button {
+  flex-shrink: 0;
 }
 .footer-note {
   margin: 4px 2px 0;

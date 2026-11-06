@@ -3,7 +3,20 @@ import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
 import { BUS_IDS, hasTarget, isGroupCue, isMediaCue } from '../types'
 import { baseName, isVideoFile, uid } from '../utils/format'
-import { askSaveChanges, confirmDialog, mediaUrl, openShowFile, pickMediaFiles, saveShowFile, setWindowTitle, type PickedFile } from '../platform'
+import {
+  askSaveChanges,
+  confirmDialog,
+  mediaUrl,
+  openShowFile,
+  pickMediaFiles,
+  readAutosave,
+  readShowBackup,
+  saveShowFile,
+  setWindowTitle,
+  writeAutosave,
+  writeSnapshot,
+  type PickedFile,
+} from '../platform'
 import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
 import { createCue, createList, emptyShow } from '../model/factory'
@@ -14,7 +27,8 @@ import * as tree from '../model/tree'
 import { validateAll, type Issue } from '../model/validate'
 import { missingFiles as checkMissing } from '../engine/waveform'
 
-const AUTOSAVE_KEY = 'cuerider.autosave'
+/** how often a timestamped copy of a changed show goes to the backup folder */
+const SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000
 
 export const CUE_COLORS = ['', '#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f', '#8d8d8d']
 
@@ -609,6 +623,8 @@ export const useShowStore = defineStore('show', () => {
   function markSaved() {
     savedJson = JSON.stringify(show.value)
     dirty.value = false
+    // already safe on disk: no backup copy until it changes
+    lastSnapshot = savedJson
   }
 
   /**
@@ -652,17 +668,33 @@ export const useShowStore = defineStore('show', () => {
 
   async function open() {
     if (!(await confirmLeave())) return
+    let res: Awaited<ReturnType<typeof openShowFile>> = null
     try {
-      const res = await openShowFile()
+      res = await openShowFile()
       if (res) load(res.json, res.path)
     } catch (e) {
-      lastError.value = t('show.openFailed', { error: String((e as Error).message ?? e) })
+      const error = String((e as Error).message ?? e)
+      // damaged show: offer the version before the last save
+      const bak = res ? await readShowBackup(res.path).catch(() => null) : null
+      if (res && bak && (await confirmDialog(t('show.openBackupAsk', { error, file: bak.path })))) {
+        try {
+          load(bak.json, res.path)
+          // not what is on disk: modified until saved
+          savedJson = null
+          dirty.value = true
+          return
+        } catch (e2) {
+          lastError.value = t('show.openFailed', { error: String((e2 as Error).message ?? e2) })
+          return
+        }
+      }
+      lastError.value = t('show.openFailed', { error })
     }
   }
 
-  function restoreAutosave(): boolean {
+  async function restoreAutosave(): Promise<boolean> {
     try {
-      const raw = localStorage.getItem(AUTOSAVE_KEY)
+      const raw = await readAutosave()
       if (!raw) return false
       const { path, json, dirty: wasDirty } = JSON.parse(raw)
       load(json, path)
@@ -670,6 +702,8 @@ export const useShowStore = defineStore('show', () => {
       if (wasDirty) {
         savedJson = null
         dirty.value = true
+        // not on disk anywhere but the autosave: the next snapshot keeps a copy
+        lastSnapshot = ''
       }
       return true
     } catch {
@@ -687,16 +721,43 @@ export const useShowStore = defineStore('show', () => {
         historyTimer = setTimeout(flushHistory, 300)
       }
       if (autosaveTimer) clearTimeout(autosaveTimer)
-      autosaveTimer = setTimeout(() => {
-        try {
-          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ path: filePath.value, json: JSON.stringify(show.value), dirty: dirty.value }))
-        } catch {
-          /* quota */
-        }
-      }, 800)
+      autosaveTimer = setTimeout(queueAutosave, 800)
     },
     { deep: true },
   )
+
+  // ---------- autosave & snapshots ----------
+  /** writes run one after the other (never two at once on the same file) */
+  let autosaveChain: Promise<void> = Promise.resolve()
+  /** the operator was told the autosave fails: say it once, again only after it worked */
+  let autosaveFailing = false
+
+  function queueAutosave() {
+    const data = JSON.stringify({ path: filePath.value, json: JSON.stringify(show.value), dirty: dirty.value })
+    autosaveChain = autosaveChain.then(async () => {
+      try {
+        await writeAutosave(data)
+        autosaveFailing = false
+      } catch (e) {
+        if (!autosaveFailing) lastError.value = t('show.autosaveFailed', { error: String((e as Error)?.message ?? e) })
+        autosaveFailing = true
+      }
+    })
+  }
+
+  /** compact JSON of the last snapshot: a show that did not change gets no new copy */
+  let lastSnapshot = ''
+  async function snapshot() {
+    const json = JSON.stringify(show.value)
+    if (json === lastSnapshot || !show.value.lists.some((l) => l.cues.length)) return
+    try {
+      await writeSnapshot(show.value.name || t('show.defaultName'), JSON.stringify(show.value, null, 2))
+      lastSnapshot = json
+    } catch (e) {
+      console.warn('snapshot failed', e)
+    }
+  }
+  setInterval(snapshot, SNAPSHOT_INTERVAL_MS)
 
   watch([() => show.value.name, filePath, dirty], () => {
     const file = filePath.value ? ` — ${filePath.value.split(/[\\/]/).pop()}` : ''

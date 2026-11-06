@@ -21,6 +21,7 @@ fn quit_app(app: tauri::AppHandle) {
 mod media;
 mod obs;
 mod osc;
+mod showfile;
 
 /// WebView2 hides audio output device names until the page is granted microphone
 /// access. CueRider only needs the names (to pick the output), so grant it silently
@@ -107,7 +108,13 @@ pub fn run() {
       osc::osc_subscribe,
       osc::osc_broadcast,
       osc::net_osc,
-      osc::net_http
+      osc::net_http,
+      showfile::save_show,
+      showfile::show_backup_of,
+      showfile::autosave_write,
+      showfile::autosave_read,
+      showfile::snapshot_write,
+      showfile::open_backup_folder
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

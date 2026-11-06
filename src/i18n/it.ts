@@ -179,6 +179,9 @@ export default {
   'settings.identify': 'Identifica output',
   'settings.footerDesktop': 'App desktop (Tauri).',
   'settings.footerBrowser': 'Modalità browser: i file multimediali valgono solo per questa sessione — usa l’app desktop per salvare i percorsi.',
+  'settings.backups': 'Copie di sicurezza',
+  'settings.backupsHint': 'Ogni salvataggio tiene la versione precedente accanto allo show (.bak); ogni 5 minuti una copia dello show modificato va nella cartella dei backup (ultime 30).',
+  'settings.openBackups': 'Apri cartella backup',
   'settings.footerSaved': 'Le impostazioni audio/video vengono salvate nel file dello show; la lingua su questo computer.',
 
   // show / files
@@ -189,6 +192,8 @@ export default {
   'show.dontSave': 'Non salvare',
   'show.saveFailed': 'Salvataggio fallito: {error}',
   'show.openFailed': 'Apertura fallita: {error}',
+  'show.openBackupAsk': 'Impossibile aprire lo show ({error}).\n\nC’è una copia della versione precedente all’ultimo salvataggio:\n{file}\n\nAprire quella?',
+  'show.autosaveFailed': 'Autosalvataggio non riuscito: {error}. Salva lo show a mano (Ctrl+S).',
 
   // errors / toasts
   'err.cue': 'Cue {n} «{name}»: {msg}',

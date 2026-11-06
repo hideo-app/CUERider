@@ -79,8 +79,8 @@ export async function saveShowFile(json: string, currentPath: string | null, sav
       path = await save({ filters: [SHOW_FILTER], defaultPath: `${suggestedName}.cuerider` })
       if (!path) return null
     }
-    const { writeTextFile } = await import('@tauri-apps/plugin-fs')
-    await writeTextFile(path, json)
+    // temp file + rename (never a half-written show), previous version kept as <show>.bak
+    await tauriInvoke('save_show', { path, json })
     return path
   }
   const blob = new Blob([json], { type: 'application/json' })
@@ -103,6 +103,49 @@ export async function openShowFile(): Promise<{ path: string; json: string } | n
   const [f] = await browserPick('.cuerider,.json', false)
   if (!f) return null
   return { path: f.name, json: await f.text() }
+}
+
+/** `<path>.bak` (the version before the last save) as a show, if there is one */
+export async function readShowBackup(path: string): Promise<{ path: string; json: string } | null> {
+  if (!isTauri) return null
+  const bak = await tauriInvoke<string | null>('show_backup_of', { path })
+  if (!bak) return null
+  const { readTextFile } = await import('@tauri-apps/plugin-fs')
+  return { path: bak, json: await readTextFile(bak) }
+}
+
+const AUTOSAVE_KEY = 'cuerider.autosave'
+
+/** the autosave record (desktop: a file in the app data folder · browser: localStorage) */
+export async function writeAutosave(data: string): Promise<void> {
+  if (isTauri) return tauriInvoke('autosave_write', { data })
+  localStorage.setItem(AUTOSAVE_KEY, data)
+}
+
+export async function readAutosave(): Promise<string | null> {
+  if (isTauri) {
+    const data = await tauriInvoke<string | null>('autosave_read').catch(() => null)
+    if (data) return data
+    // shows autosaved by older versions (localStorage)
+  }
+  try {
+    return localStorage.getItem(AUTOSAVE_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** a timestamped copy of the show in the backup folder (desktop only) */
+export async function writeSnapshot(name: string, json: string): Promise<void> {
+  if (!isTauri) return
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+  await tauriInvoke('snapshot_write', { stamp, name, json })
+}
+
+export async function openBackupFolder(): Promise<void> {
+  if (isTauri) await tauriInvoke('open_backup_folder')
 }
 
 export async function setWindowTitle(title: string) {

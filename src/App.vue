@@ -242,7 +242,7 @@ watch(
 )
 
 onMounted(async () => {
-  show.restoreAutosave()
+  await show.restoreAutosave()
   startOscControl(show, transport)
   startMidi(show, transport)
   startWallClock(show, transport)

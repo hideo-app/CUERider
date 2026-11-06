@@ -181,6 +181,9 @@ const en: Record<keyof typeof it, string> = {
   'settings.identify': 'Identify outputs',
   'settings.footerDesktop': 'Desktop app (Tauri).',
   'settings.footerBrowser': 'Browser mode: media files only last for this session — use the desktop app to keep file paths.',
+  'settings.backups': 'Backups',
+  'settings.backupsHint': 'Every save keeps the previous version next to the show (.bak); every 5 minutes a copy of the changed show goes to the backup folder (last 30).',
+  'settings.openBackups': 'Open backup folder',
   'settings.footerSaved': 'Audio/video settings are saved in the show file; the language on this computer.',
 
   // show / files
@@ -191,6 +194,8 @@ const en: Record<keyof typeof it, string> = {
   'show.dontSave': 'Don’t save',
   'show.saveFailed': 'Save failed: {error}',
   'show.openFailed': 'Open failed: {error}',
+  'show.openBackupAsk': 'The show could not be opened ({error}).\n\nThere is a copy of the version before the last save:\n{file}\n\nOpen that one?',
+  'show.autosaveFailed': 'Autosave failed: {error}. Save the show manually (Ctrl+S).',
 
   // errors / toasts
   'err.cue': 'Cue {n} "{name}": {msg}',
