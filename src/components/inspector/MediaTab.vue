@@ -7,6 +7,7 @@ import { formatTime, SILENCE_DB } from '../../utils/format'
 import { pickMediaFiles } from '../../platform'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
+import Waveform from '../Waveform.vue'
 
 const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
@@ -51,7 +52,7 @@ function sortSlices() {
         {{ t('insp.fileDuration') }} <span class="mono">{{ formatTime(cue.fileDuration) }}</span> · {{ t('insp.inUse') }}
         <span class="mono">{{ formatTime(effectiveLength) }}</span>
       </div>
-      <slot name="waveform"></slot>
+      <Waveform v-if="cue.file" :cue="cue" :editable="show.canEdit" />
       <div class="insp-grid">
         <label>{{ t('insp.start') }}</label>
         <TimeInput v-model="cue.startAt" />

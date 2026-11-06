@@ -1,4 +1,4 @@
-import type { Handle } from './handle'
+import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
 import type { VideoFit, VideoTarget } from '../types'
 import { isTauri, openOutputWindow } from '../platform'
@@ -12,7 +12,10 @@ export type OutputVoiceOptions = Omit<VoiceOptions, 'url'>
 type Targeted = { target: VideoTarget; iid: string }
 
 export type ToOutput =
-  | ({ t: 'play'; file: string; opts: OutputVoiceOptions; fit: VideoFit; holdLastFrame: boolean } & Targeted)
+  | ({ t: 'play'; file: string; opts: OutputVoiceOptions; fit: VideoFit; holdLastFrame: boolean; opacity: number } & Targeted)
+  | ({ t: 'fadeSpec'; spec: FadeSpec } & Targeted)
+  | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
+  | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
   | ({ t: 'stop'; fade: number } & Targeted)
   | ({ t: 'fade'; gain: number; seconds: number; stopWhenDone: boolean } & Targeted)
   | ({ t: 'pause' } & Targeted)
@@ -30,6 +33,7 @@ export type FromOutput =
   | { t: 'key'; hotkey: string }
   | ({ t: 'status'; elapsed: number; duration: number } & Targeted)
   | ({ t: 'ended' } & Targeted)
+  | ({ t: 'sliceEnd' } & Targeted)
   | ({ t: 'error'; message: string } & Targeted)
 
 /**
@@ -115,6 +119,9 @@ class VideoBridge {
       case 'ended':
         this.proxy(m)?.remoteEnded()
         break
+      case 'sliceEnd':
+        this.proxy(m)?.remoteSliceEnd()
+        break
       case 'error':
         this.proxy(m)?.remoteError(m.message)
         break
@@ -180,6 +187,8 @@ export class VideoProxy implements Handle {
   private opts: OutputVoiceOptions
   private fit: VideoFit
   private hold: boolean
+  private opacity: number
+  private devampCb: (() => void) | null = null
   private _elapsed = 0
   private _duration = 0
   private lastUpdate = 0
@@ -188,13 +197,14 @@ export class VideoProxy implements Handle {
   onEnded?: () => void
   onError?: (msg: string) => void
 
-  constructor(iid: string, target: VideoTarget, file: string, opts: OutputVoiceOptions, fit: VideoFit, holdLastFrame: boolean, knownDuration: number) {
+  constructor(iid: string, target: VideoTarget, file: string, opts: OutputVoiceOptions, fit: VideoFit, holdLastFrame: boolean, knownDuration: number, opacity = 1) {
     this.iid = iid
     this.target = target
     this.file = file
     this.opts = opts
     this.fit = fit
     this.hold = holdLastFrame
+    this.opacity = opacity
     const end = opts.endAt > 0 ? opts.endAt : knownDuration
     this._duration = end > 0 ? end - opts.startAt : 0
   }
@@ -232,7 +242,7 @@ export class VideoProxy implements Handle {
           : t('err.outputUnavailable'),
       )
     }
-    this.send({ t: 'play', file: this.file, opts: this.opts, fit: this.fit, holdLastFrame: this.hold })
+    this.send({ t: 'play', file: this.file, opts: this.opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity })
   }
 
   stop(fade: number) {
@@ -244,6 +254,25 @@ export class VideoProxy implements Handle {
 
   fadeTo(gain: number, seconds: number, stopWhenDone: boolean) {
     this.send({ t: 'fade', gain, seconds, stopWhenDone })
+  }
+
+  fade(spec: FadeSpec) {
+    this.send({ t: 'fadeSpec', spec })
+  }
+
+  devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
+    this.devampCb = onSliceEnd ?? null
+    this.send({ t: 'devamp', mode })
+  }
+
+  duck(gain: number, seconds: number) {
+    this.send({ t: 'duck', gain, seconds })
+  }
+
+  remoteSliceEnd() {
+    const cb = this.devampCb
+    this.devampCb = null
+    cb?.()
   }
 
   pause() {

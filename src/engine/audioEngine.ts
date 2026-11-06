@@ -1,5 +1,6 @@
 import { dbToGain } from '../utils/format'
 import { MediaVoice, type VoiceOptions } from './mediaVoice'
+import { BufferVoice } from './bufferVoice'
 import type { BusId } from '../types'
 import { t } from '../i18n'
 
@@ -69,6 +70,11 @@ export class AudioBus {
 
   createVoice(opts: VoiceOptions): MediaVoice {
     return new MediaVoice(this.ctx, this.gain, new Audio(), opts)
+  }
+
+  /** sample-accurate engine for loops / slices */
+  createBufferVoice(opts: VoiceOptions): BufferVoice {
+    return new BufferVoice(this.ctx, this.gain, opts)
   }
 }
 

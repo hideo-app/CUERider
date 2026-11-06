@@ -12,6 +12,7 @@ import { nextFreeNumber, renumber as renumberNumbers } from '../model/numbering'
 import { History } from '../model/history'
 import * as tree from '../model/tree'
 import { validateAll, type Issue } from '../model/validate'
+import { missingFiles as checkMissing } from '../engine/waveform'
 
 const AUTOSAVE_KEY = 'cuerider.autosave'
 
@@ -457,6 +458,19 @@ export const useShowStore = defineStore('show', () => {
   const missingFiles = ref(new Set<string>())
   const issues = computed<Map<string, Issue[]>>(() => validateAll(lists.value, { findCue: cueById, missingFiles: missingFiles.value }))
   const issueCount = computed(() => issues.value.size)
+
+  /** re-check media files on disk (desktop app): when files change and every 30 s */
+  async function refreshMissingFiles() {
+    const paths = [...new Set(allCues.value.filter(isMediaCue).map((c) => c.file))]
+    try {
+      const missing = await checkMissing(paths)
+      if ([...missing].join() !== [...missingFiles.value].join()) missingFiles.value = missing
+    } catch {
+      /* ignore */
+    }
+  }
+  watch(() => allCues.value.filter(isMediaCue).map((c) => c.file).join('|'), refreshMissingFiles)
+  setInterval(refreshMissingFiles, 30000)
 
   // ---------- undo / redo ----------
   const history = new History(JSON.stringify(show.value))

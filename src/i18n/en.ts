@@ -422,6 +422,11 @@ const en: Record<keyof typeof it, string> = {
   'footer.noBroken': 'no problems',
   'footer.reset': 'Reset',
   'footer.resetTitle': 'Hard stop everything, discard temporary changes and move playheads to the top',
+  'wave.loading': 'Building the waveform…',
+  'wave.error': 'Waveform not available for this file',
+  'wave.hint': 'Drag the start/end/slice markers · double-click to add a slice',
+  'wave.setStart': 'Start here (playing position)',
+  'wave.setEnd': 'End here (playing position)',
 }
 
 export default en

@@ -288,14 +288,7 @@ export class Runtime {
         }
         const target = this.d.targetOf(cue)
         if (!target) this.d.notify('fade-no-target', cue)
-        for (const t of target ? this.targetInstances(target, iid) : []) {
-          const c = this.controls.get(t.iid)
-          if (!c?.handle) continue
-          if (c.handle.fade) c.handle.fade(spec)
-          else if (spec.level !== undefined) c.handle.fadeTo(Math.pow(10, spec.level / 20), spec.duration, spec.stopWhenDone)
-          else if (spec.stopWhenDone) c.handle.stop(spec.duration)
-          if (spec.stopWhenDone) t.state = 'stopping'
-        }
+        for (const t of target ? this.targetInstances(target, iid) : []) this.applyFade(t.iid, spec)
         return new TimerHandle(cue.duration)
       }
       case 'start': {
@@ -392,6 +385,27 @@ export class Runtime {
     if (!others.length) return fadeIn
     for (const o of others) this.stop(o.iid, mode === 'cut' ? 0 : time)
     return mode === 'crossfade' && fadeIn <= 0 ? time : fadeIn
+  }
+
+  /** fade one instance; a group passes the fade on to everything it is playing */
+  private applyFade(iid: string, spec: FadeSpec) {
+    const c = this.controls.get(iid)
+    if (!c?.handle) return
+    if (c.handle instanceof GroupHandle) {
+      for (const child of [...c.children]) this.applyFade(child, spec)
+      if (spec.stopWhenDone) {
+        c.inst.state = 'stopping'
+        c.handle.stopped = true
+      }
+      return
+    }
+    if (c.handle.fade) c.handle.fade(spec)
+    else if (spec.level !== undefined) c.handle.fadeTo(Math.pow(10, spec.level / 20), spec.duration, spec.stopWhenDone)
+    else if (spec.stopWhenDone) c.handle.stop(spec.duration)
+    if (spec.stopWhenDone) {
+      c.inst.state = 'stopping'
+      c.stopped = true
+    }
   }
 
   private isTimeline(ctl: Control): boolean {

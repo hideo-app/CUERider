@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest'
+import { buildSegments, SegmentPlan } from './segments'
+
+const run = (plan: SegmentPlan, max = 20) => {
+  const out: number[] = []
+  for (let p = plan.next(); p && out.length < max; p = plan.next()) out.push(p.index)
+  return out
+}
+
+describe('SegmentPlan', () => {
+  it('plays a plain cue once, or n times', () => {
+    expect(run(new SegmentPlan(buildSegments(0, 10, [], 1), 1))).toEqual([0])
+    expect(run(new SegmentPlan(buildSegments(0, 10, [], 1), 3))).toEqual([0, 0, 0])
+  })
+
+  it('loops slices by their play counts and skips zero', () => {
+    const segs = buildSegments(0, 30, [{ time: 10, playCount: 3 }, { time: 20, playCount: 0 }], 1)
+    expect(segs.map((s) => [s.start, s.end, s.count])).toEqual([
+      [0, 10, 1],
+      [10, 20, 3],
+      [20, 30, 0],
+    ])
+    expect(run(new SegmentPlan(segs, 1))).toEqual([0, 1, 1, 1])
+  })
+
+  it('devamp leaves an infinite slice and continues', () => {
+    const plan = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: -1 }, { time: 20, playCount: 1 }], 1), 1)
+    expect(plan.next()?.index).toBe(0)
+    expect(plan.next()?.index).toBe(1)
+    expect(plan.next()?.index).toBe(1)
+    expect(plan.infinite).toBe(true)
+    plan.devamp('slice')
+    expect(plan.next()?.index).toBe(2)
+    expect(plan.next()).toBeNull()
+  })
+
+  it('devamp on an infinitely looping cue plays to the end once', () => {
+    const plan = new SegmentPlan(buildSegments(0, 10, [], 1), 0)
+    plan.next()
+    expect(plan.next()?.index).toBe(0)
+    plan.devamp('slice')
+    expect(plan.next()).toBeNull()
+  })
+
+  it('devamp cue ignores every loop', () => {
+    const plan = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: -1 }, { time: 20, playCount: 5 }], 1), 1)
+    plan.next()
+    plan.next()
+    plan.devamp('cue')
+    expect(run(plan)).toEqual([2])
+  })
+
+  it('computes total time and the last pass', () => {
+    const plan = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: 2 }], 1), 1)
+    plan.next()
+    expect(plan.totalTime()).toBe(10 + 20 * 2)
+    expect(plan.lastPass).toBe(false)
+    plan.next()
+    plan.next()
+    expect(plan.lastPass).toBe(true)
+    expect(plan.elapsed(25)).toBe(10 + 20 + 15)
+  })
+
+  it('does not spin when every slice is skipped', () => {
+    const plan = new SegmentPlan(buildSegments(0, 20, [{ time: 10, playCount: 0 }], 0), 0)
+    expect(run(plan)).toEqual([])
+  })
+})

@@ -40,6 +40,17 @@ function handle(m: ToOutput) {
     case 'fade':
       layers.get(m.iid)?.voice.fadeTo(m.gain, m.seconds, m.stopWhenDone)
       break
+    case 'fadeSpec':
+      layers.get(m.iid)?.voice.fade(m.spec)
+      break
+    case 'devamp': {
+      const iid = m.iid
+      layers.get(iid)?.voice.devamp(m.mode, () => post({ t: 'sliceEnd', target, iid }))
+      break
+    }
+    case 'duck':
+      layers.get(m.iid)?.voice.duck(m.gain, m.seconds)
+      break
     case 'pause':
       layers.get(m.iid)?.voice.pause()
       break
@@ -170,10 +181,16 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   el.className = 'layer'
   el.style.objectFit = m.fit
   el.style.zIndex = String(++z)
+  el.style.opacity = String(m.opacity ?? 1)
   el.playsInline = true
   stage.appendChild(el)
   const voice = new MediaVoice(ctx, master, el, { ...m.opts, url: resolveUrl(m.file) })
   voice.unloadOnEnd = !m.holdLastFrame
+  voice.opacity = m.opacity ?? 1
+  voice.onOpacity = (value, seconds) => {
+    el.style.transition = `opacity ${Math.max(0, seconds)}s linear`
+    el.style.opacity = String(value)
+  }
   const layer: Layer = { el, voice, explicitStop: false, ended: false }
   layers.set(m.iid, layer)
   voice.onError = (msg) => post({ t: 'error', target, iid: m.iid, message: msg })

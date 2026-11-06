@@ -420,4 +420,9 @@ export default {
   'footer.noBroken': 'nessun problema',
   'footer.reset': 'Reset',
   'footer.resetTitle': 'Ferma tutto, annulla le modifiche temporanee e riporta i playhead all\'inizio',
+  'wave.loading': 'Calcolo della forma d’onda…',
+  'wave.error': 'Forma d’onda non disponibile per questo file',
+  'wave.hint': 'Trascina i marker inizio/fine/slice · doppio clic per aggiungere uno slice',
+  'wave.setStart': 'Inizio qui (posizione in riproduzione)',
+  'wave.setEnd': 'Fine qui (posizione in riproduzione)',
 }

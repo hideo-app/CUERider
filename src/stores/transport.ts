@@ -8,6 +8,7 @@ import { audioEngine } from '../engine/audioEngine'
 import { videoBridge, VideoProxy } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
+import { BUFFER_MAX_SECONDS } from '../engine/bufferVoice'
 import { Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
 import { isSkipped, playheadAfterGo } from '../model/tree'
 import { useShowStore } from './show'
@@ -55,15 +56,27 @@ export const useTransportStore = defineStore('transport', () => {
   function voiceOpts(cue: MediaCue, o: MediaStartOptions): VoiceOptions {
     return {
       url: mediaUrl(cue.file),
-      volumeDb: cue.volume + cue.trim,
+      volumeDb: cue.volume,
+      trimDb: cue.trim,
       startAt: cue.startAt,
       endAt: cue.endAt,
       fadeIn: o.fadeIn,
       fadeOut: cue.fadeOut,
       loop: cue.playCount === 0,
+      playCount: cue.playCount,
+      slices: cue.slices,
+      firstSlicePlayCount: cue.firstSlicePlayCount,
+      rate: cue.rate,
+      preservePitch: cue.preservePitch,
       pan: cue.pan,
       offset: o.offset,
     }
+  }
+
+  /** loops / slices on a file that fits in memory → sample-accurate engine */
+  function wantsBuffer(cue: MediaCue): boolean {
+    const loops = cue.playCount !== 1 || cue.slices.length > 0
+    return loops && cue.fileDuration > 0 && cue.fileDuration <= BUFFER_MAX_SECONDS && !(cue.preservePitch && cue.rate !== 1)
   }
 
   const runtime = new Runtime({
@@ -76,14 +89,15 @@ export const useTransportStore = defineStore('transport', () => {
       switch (cue.type) {
         case 'audio': {
           if (!cue.file) throw new Error(t('err.noAudioFile', { n: cue.number }))
-          const v = audioEngine().bus(busOf(cue, showStore.listOfCue(cue.id))).createVoice(voiceOpts(cue, o))
+          const bus = audioEngine().bus(busOf(cue, showStore.listOfCue(cue.id)))
+          const v = wantsBuffer(cue) ? bus.createBufferVoice(voiceOpts(cue, o)) : bus.createVoice(voiceOpts(cue, o))
           v.onError = (m) => notify(cueMsg(cue, m))
           return v
         }
         case 'video': {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
           const { url: _url, ...opts } = voiceOpts(cue, o)
-          const p = new VideoProxy(iid, cue.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration)
+          const p = new VideoProxy(iid, cue.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity)
           p.onError = (m) => notify(cueMsg(cue, m))
           return p
         }

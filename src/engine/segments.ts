@@ -1,0 +1,148 @@
+/**
+ * Play order of a media cue with slices and loops (QLab "Time & Loops").
+ * The file range [start, end] is split by slice markers; each slice has a play count
+ * (0 = skip, -1 = infinite, n), and the whole cue has a play count too.
+ * `next()` returns the next pass to play; Devamp changes the remaining plan.
+ */
+
+export interface Segment {
+  start: number
+  end: number
+  /** 0 skip · -1 infinite · n times */
+  count: number
+}
+
+export interface Pass {
+  index: number
+  start: number
+  end: number
+}
+
+export function buildSegments(startAt: number, end: number, slices: { time: number; playCount: number }[], firstCount: number): Segment[] {
+  const marks = slices.map((s) => s.time).filter((t) => t > startAt + 0.01 && t < end - 0.01)
+  const counts = slices.filter((s) => s.time > startAt + 0.01 && s.time < end - 0.01).map((s) => s.playCount)
+  const bounds = [startAt, ...marks, end]
+  const segs: Segment[] = []
+  for (let i = 0; i < bounds.length - 1; i++) segs.push({ start: bounds[i], end: bounds[i + 1], count: i === 0 ? firstCount : counts[i - 1] })
+  return segs
+}
+
+export class SegmentPlan {
+  private segs: Segment[]
+  /** -1 infinite, n remaining whole-cue passes */
+  private cueLeft: number
+  private segIdx = -1
+  private left = 0
+  private noLoops = false
+  /** completed audio time (seconds of file) */
+  private doneTime = 0
+  private current: Pass | null = null
+
+  constructor(segs: Segment[], cuePlayCount: number) {
+    this.segs = segs
+    this.cueLeft = cuePlayCount === 0 ? -1 : Math.max(1, cuePlayCount)
+  }
+
+  private countOf(i: number) {
+    const c = this.segs[i].count
+    if (this.noLoops) return c === 0 ? 0 : 1
+    return c
+  }
+
+  get pass(): Pass | null {
+    return this.current
+  }
+
+  /** advance to the next pass, or null at the end */
+  next(): Pass | null {
+    if (this.current) this.doneTime += this.current.end - this.current.start
+    if (this.segIdx >= 0 && (this.left === -1 || this.left > 1)) {
+      if (this.left > 0) this.left--
+      return (this.current = this.make(this.segIdx))
+    }
+    let i = this.segIdx + 1
+    for (let guard = 0; guard < 2; ) {
+      while (i < this.segs.length && this.countOf(i) === 0) i++
+      if (i < this.segs.length) {
+        this.segIdx = i
+        this.left = this.countOf(i)
+        return (this.current = this.make(i))
+      }
+      if (this.cueLeft === -1 || this.cueLeft > 1) {
+        if (this.cueLeft > 0) this.cueLeft--
+        i = 0
+        guard++ // a cue whose slices are all skipped must not spin forever
+        continue
+      }
+      break
+    }
+    return (this.current = null)
+  }
+
+  private make(index: number): Pass {
+    return { index, start: this.segs[index].start, end: this.segs[index].end }
+  }
+
+  /** leave the current loop: 'slice' = finish this slice, 'cue' = ignore all loops from now on */
+  devamp(mode: 'slice' | 'cue') {
+    if (mode === 'cue') this.noLoops = true
+    this.left = 1
+    // a single-slice cue loops as a whole: devamp means "stop looping"
+    if (mode === 'cue' || this.segs.length === 1) this.cueLeft = 1
+  }
+
+  /** true if the plan contains an infinite loop that has not been devamped */
+  get infinite(): boolean {
+    if (this.noLoops) return false
+    if (this.cueLeft === -1) return true
+    if (this.left === -1) return true
+    return this.segs.slice(this.segIdx + 1).some((s) => s.count === -1)
+  }
+
+  /** total play time in file seconds (0 if infinite) */
+  totalTime(): number {
+    if (this.infinite) return 0
+    let t = this.doneTime
+    if (this.current) t += (this.current.end - this.current.start) * Math.max(1, this.left)
+    // remaining segments of this cue pass
+    for (let i = this.segIdx + 1; i < this.segs.length; i++) t += (this.segs[i].end - this.segs[i].start) * Math.max(0, this.countOf(i))
+    // remaining whole-cue passes
+    if (this.cueLeft > 1) {
+      const once = this.segs.reduce((a, s, i) => a + (s.end - s.start) * Math.max(0, this.countOf(i)), 0)
+      t += once * (this.cueLeft - 1)
+    }
+    return t
+  }
+
+  /** played file seconds given the position inside the current pass */
+  elapsed(position: number): number {
+    if (!this.current) return this.doneTime
+    return this.doneTime + Math.max(0, Math.min(position, this.current.end) - this.current.start)
+  }
+
+  /** is the current pass the last one? (for the end-of-cue fade-out) */
+  get lastPass(): boolean {
+    if (this.infinite) return false
+    if (this.left > 1) return false
+    for (let i = this.segIdx + 1; i < this.segs.length; i++) if (this.countOf(i) !== 0) return false
+    return this.cueLeft <= 1
+  }
+
+  clone(): SegmentPlan {
+    const c = new SegmentPlan(this.segs, 1)
+    Object.assign(c, { cueLeft: this.cueLeft, segIdx: this.segIdx, left: this.left, noLoops: this.noLoops, doneTime: this.doneTime, current: this.current })
+    return c
+  }
+
+  /** restart from a file position (seek): counts reset, position mapped to its segment */
+  restartAt(time: number): Pass | null {
+    this.doneTime = 0
+    this.current = null
+    let idx = this.segs.findIndex((s) => time >= s.start && time < s.end)
+    if (idx < 0) idx = this.segs.length - 1
+    this.segIdx = idx
+    this.left = this.countOf(idx) === 0 ? 1 : this.countOf(idx)
+    this.current = this.make(idx)
+    return this.current
+  }
+}

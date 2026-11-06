@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod media;
 mod obs;
 
 /// WebView2 hides audio output device names until the page is granted microphone
@@ -52,7 +53,7 @@ pub fn run() {
       app.manage(obs::ObsServer { port });
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![obs::obs_server_port])
+    .invoke_handler(tauri::generate_handler![obs::obs_server_port, media::waveform_peaks, media::files_exist])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");
 }
