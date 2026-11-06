@@ -230,6 +230,11 @@ export function videoBridge(): VideoBridge {
 /** builds the bus voice that plays an OBS video's sound here, from a file position */
 export type CompanionFactory = (offset: number, playCount: number) => MediaVoice
 
+/** lip sync: realign the output picture to the sound when they drift apart by this much… */
+const RESYNC_DRIFT_S = 0.2
+/** …at most this often (a seek is a small visible jump) */
+const RESYNC_EVERY_MS = 3000
+
 export class VideoProxy implements Handle, LinkedOutput {
   readonly iid: string
   /** can change while playing (reroute) */
@@ -263,6 +268,8 @@ export class VideoProxy implements Handle, LinkedOutput {
   private companionBase = 0
   /** the companion is playing: until then (or if it fails) the proxy keeps its own clock */
   private companionLive = false
+  /** last time the picture was realigned to the sound (performance.now ms) */
+  private lastResync = 0
   onEnded?: () => void
   onError?: (msg: string) => void
   /** non-fatal information for the operator (e.g. OBS not connected yet) */
@@ -373,6 +380,7 @@ export class VideoProxy implements Handle, LinkedOutput {
   }
 
   update(elapsed: number, duration: number) {
+    this.resyncPicture(elapsed)
     this._elapsed = elapsed + this.elapsedBase
     if (duration > 0 && isFinite(duration)) {
       this._duration = duration + this.elapsedBase
@@ -419,6 +427,23 @@ export class VideoProxy implements Handle, LinkedOutput {
         this.onError?.(String((e as Error).message ?? e))
       },
     )
+  }
+
+  /**
+   * The sound plays here (companion) and the picture in the output: if the picture drifts
+   * from the sound, move the picture (never the sound, so the audio stays seamless).
+   * Single-pass videos only: a seek is a position inside one pass.
+   */
+  private resyncPicture(pictureElapsed: number) {
+    const v = this.companion
+    if (!v || !this.companionLive || this._paused || this.finished || !this.connected) return
+    if (this.opts.playCount !== 1 || (this.opts.slices?.length ?? 0) > 0) return
+    const now = performance.now()
+    if (now - this.lastResync < RESYNC_EVERY_MS) return
+    const sound = v.elapsed + this.companionBase - this.elapsedBase
+    if (Math.abs(pictureElapsed - sound) < RESYNC_DRIFT_S) return
+    this.lastResync = now
+    this.send({ t: 'seek', time: sound })
   }
 
   /** (re)send the video at the current position */

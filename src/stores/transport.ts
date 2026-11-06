@@ -52,10 +52,12 @@ function videoKeepsSoundInObs(cue: MediaCue): boolean {
 function videoRoute(cue: VideoCue, list: CueList | null) {
   const target = cue.target
   const bus = busOf(cue, list)
-  // window: the output window plays the sound on the bus device itself (keeps lip sync).
-  // OBS + bus: device ids differ in OBS, so the sound plays here, on the bus, in parallel.
-  const separate = target === 'obs' && !videoKeepsSoundInObs(cue)
-  const audio: VideoAudio = target === 'obs' ? (separate ? 'none' : 'embed') : bus
+  // The sound of a video on a bus always plays HERE, in the main window, on that bus; the
+  // output (window or OBS) only shows the picture, muted. Opening, closing or hiding the
+  // output window never touches the sound, and the picture is kept in step with it
+  // (VideoProxy.resyncPicture). Only an OBS video set to "inside OBS" keeps its sound there.
+  const separate = target === 'window' || !videoKeepsSoundInObs(cue)
+  const audio: VideoAudio = separate ? 'none' : 'embed'
   return { target, bus, separate, audio, key: `${target}|${audio}|${separate ? bus : ''}` }
 }
 
