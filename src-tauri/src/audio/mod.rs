@@ -332,6 +332,12 @@ impl Control {
     }
     // streams nobody renders on are closed (after the buses left them)
     self.streams.retain(|s| used.contains(&s.serial));
+    for s in &self.streams {
+      log::info!("audio: {} open, {} Hz, {} ch", s.name, s.rate, s.channels);
+    }
+    for (dev, e) in &self.errors {
+      log::warn!("audio: device {dev:?}: {e}");
+    }
     self.publish();
   }
 
