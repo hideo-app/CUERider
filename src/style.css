@@ -184,6 +184,8 @@ textarea {
   letter-spacing: 0.06em;
   font-weight: 600;
   min-height: 34px;
+  /* in a column panel a tall body must not squeeze the header */
+  flex-shrink: 0;
 }
 .spacer {
   flex: 1;

@@ -120,6 +120,7 @@ function audition() {
 }
 .tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 2px;
   padding: 6px 8px 0;
   border-bottom: 1px solid var(--line);
