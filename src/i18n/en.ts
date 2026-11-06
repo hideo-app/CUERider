@@ -28,6 +28,9 @@ const en: Record<keyof typeof it, string> = {
   'bus.bus4': 'Bus 4',
   'bus.listDefault': 'Default output',
   'bus.listDefaultTitle': 'Bus used by the cues of this list set to "Automatic" output',
+  'bus.generic': 'Bus {n}',
+  'settings.addBus': 'Add bus',
+  'settings.removeBus': 'Remove this bus (lists and cues on it go back to the default bus)',
   'bus.cart': 'Instant',
 
   // transitions

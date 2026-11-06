@@ -100,9 +100,10 @@ describe('migrateShow', () => {
       },
       names,
     )
-    expect(Object.keys(s.settings.buses).sort()).toEqual(['bus2', 'bus3', 'bus4', 'cart', 'queue'])
+    // bus3 is used by a list: it stays; the unused, never set up bus2 / bus4 are gone
+    expect(Object.keys(s.settings.buses).sort()).toEqual(['bus3', 'cart', 'queue'])
     expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '', nativeDevice: '', outStart: 0, outMono: false })
-    expect(s.settings.buses.bus2).toEqual({ deviceId: '', volume: 0, name: '', nativeDevice: '', outStart: 0, outMono: false })
+    expect(s.settings.buses.bus3).toEqual({ deviceId: '', volume: 0, name: '', nativeDevice: '', outStart: 0, outMono: false })
     expect(s.lists.map((l) => l.bus)).toEqual(['queue', 'cart', 'bus3'])
     expect((s.lists[0].cues[0] as AudioCue).bus).toBe('auto')
   })
@@ -124,6 +125,27 @@ describe('migrateShow', () => {
     )
     expect(s.settings.audioBuffers).toEqual({ 'asio:Studio USB ASIO Driver': 128 })
     expect('audioBuffer' in s.settings).toBe(false)
+  })
+
+  it('keeps the buses a show set up and points lost buses back to the defaults', () => {
+    const s = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [{ id: 'l', kind: 'list', name: 'L', bus: 'gone', cues: [{ id: 'a', type: 'audio', bus: 'gone' }, { id: 'b', type: 'audio', bus: 'bus-x1' }] }],
+        settings: {
+          buses: { queue: {}, bus2: { name: 'Control' }, bus4: {}, 'bus-x1': { name: 'Studio', volume: -6 }, cart: {} },
+          videoBus: 'gone',
+        },
+      },
+      names,
+    )
+    expect(Object.keys(s.settings.buses)).toEqual(['queue', 'bus2', 'bus-x1', 'cart'])
+    expect(s.settings.buses['bus-x1']).toMatchObject({ name: 'Studio', volume: -6, nativeDevice: '' })
+    expect(s.lists[0].bus).toBe('queue')
+    expect((s.lists[0].cues as AudioCue[]).map((c) => c.bus)).toEqual(['auto', 'bus-x1'])
+    expect(s.settings.videoBus).toBe('auto')
   })
 
   it('rejects other files', () => {

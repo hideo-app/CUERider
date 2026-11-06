@@ -72,6 +72,8 @@ pub enum Cmd {
   /// devamp: switch to `source` once `at` frames of the current source have been read
   Splice { id: u32, source: Box<Source>, at: u64 },
   Volume(f32),
+  /// the bus was removed: every voice stops
+  Clear,
 }
 
 /// what the audio thread hands back to be freed elsewhere (only ever dropped)
@@ -450,6 +452,11 @@ impl BusMixer {
           }
         }
         Cmd::Volume(db) => self.volume.ramp_to(db_to_gain(db), (rate / 50) as u64, Curve::Linear, 0.5, true),
+        Cmd::Clear => {
+          while let Some(v) = self.voices.pop() {
+            Self::retire(&mut self.trash, v);
+          }
+        }
       }
     }
   }

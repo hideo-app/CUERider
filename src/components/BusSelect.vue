@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BUS_IDS, type BusId } from '../types'
+import type { BusId } from '../types'
 import { useShowStore } from '../stores/show'
 
 /**
@@ -15,6 +15,6 @@ const show = useShowStore()
   <select v-model="model">
     <option v-if="autoLabel" value="auto">{{ autoLabel }}</option>
     <option v-if="embedLabel" value="embed">{{ embedLabel }}</option>
-    <option v-for="id in BUS_IDS" :key="id" :value="id">{{ show.busName(id) }}</option>
+    <option v-for="id in show.visibleBuses" :key="id" :value="id">{{ show.busName(id) }}</option>
   </select>
 </template>

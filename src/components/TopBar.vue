@@ -238,6 +238,10 @@ watch(
   align-items: center;
   flex: 0 1 auto;
   margin-left: auto;
+  /* any number of buses: past the room there is, the faders scroll sideways */
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 .bus {
   display: flex;
@@ -408,6 +412,9 @@ watch(
     grid-template-columns: 1fr;
     grid-auto-columns: unset;
     gap: 10px;
+    overflow-x: visible;
+    max-height: 70vh;
+    overflow-y: auto;
   }
   .file.open {
     display: flex;

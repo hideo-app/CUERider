@@ -26,6 +26,9 @@ export default {
   'bus.bus4': 'Bus 4',
   'bus.listDefault': 'Uscita predefinita',
   'bus.listDefaultTitle': 'Bus usato dalle cue di questa lista con uscita "Automatica"',
+  'bus.generic': 'Bus {n}',
+  'settings.addBus': 'Aggiungi bus',
+  'settings.removeBus': 'Rimuovi questo bus (liste e cue che lo usano tornano al bus predefinito)',
   'bus.cart': 'Istantanea',
 
   // transitions

@@ -2,8 +2,8 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { BUS_IDS, CUE_TYPES, isBusId, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
-import { createCue, createList, defaultSettings, type NameFn } from './factory'
+import { busIds, CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, QUEUE_BUS, type BusSettings, type ShowSettings, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { createCue, createList, defaultBus, defaultSettings, type NameFn } from './factory'
 import { uid } from '../utils/format'
 
 type Raw = Record<string, unknown>
@@ -35,7 +35,8 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
   const base = createCue(type, String(raw.number ?? ''), names.cueName)
   const c = fill(base, raw) as Cue & Raw
   c.type = type
-  if ('bus' in c && c.bus !== 'auto' && c.bus !== 'embed' && !isBusId(c.bus)) c.bus = 'auto'
+  // checked against the show's buses once they are known (see fixBuses)
+  if ('bus' in c && (typeof c.bus !== 'string' || !c.bus)) c.bus = 'auto'
 
   // ---- v1 → v2 field renames ----
   if (typeof raw.hotkey === 'string' && !(isObj(raw.triggers) && raw.triggers.hotkey)) c.triggers.hotkey = raw.hotkey
@@ -91,6 +92,54 @@ function cartFromV1(slots: Raw[], cols: number, names: MigrateNames): CueList {
   return cart
 }
 
+/** the bus settings a file had before every bus was optional ('bus2'…'bus4' always existed) */
+const LEGACY_OPTIONAL_BUSES = ['bus2', 'bus3', 'bus4']
+
+/**
+ * Buses: every saved bus gets the current defaults; the always-present 'queue' and 'cart'
+ * are added if missing; the old fixed 'bus2'…'bus4' are dropped when nothing uses them and
+ * they were never set up. Lists, cues and the video default that point to a bus the show
+ * no longer has fall back to their defaults.
+ */
+function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
+  const saved = isObj(raw.buses) ? raw.buses : {}
+  const buses: Record<string, BusSettings> = {}
+  for (const [id, b] of Object.entries(saved)) if (id && isObj(b)) buses[id] = fill(defaultBus(), b)
+  for (const id of FIXED_BUSES) buses[id] ??= settings.buses[id] ?? defaultBus()
+  // the v1 single output (set above) wins over an empty queue entry
+  if (!isObj(raw.buses) && settings.buses.queue) buses.queue = settings.buses.queue
+
+  const used = new Set<string>([settings.videoBus])
+  const visit = (cues: Cue[]) => {
+    for (const c of cues) {
+      if ('bus' in c && typeof c.bus === 'string') used.add(c.bus)
+      if (isGroupCue(c)) visit(c.children)
+    }
+  }
+  for (const l of lists) {
+    used.add(l.bus)
+    visit(l.cues)
+  }
+  for (const id of LEGACY_OPTIONAL_BUSES) {
+    // in use but never saved (they existed implicitly): keep them
+    if (!buses[id] && used.has(id)) buses[id] = defaultBus()
+    const b = buses[id]
+    if (b && !used.has(id) && !b.name.trim() && !b.deviceId && !b.nativeDevice && b.volume === 0) delete buses[id]
+  }
+  settings.buses = buses
+
+  const known = (v: unknown) => isBusId(v, settings)
+  for (const l of lists) if (!known(l.bus)) l.bus = l.kind === 'cart' ? CART_BUS : QUEUE_BUS
+  const fixCues = (cues: Cue[]) => {
+    for (const c of cues) {
+      if ('bus' in c && c.bus !== 'auto' && c.bus !== 'embed' && !known(c.bus)) c.bus = 'auto'
+      if (isGroupCue(c)) fixCues(c.children)
+    }
+  }
+  for (const l of lists) fixCues(l.cues)
+  if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !known(settings.videoBus)) settings.videoBus = 'auto'
+}
+
 export function migrateShow(data: unknown, names: MigrateNames): Show {
   if (!isObj(data) || data.app !== 'CueRider') throw new Error('not a CueRider show')
   const settingsRaw = isObj(data.settings) ? data.settings : {}
@@ -107,10 +156,10 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   if (!isObj(settings.audioBuffers)) settings.audioBuffers = {}
   for (const [k, v] of Object.entries(settings.audioBuffers)) if (!(Number.isFinite(v) && v > 0)) delete settings.audioBuffers[k]
   if (oldBuffer > 0)
-    for (const r of [...BUS_IDS.map((id) => settings.buses[id]), settings.audition])
+    for (const r of [...busIds(settings).map((id) => settings.buses[id]), settings.audition])
       if (/^asio:/i.test(r.nativeDevice) && !settings.audioBuffers[r.nativeDevice]) settings.audioBuffers[r.nativeDevice] = oldBuffer
   if (settings.videoTarget !== 'window' && settings.videoTarget !== 'obs') settings.videoTarget = 'window'
-  if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !isBusId(settings.videoBus)) settings.videoBus = 'auto'
+
 
   let lists: CueList[]
   if (Array.isArray(data.lists)) {
@@ -126,7 +175,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
         rows: Number(l.rows ?? base.rows),
         cols: Number(l.cols ?? base.cols),
         playheadId: (l.playheadId as string | null) ?? null,
-        bus: isBusId(l.bus) ? l.bus : base.bus,
+        bus: typeof l.bus === 'string' && l.bus ? l.bus : base.bus,
       } as CueList
     })
   } else {
@@ -139,6 +188,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
     lists.push(slots.some((s) => s.file) ? cartFromV1(slots, Number(settingsRaw.cartColumns ?? 4), names) : createList('cart', names.cart))
   }
   if (!lists.length) lists.push(createList('list', names.list))
+  fixBuses(settings, settingsRaw, lists)
   const activeListId = lists.some((l) => l.id === data.activeListId) ? String(data.activeListId) : lists[0].id
   return { app: 'CueRider', version: 2, name: String(data.name ?? ''), lists, activeListId, settings }
 }

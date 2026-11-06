@@ -193,6 +193,13 @@ class NativeAudio {
     return tauriInvoke('audio_play', { req })
   }
 
+  /** a bus volume as the fader moves (the engine ramps to it in 20 ms) */
+  volume(bus: EngineBusId, db: number) {
+    tauriInvoke('audio_volume', { bus, db }).catch(() => {
+      /* the bus is not in the engine yet: the next configure carries the volume */
+    })
+  }
+
   control(id: number, op: Record<string, unknown>) {
     tauriInvoke('audio_control', { id, op }).catch((e) => console.warn('audio_control', e))
   }

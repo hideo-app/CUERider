@@ -28,14 +28,12 @@ use mixer::{BusMixer, Cmd, FadeSpec, Trash, Voice, VoiceInit, VoiceShared, ST_EN
 use plan::PlanSpec;
 use source::{Source, SourceShared, Start};
 
-pub const BUS_NAMES: [&str; 6] = ["queue", "bus2", "bus3", "bus4", "cart", "audition"];
+/// buses the engine can hold: the show's buses (any number, by id) plus the preview one
+pub const MAX_BUSES: usize = 32;
 const DEFAULT_RATE: u32 = 48000;
 /// prepared (preloaded) sources kept at most
 const MAX_PREPARED: usize = 64;
 
-fn bus_index(name: &str) -> Result<usize, String> {
-  BUS_NAMES.iter().position(|b| *b == name).ok_or_else(|| format!("unknown bus {name}"))
-}
 
 // ------------------------------------------------------------------ shared state
 
@@ -81,7 +79,44 @@ impl BusSlot {
 }
 
 struct Shared {
-  buses: [BusSlot; 6],
+  /// a fixed table, so the audio callback never sees it change shape; buses take a slot by id
+  buses: [BusSlot; MAX_BUSES],
+  /// slot → bus id (None = free); written by the control thread when the config changes
+  names: Mutex<Vec<Option<String>>>,
+}
+
+impl Shared {
+  fn slot(&self, bus: &str) -> Result<usize, String> {
+    self.names.lock().unwrap().iter().position(|n| n.as_deref() == Some(bus)).ok_or_else(|| format!("unknown bus {bus}"))
+  }
+
+  fn name_of(&self, slot: usize) -> Option<String> {
+    self.names.lock().unwrap().get(slot).cloned().flatten()
+  }
+
+  /// gives every configured bus a slot (kept across configs); a bus removed from the
+  /// config frees its slot and its voices stop
+  fn assign(&self, wanted: &[String]) -> Vec<String> {
+    let mut names = self.names.lock().unwrap();
+    for (i, n) in names.iter_mut().enumerate() {
+      if n.as_ref().is_some_and(|n| !wanted.contains(n)) {
+        self.buses[i].stream.store(0, Ordering::Relaxed);
+        let _ = self.buses[i].send(Cmd::Clear);
+        *n = None;
+      }
+    }
+    let mut refused = Vec::new();
+    for w in wanted {
+      if names.iter().any(|n| n.as_ref() == Some(w)) {
+        continue;
+      }
+      match names.iter().position(|n| n.is_none()) {
+        Some(free) => names[free] = Some(w.clone()),
+        None => refused.push(w.clone()),
+      }
+    }
+    refused
+  }
 }
 
 // ------------------------------------------------------------------ config / status
@@ -430,8 +465,13 @@ impl Control {
     self.errors.clear();
     let mut used = Vec::new();
     let shared = self.shared.clone();
-    for (i, slot) in shared.buses.iter().enumerate() {
-      let cfg = self.config.buses.iter().find(|b| b.bus == BUS_NAMES[i]).cloned().unwrap_or_default();
+    let wanted: Vec<String> = self.config.buses.iter().map(|b| b.bus.clone()).collect();
+    for bus in shared.assign(&wanted) {
+      log::warn!("audio: too many buses, {bus} is not played");
+    }
+    for cfg in self.config.buses.clone() {
+      let Ok(i) = shared.slot(&cfg.bus) else { continue };
+      let slot = &shared.buses[i];
       slot.start.store(cfg.out_start, Ordering::Relaxed);
       slot.mono.store(cfg.mono, Ordering::Relaxed);
       let _ = slot.send(Cmd::Volume(cfg.volume_db));
@@ -488,7 +528,7 @@ impl Control {
           .iter()
           .enumerate()
           .filter(|(_, b)| b.stream.load(Ordering::Relaxed) == s.serial)
-          .map(|(i, _)| BUS_NAMES[i].to_string())
+          .filter_map(|(i, _)| self.shared.name_of(i))
           .collect(),
       })
       .collect();
@@ -649,7 +689,7 @@ struct VoiceState {
 #[serde(rename_all = "camelCase")]
 struct StatePayload {
   voices: Vec<VoiceState>,
-  peaks: HashMap<&'static str, [f32; 2]>,
+  peaks: HashMap<String, [f32; 2]>,
 }
 
 pub struct AudioEngine {
@@ -668,7 +708,7 @@ impl AudioEngine {
   }
 
   fn start_with(emit: Box<dyn Fn(StatePayload) + Send>) -> Arc<AudioEngine> {
-    let shared = Arc::new(Shared { buses: std::array::from_fn(|_| BusSlot::new()) });
+    let shared = Arc::new(Shared { buses: std::array::from_fn(|_| BusSlot::new()), names: Mutex::new(vec![None; MAX_BUSES]) });
     let (tx, rx) = mpsc::channel();
     let status = Arc::new(Mutex::new(Vec::new()));
     let (sh, ctl_tx, st) = (shared.clone(), tx.clone(), status.clone());
@@ -721,7 +761,7 @@ impl AudioEngine {
   }
 
   fn key(&self, bus: &str, path: &str, plan: &PlanSpec) -> Option<PrepKey> {
-    let bus = bus_index(bus).ok()?;
+    let bus = self.shared.slot(bus).ok()?;
     Some(PrepKey { path: path.to_string(), plan: plan.key(), rate: self.shared.buses[bus].rate() })
   }
 
@@ -754,7 +794,7 @@ impl AudioEngine {
   }
 
   fn play(&self, r: PlayReq) -> Result<(), String> {
-    let bus = bus_index(&r.bus)?;
+    let bus = self.shared.slot(&r.bus)?;
     let slot = &self.shared.buses[bus];
     let rate = slot.rate();
     let prepared = if r.offset <= 0.0 { self.key(&r.bus, &r.path, &r.plan).and_then(|k| self.take_prepared(&k, &r.plan)) } else { None };
@@ -767,6 +807,11 @@ impl AudioEngine {
     let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
+  }
+
+  fn volume(&self, bus: &str, db: f32) -> Result<(), String> {
+    let slot = self.shared.slot(bus)?;
+    self.shared.buses[slot].send(Cmd::Volume(db))
   }
 
   fn control(&self, id: u32, op: Op) -> Result<(), String> {
@@ -855,10 +900,13 @@ impl AudioEngine {
       }
       let mut peaks = HashMap::new();
       let mut loud = false;
+      let names = self.shared.names.lock().unwrap().clone();
       for (i, b) in self.shared.buses.iter().enumerate() {
         let p = [f32::from_bits(b.peaks[0].swap(0, Ordering::Relaxed)), f32::from_bits(b.peaks[1].swap(0, Ordering::Relaxed))];
         loud |= p[0] > 0.0 || p[1] > 0.0;
-        peaks.insert(BUS_NAMES[i], p);
+        if let Some(name) = &names[i] {
+          peaks.insert(name.clone(), p);
+        }
       }
       if voices.is_empty() && !loud {
         // idle: an occasional frame so the meters fall back to zero
@@ -908,6 +956,12 @@ pub fn audio_play(req: PlayReq, engine: EngineState<'_>) -> Result<(), String> {
 #[tauri::command]
 pub fn audio_control(id: u32, op: Op, engine: EngineState<'_>) -> Result<(), String> {
   engine.control(id, op)
+}
+
+/// a bus volume as the fader moves (straight to the mixer, with a short ramp)
+#[tauri::command]
+pub fn audio_volume(bus: String, db: f32, engine: EngineState<'_>) -> Result<(), String> {
+  engine.volume(&bus, db)
 }
 
 #[cfg(test)]

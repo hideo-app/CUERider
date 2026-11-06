@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
-import { BUS_IDS, hasTarget, isGroupCue, isMediaCue } from '../types'
+import { busIds, CART_BUS, FIXED_BUSES, hasTarget, isBusId, isGroupCue, isMediaCue, MAX_BUSES, QUEUE_BUS } from '../types'
 import { baseName, isVideoFile, uid } from '../utils/format'
 import {
   askSaveChanges,
@@ -22,7 +22,7 @@ import {
 } from '../platform'
 import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
-import { createCue, createList, emptyShow } from '../model/factory'
+import { createCue, createList, defaultBus, emptyShow } from '../model/factory'
 import { migrateShow } from '../model/migrate'
 import { nextFreeNumber, renumber as renumberNumbers } from '../model/numbering'
 import { History } from '../model/history'
@@ -92,21 +92,42 @@ export const useShowStore = defineStore('show', () => {
   const allCues = computed(() => tree.allCuesOf(lists.value))
 
   // ---------- buses ----------
-  /** custom name of a bus, or its default ("Queue", "Bus 2", …, "Instant") */
+  /** buses whose default name is translated (the others get theirs when created) */
+  const NAMED_BUSES = ['queue', 'cart', 'bus2', 'bus3', 'bus4']
+  /** custom name of a bus, or its default ("Queue", "Instant", "Bus 2", …) */
   function busName(id: BusId): string {
-    return show.value.settings.buses[id]?.name.trim() || t(`bus.${id}` as MessageKey)
+    const custom = show.value.settings.buses[id]?.name.trim()
+    if (custom) return custom
+    return NAMED_BUSES.includes(id) ? t(`bus.${id}` as MessageKey) : id
   }
-  /**
-   * buses worth showing in the top bar: Bus 1 and Instant always, Bus 2–4 only
-   * once configured (device or name) or used by a list or cue
-   */
-  const visibleBuses = computed<BusId[]>(() =>
-    BUS_IDS.filter((id) => {
-      if (id === 'queue' || id === 'cart') return true
-      const b = show.value.settings.buses[id]
-      return !!(b?.deviceId || b?.name.trim()) || lists.value.some((l) => l.bus === id) || allCues.value.some((c) => 'bus' in c && c.bus === id)
-    }),
-  )
+  /** the show's buses, in order (all shown in the top bar) */
+  const visibleBuses = computed<BusId[]>(() => busIds(show.value.settings))
+  const canAddBus = computed(() => visibleBuses.value.length < MAX_BUSES)
+
+  /** a new bus, before Instant; returns its id */
+  function addBus(): BusId | null {
+    if (!canAddBus.value) return null
+    const buses = show.value.settings.buses
+    const id = `bus-${uid().slice(0, 8)}`
+    const taken = new Set(Object.keys(buses).map(busName))
+    let n = Object.keys(buses).filter((b) => b !== CART_BUS).length + 1
+    while (taken.has(t('bus.generic', { n }))) n++
+    const entries = Object.entries(buses)
+    const at = entries.findIndex(([k]) => k === CART_BUS)
+    entries.splice(at < 0 ? entries.length : at, 0, [id, { ...defaultBus(), name: t('bus.generic', { n }) }])
+    show.value.settings.buses = Object.fromEntries(entries)
+    return id
+  }
+
+  /** removes a bus; lists, cues and the video default on it go back to their defaults */
+  function removeBus(id: BusId) {
+    if (FIXED_BUSES.includes(id) || !isBusId(id, show.value.settings)) return
+    for (const l of lists.value) if (l.bus === id) l.bus = l.kind === 'cart' ? CART_BUS : QUEUE_BUS
+    for (const c of allCues.value) if ('bus' in c && c.bus === id) c.bus = 'auto'
+    if (show.value.settings.videoBus === id) show.value.settings.videoBus = 'auto'
+    const { [id]: _gone, ...rest } = show.value.settings.buses
+    show.value.settings.buses = rest
+  }
 
   function setActiveList(id: string) {
     if (lists.value.some((l) => l.id === id)) {
@@ -1047,6 +1068,9 @@ export const useShowStore = defineStore('show', () => {
     allCues,
     busName,
     visibleBuses,
+    canAddBus,
+    addBus,
+    removeBus,
     isCart,
     filePath,
     dirty,

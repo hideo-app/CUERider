@@ -133,7 +133,8 @@ pub fn run() {
       audio::audio_status,
       audio::audio_prepare,
       audio::audio_play,
-      audio::audio_control
+      audio::audio_control,
+      audio::audio_volume
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

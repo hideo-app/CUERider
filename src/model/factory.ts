@@ -1,5 +1,5 @@
 /** Default values for every cue type, list and workspace (pure, testable). */
-import { BUS_IDS } from '../types'
+import { CART_BUS, QUEUE_BUS } from '../types'
 import type { BusSettings, Cue, NativeRouting, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
 import { uid } from '../utils/format'
 
@@ -22,9 +22,13 @@ export function defaultRouting(): NativeRouting {
   return { nativeDevice: '', outStart: 0, outMono: false }
 }
 
+export function defaultBus(): BusSettings {
+  return { deviceId: '', volume: 0, name: '', ...defaultRouting() }
+}
+
 export function defaultSettings(): ShowSettings {
   return {
-    buses: Object.fromEntries(BUS_IDS.map((id) => [id, { deviceId: '', volume: 0, name: '', ...defaultRouting() }])) as Record<(typeof BUS_IDS)[number], BusSettings>,
+    buses: { [QUEUE_BUS]: defaultBus(), [CART_BUS]: defaultBus() },
     audition: { enabled: false, deviceId: '', volume: 0, ...defaultRouting() },
     audioEngine: 'native',
     audioBuffers: {},
@@ -39,8 +43,8 @@ export function defaultSettings(): ShowSettings {
     activeNewestFirst: false,
     videoTarget: 'window',
     videoBus: 'auto',
-    osc: { enabled: true, port: 53000, passcode: '' },
-    midi: { enabled: true, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
+    osc: { enabled: false, port: 53000, passcode: '' },
+    midi: { enabled: false, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
   }
 }
 

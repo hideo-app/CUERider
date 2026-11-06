@@ -4,14 +4,25 @@
  */
 
 /**
- * audio buses, each with its own output device: Bus 1 "Queue" (default for cue lists,
- * id kept as 'queue' for older shows), Bus 2–4, and "Instant" (default for carts)
+ * audio buses, each with its own output: as many as the show needs (settings.buses, in
+ * order). Two always exist: 'queue' "Queue" (default of cue lists) and 'cart' "Instant"
+ * (default of carts); older shows also have 'bus2'…'bus4', the others get a generated id.
  */
-export const BUS_IDS = ['queue', 'bus2', 'bus3', 'bus4', 'cart'] as const
-export type BusId = (typeof BUS_IDS)[number]
+export type BusId = string
+export const QUEUE_BUS = 'queue'
+export const CART_BUS = 'cart'
+/** buses that cannot be removed */
+export const FIXED_BUSES: readonly BusId[] = [QUEUE_BUS, CART_BUS]
+/** the native engine holds 32 buses, one is the preview output */
+export const MAX_BUSES = 24
 
-export function isBusId(v: unknown): v is BusId {
-  return (BUS_IDS as readonly unknown[]).includes(v)
+/** the show's buses, in order */
+export function busIds(settings: Pick<ShowSettings, 'buses'>): BusId[] {
+  return Object.keys(settings.buses)
+}
+
+export function isBusId(v: unknown, settings: Pick<ShowSettings, 'buses'>): v is BusId {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(settings.buses, v)
 }
 
 /** where a bus plays in the native engine: device and output channels */
@@ -28,7 +39,7 @@ export interface BusSettings extends NativeRouting {
   /** browser output device (Web Audio engine, and the sound of video cues) */
   deviceId: string
   volume: number
-  /** custom name; '' = default name ("Queue", "Bus 2", …) */
+  /** custom name; '' = default name ("Queue", "Instant", "Bus 2", …) */
   name: string
 }
 

@@ -3,7 +3,6 @@
 import { computed } from 'vue'
 import { Flag } from 'lucide-vue-next'
 import type { Cue, CueType, SecondTrigger } from '../../types'
-import { BUS_IDS } from '../../types'
 import { useShowStore, cueTypeLabel, CUE_COLORS, colorName } from '../../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
 import { t, type MessageKey } from '../../i18n'
@@ -178,7 +177,7 @@ function pickTarget(e: Event) {
         <select :value="f.bus.value ?? ''" @change="pick(f.bus, $event)">
           <option v-if="f.bus.mixed || f.bus.value === 'embed'" value="" disabled>—</option>
           <option value="auto">{{ t('insp.outputAuto') }}</option>
-          <option v-for="id in BUS_IDS" :key="id" :value="id">{{ show.busName(id) }}</option>
+          <option v-for="id in show.visibleBuses" :key="id" :value="id">{{ show.busName(id) }}</option>
         </select>
         <label>{{ t('insp.transition') }}</label>
         <select :value="f.transition.value ?? ''" @change="pick(f.transition, $event)">

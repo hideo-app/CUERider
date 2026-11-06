@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { Star, X } from 'lucide-vue-next'
+import { Plus, Star, Trash2, X } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
@@ -13,7 +13,7 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { BUS_IDS, type BusId, type MidiTrigger, type NativeRouting } from '../types'
+import { CART_BUS, FIXED_BUSES, type BusId, type MidiTrigger, type NativeRouting } from '../types'
 import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
@@ -147,6 +147,10 @@ function identify() {
 }
 
 const BUS_HINT: Partial<Record<BusId, MessageKey>> = { queue: 'settings.queueHint', cart: 'settings.cartHint' }
+/** what an empty name field stands for */
+function busPlaceholder(id: BusId, i: number): string {
+  return ['queue', 'cart', 'bus2', 'bus3', 'bus4'].includes(id) ? t(`bus.${id}` as MessageKey) : t('bus.generic', { n: i + 1 })
+}
 function busHint(id: BusId) {
   const k = BUS_HINT[id]
   return k ? t(k) : ''
@@ -208,10 +212,20 @@ function onToggle(sec: Section, e: Event) {
           <span class="th">{{ t('settings.busName') }}</span>
           <span class="th">{{ t('settings.busDevice') }}</span>
           <span class="th"></span>
-          <template v-for="(id, i) in BUS_IDS" :key="id">
+          <template v-for="(id, i) in show.visibleBuses" :key="id">
             <div class="bus-name">
-              <span class="num mono"><Star v-if="id === 'cart'" :size="13" /><template v-else>{{ i + 1 }}</template></span>
-              <input v-model="s.buses[id].name" :placeholder="t(`bus.${id}` as MessageKey)" />
+              <span class="num mono"><Star v-if="id === CART_BUS" :size="13" /><template v-else>{{ i + 1 }}</template></span>
+              <input v-model="s.buses[id].name" :placeholder="busPlaceholder(id, i)" />
+              <button
+                v-if="!FIXED_BUSES.includes(id)"
+                type="button"
+                class="icon remove"
+                :title="t('settings.removeBus')"
+                :aria-label="t('settings.removeBus')"
+                @click="show.removeBus(id)"
+              >
+                <Trash2 :size="14" />
+              </button>
             </div>
             <div v-if="nativeOn" class="native-dev">
               <DevicePicker native v-model="s.buses[id].nativeDevice" />
@@ -229,6 +243,7 @@ function onToggle(sec: Section, e: Event) {
             </span>
           </template>
         </div>
+        <button type="button" class="add-bus" :disabled="!show.canAddBus" @click="show.addBus()"><Plus :size="14" /> {{ t('settings.addBus') }}</button>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
         <div v-if="nativeOn && deviceRows.length" class="devices">
           <span class="th">{{ t('settings.devicesInUse') }}</span>
@@ -616,6 +631,18 @@ details > :not(summary) {
 .bus-name input {
   flex: 1;
   min-width: 0;
+}
+.bus-name .remove {
+  flex-shrink: 0;
+  padding: 4px;
+  color: var(--text-3);
+}
+.bus-name .remove:hover {
+  color: var(--warn);
+}
+.add-bus {
+  margin-top: 10px;
+  gap: 6px;
 }
 .num {
   width: 16px;
