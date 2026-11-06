@@ -78,7 +78,7 @@ async fn page<R: Runtime>(State(hub): State<Arc<Hub<R>>>) -> Response {
   let target = format!("output.html?ws={}", hub.port);
   if cfg!(debug_assertions) {
     // dev: frontend is served by Vite
-    Redirect::temporary(&format!("http://localhost:5173/{target}")).into_response()
+    Redirect::temporary(&format!("http://localhost:5175/{target}")).into_response()
   } else {
     Redirect::temporary(&format!("/{target}")).into_response()
   }

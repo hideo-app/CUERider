@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 export default defineConfig({
   plugins: [vue()],
   clearScreen: false,
-  server: { port: 5173, strictPort: true },
+  server: { port: 5175, strictPort: true },
   envPrefix: ['VITE_', 'TAURI_'],
   build: {
     target: 'es2022',
