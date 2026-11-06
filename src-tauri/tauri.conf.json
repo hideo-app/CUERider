@@ -19,6 +19,7 @@
         "minWidth": 440,
         "minHeight": 600,
         "resizable": true,
+        "backgroundColor": "#141519",
         "backgroundThrottling": "disabled",
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
       },
