@@ -138,6 +138,8 @@ pub struct DeviceInfo {
 enum Ctl {
   Configure(EngineConfig, mpsc::Sender<()>),
   Failed(u32),
+  /// lists the output devices of every audio host (WASAPI, and ASIO when built with it)
+  Devices(mpsc::Sender<Vec<DeviceInfo>>),
 }
 
 struct OpenStream {
@@ -153,13 +155,6 @@ struct OpenStream {
   _stream: cpal::Stream,
 }
 
-fn find_device(host: &cpal::Host, id: &str) -> Option<cpal::Device> {
-  if id.is_empty() {
-    return host.default_output_device();
-  }
-  let did = cpal::DeviceId::from_str(id).ok()?;
-  host.device_by_id(&did)
-}
 
 fn device_name(d: &cpal::Device) -> String {
   d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "?".into())
@@ -211,7 +206,8 @@ where
 
 struct Control {
   shared: Arc<Shared>,
-  host: cpal::Host,
+  /// audio hosts opened so far (an ASIO host loads its drivers: kept on this thread, once)
+  hosts: Vec<(cpal::HostId, cpal::Host)>,
   streams: Vec<OpenStream>,
   config: EngineConfig,
   errors: HashMap<String, String>,
@@ -221,8 +217,41 @@ struct Control {
 }
 
 impl Control {
+  fn host(&mut self, id: cpal::HostId) -> Option<&cpal::Host> {
+    if !self.hosts.iter().any(|(h, _)| *h == id) {
+      let host = cpal::host_from_id(id).ok()?;
+      self.hosts.push((id, host));
+    }
+    self.hosts.iter().find(|(h, _)| *h == id).map(|(_, h)| h)
+  }
+
+  /// '' = the default output of the system host; otherwise a device id, which names its host
+  fn find_device(&mut self, id: &str) -> Option<cpal::Device> {
+    if id.is_empty() {
+      return self.host(cpal::default_host().id())?.default_output_device();
+    }
+    let did = cpal::DeviceId::from_str(id).ok()?;
+    self.host(did.0)?.device_by_id(&did)
+  }
+
+  fn devices(&mut self) -> Vec<DeviceInfo> {
+    let default_host = cpal::default_host().id();
+    let mut out = Vec::new();
+    for hid in cpal::available_hosts() {
+      let Some(host) = self.host(hid) else { continue };
+      let def = if hid == default_host { host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string()) } else { None };
+      let Ok(devices) = host.output_devices() else { continue };
+      for d in devices {
+        let Ok(id) = d.id().map(|i| i.to_string()) else { continue };
+        let (channels, rate) = d.default_output_config().map(|c| (c.channels(), c.sample_rate())).unwrap_or((0, 0));
+        out.push(DeviceInfo { is_default: def.as_deref() == Some(id.as_str()), id, name: device_name(&d), channels, rate, host: hid.name().to_string() });
+      }
+    }
+    out
+  }
+
   fn open(&mut self, requested: &str) -> Result<usize, String> {
-    let device = find_device(&self.host, requested).ok_or_else(|| "device not found".to_string())?;
+    let device = self.find_device(requested).ok_or_else(|| "device not found".to_string())?;
     let resolved = device.id().map(|i| i.to_string()).unwrap_or_default();
     if let Some(i) = self.streams.iter().position(|s| s.resolved == resolved && !resolved.is_empty()) {
       return Ok(i);
@@ -244,6 +273,8 @@ impl Control {
         cpal::SampleFormat::I16 => build_stream::<i16>(&device, config, serial, s, b, l, t),
         cpal::SampleFormat::I32 => build_stream::<i32>(&device, config, serial, s, b, l, t),
         cpal::SampleFormat::U16 => build_stream::<u16>(&device, config, serial, s, b, l, t),
+        // ASIO drivers often use 24-bit samples
+        cpal::SampleFormat::I24 => build_stream::<cpal::I24>(&device, config, serial, s, b, l, t),
         f => Err(format!("unsupported sample format {f}")),
       }
     };
@@ -380,6 +411,9 @@ impl Control {
             self.publish();
           }
         }
+        Ok(Ctl::Devices(reply)) => {
+          let _ = reply.send(self.devices());
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => return,
       }
     }
@@ -504,7 +538,7 @@ impl AudioEngine {
       .spawn(move || {
         let control = Control {
           shared: sh,
-          host: cpal::default_host(),
+          hosts: Vec::new(),
           streams: Vec::new(),
           config: EngineConfig::default(),
           errors: HashMap::new(),
@@ -519,6 +553,13 @@ impl AudioEngine {
     let e = engine.clone();
     thread::Builder::new().name("cuerider-audio-state".into()).spawn(move || e.report_loop(emit)).expect("audio state thread");
     engine
+  }
+
+  /// devices are listed on the control thread, which owns the audio hosts
+  fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
+    let (tx, rx) = mpsc::channel();
+    self.ctl.lock().unwrap().send(Ctl::Devices(tx)).map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(15)).map_err(|e| e.to_string())
   }
 
   fn configure(&self, cfg: EngineConfig) -> Vec<DeviceStatus> {
@@ -697,21 +738,9 @@ impl AudioEngine {
 type EngineState<'a> = tauri::State<'a, Arc<AudioEngine>>;
 
 #[tauri::command]
-pub async fn audio_devices() -> Result<Vec<DeviceInfo>, String> {
-  tauri::async_runtime::spawn_blocking(|| {
-    let host = cpal::default_host();
-    let def = host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
-    let host_name = host.id().name().to_string();
-    let mut out = Vec::new();
-    for d in host.output_devices().map_err(|e| e.to_string())? {
-      let Ok(id) = d.id().map(|i| i.to_string()) else { continue };
-      let (channels, rate) = d.default_output_config().map(|c| (c.channels(), c.sample_rate())).unwrap_or((0, 0));
-      out.push(DeviceInfo { is_default: def.as_deref() == Some(id.as_str()), id, name: device_name(&d), channels, rate, host: host_name.clone() });
-    }
-    Ok(out)
-  })
-  .await
-  .map_err(|e| e.to_string())?
+pub async fn audio_devices(engine: EngineState<'_>) -> Result<Vec<DeviceInfo>, String> {
+  let e = engine.inner().clone();
+  tauri::async_runtime::spawn_blocking(move || e.devices()).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -796,6 +825,11 @@ mod tests {
       buffer_frames: 0,
       buses: vec![BusConfig { bus: "queue".into(), device: String::new(), out_start: 0, mono: false, volume_db: 0.0 }],
     };
+    let devices = engine.devices().unwrap();
+    for d in &devices {
+      println!("{} · {} · {} ch · {} Hz{}", d.host, d.name, d.channels, d.rate, if d.is_default { " (default)" } else { "" });
+    }
+    assert!(devices.iter().any(|d| d.is_default));
     let status = engine.configure(cfg);
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");
     let plain = PlanSpec::plain(0.0, 0.0);

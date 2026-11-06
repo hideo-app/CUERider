@@ -42,3 +42,7 @@ audioadapter-buffers = "2"
 [target.'cfg(windows)'.dependencies]
 # same versions Tauri/wry already use: lets us auto-grant media permissions in WebView2
 webview2-com = "0.39"
+
+[features]
+# ASIO output (Windows): needs the Steinberg ASIO SDK, see README "ASIO"
+asio = ["cpal/asio"]

@@ -40,7 +40,7 @@ async function refresh() {
   if (props.native) {
     try {
       const list = await nativeAudio().devices()
-      devices.value = list.map((d) => ({ id: d.id, label: d.name, sub: `${d.channels} ch · ${d.rate / 1000} kHz` }))
+      devices.value = list.map((d) => ({ id: d.id, label: d.name, sub: `${d.host.toUpperCase() === 'ASIO' ? 'ASIO · ' : ''}${d.channels} ch · ${d.rate / 1000} kHz` }))
       systemDefault.value = list.find((d) => d.isDefault)?.name ?? ''
     } finally {
       loading.value = false
