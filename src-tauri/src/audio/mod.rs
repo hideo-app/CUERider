@@ -140,6 +140,9 @@ pub struct EngineConfig {
   /// WASAPI shared mode has no say: Windows sets the period
   #[serde(default)]
   pub buffers: HashMap<String, u32>,
+  /// sample rate for each ASIO device id (missing / 0 = driver default)
+  #[serde(default)]
+  pub rates: HashMap<String, u32>,
   pub buses: Vec<BusConfig>,
 }
 
@@ -158,6 +161,8 @@ pub struct DeviceStatus {
   /// frames per callback in use, and the size asked for (0 = driver default)
   pub buffer_frames: u32,
   pub asked_frames: u32,
+  /// sample rate asked for (0 = driver default)
+  pub asked_rate: u32,
   /// callback → speaker, as reported by the driver
   pub latency_ms: f64,
   pub buses: Vec<String>,
@@ -229,6 +234,8 @@ struct OpenStream {
   channels: u16,
   /// block size asked for when it was opened (0 = driver default)
   asked: u32,
+  /// sample rate asked for when it was opened (0 = driver default)
+  asked_rate: u32,
   buffer: Arc<AtomicU32>,
   latency_us: Arc<AtomicU64>,
   _stream: cpal::Stream,
@@ -293,6 +300,9 @@ struct Control {
   /// the ASIO device last opened: kept (its driver stays loaded) so reopening it, e.g. for a
   /// new block size, does not look it up again
   asio_device: Option<(String, cpal::Device)>,
+  /// the rate each device ran at when first opened: "driver default" goes back to it
+  /// (an ASIO driver keeps the last rate it was set to)
+  driver_rates: HashMap<String, u32>,
   next_serial: u32,
   tx: mpsc::Sender<Ctl>,
   status: Arc<Mutex<Vec<DeviceStatus>>>,
@@ -365,6 +375,15 @@ impl Control {
   }
 
   /// block size wanted for a device: only ASIO drivers take one
+  /// sample rate wanted for a device: only ASIO drivers take one (WASAPI: the Windows mix rate)
+  fn wanted_rate(&self, requested: &str) -> u32 {
+    if is_asio_device(requested) {
+      self.config.rates.get(requested).copied().unwrap_or(0)
+    } else {
+      0
+    }
+  }
+
   fn wanted_buffer(&self, requested: &str) -> u32 {
     if is_asio_device(requested) {
       self.config.buffers.get(requested).copied().unwrap_or(0)
@@ -375,7 +394,12 @@ impl Control {
 
   /// closes the streams whose block size no longer matches the config (reopened by `apply`)
   fn drop_resized(&mut self) {
-    let stale: Vec<u32> = self.streams.iter().filter(|s| s.asked != self.wanted_buffer(&s.requested)).map(|s| s.serial).collect();
+    let stale: Vec<u32> = self
+      .streams
+      .iter()
+      .filter(|s| s.asked != self.wanted_buffer(&s.requested) || s.asked_rate != self.wanted_rate(&s.requested))
+      .map(|s| s.serial)
+      .collect();
     if stale.is_empty() {
       return;
     }
@@ -417,6 +441,9 @@ impl Control {
     if asked > 0 {
       config.buffer_size = cpal::BufferSize::Fixed(asked);
     }
+    let asked_rate = self.wanted_rate(requested);
+    let own_rate = *self.driver_rates.entry(requested.to_string()).or_insert(def.sample_rate());
+    config.sample_rate = if asked_rate > 0 { asked_rate } else { own_rate };
     self.next_serial += 1;
     let serial = self.next_serial;
     let buffer = Arc::new(AtomicU32::new(0));
@@ -434,13 +461,21 @@ impl Control {
         f => Err(format!("unsupported sample format {f}")),
       }
     };
-    // a buffer size the driver refuses falls back to its default
+    // a block size, then a sample rate, the driver refuses falls back to its default
     let stream = match build(&config) {
       Ok(s) => s,
-      Err(e) if config.buffer_size != cpal::BufferSize::Default => {
-        log::warn!("buffer {asked}: {e}, using the default");
+      Err(e) if config.buffer_size != cpal::BufferSize::Default || config.sample_rate != def.sample_rate() => {
+        log::warn!("buffer {asked} / rate {asked_rate}: {e}, trying the driver defaults");
         config.buffer_size = cpal::BufferSize::Default;
-        build(&config)?
+        match build(&config) {
+          Ok(s) => s,
+          Err(e) if config.sample_rate != def.sample_rate() => {
+            log::warn!("rate {asked_rate}: {e}, using {}", def.sample_rate());
+            config.sample_rate = def.sample_rate();
+            build(&config)?
+          }
+          Err(e) => return Err(e),
+        }
       }
       Err(e) => return Err(e),
     };
@@ -453,6 +488,7 @@ impl Control {
       rate: config.sample_rate,
       channels: config.channels,
       asked,
+      asked_rate,
       buffer,
       latency_us: latency,
       _stream: stream,
@@ -521,6 +557,7 @@ impl Control {
         channels: s.channels,
         buffer_frames: s.buffer.load(Ordering::Relaxed),
         asked_frames: s.asked,
+        asked_rate: s.asked_rate,
         latency_ms: s.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
         buses: self
           .shared
@@ -543,6 +580,7 @@ impl Control {
         channels: 0,
         buffer_frames: 0,
         asked_frames: self.wanted_buffer(dev),
+        asked_rate: self.wanted_rate(dev),
         latency_ms: 0.0,
         buses: self.config.buses.iter().filter(|b| &b.device == dev).map(|b| b.bus.clone()).collect(),
       });
@@ -723,6 +761,7 @@ impl AudioEngine {
           config: EngineConfig::default(),
           errors: HashMap::new(),
           asio_device: None,
+          driver_rates: HashMap::new(),
           next_serial: 0,
           tx: ctl_tx,
           status: st,
@@ -1028,9 +1067,12 @@ mod tests {
       .unwrap_or_default();
     let buffer_frames: u32 = std::env::var("CUERIDER_TEST_BUFFER").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
     let out_start = std::env::var("CUERIDER_TEST_OUT").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
+    // CUERIDER_TEST_RATE: a rate for the whole test (also puts a driver back to a rate)
+    let test_rate: u32 = std::env::var("CUERIDER_TEST_RATE").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
     let config = |frames: u32| EngineConfig {
       enabled: true,
       buffers: HashMap::from([(device.clone(), frames)]),
+      rates: if test_rate > 0 { HashMap::from([(device.clone(), test_rate)]) } else { HashMap::new() },
       buses: vec![BusConfig { bus: "queue".into(), device: device.clone(), out_start, mono: false, volume_db: 0.0 }],
     };
     let status = engine.configure(config(buffer_frames));
@@ -1077,7 +1119,8 @@ mod tests {
     drop(l);
 
     // a new block size reopens the device (ASIO only: WASAPI keeps the Windows period)
-    if buffer_frames > 0 && d.host == "ASIO" {
+    let initial_rate = d.rate;
+    if buffer_frames > 0 && d.host == "ASIO" && test_rate == 0 {
       let d = ours(&engine.configure(config(buffer_frames * 2)));
       assert_eq!(d.asked_frames, buffer_frames * 2);
       engine.play(req(3, PlanSpec::plain(0.0, 0.0))).unwrap();
@@ -1086,6 +1129,19 @@ mod tests {
       println!("reopened: block {} (asked {}) · output latency {:.1} ms", d.buffer_frames, d.asked_frames, d.latency_ms);
       assert_eq!(d.buffer_frames, buffer_frames * 2);
       assert!(last.lock().unwrap().iter().any(|v| v.0 == 3 && v.1 == "ended"), "voice 3 did not play");
+
+      // a sample rate override (44.1 kHz), then back to the driver default
+      let mut cfg = config(buffer_frames);
+      cfg.rates.insert(device.clone(), 44100);
+      let d = ours(&engine.configure(cfg));
+      println!("rate override: {} Hz (asked {})", d.rate, d.asked_rate);
+      assert_eq!((d.asked_rate, d.rate), (44100, 44100));
+      engine.play(req(4, PlanSpec::plain(0.0, 0.0))).unwrap();
+      thread::sleep(Duration::from_millis(1100));
+      assert!(last.lock().unwrap().iter().any(|v| v.0 == 4 && v.1 == "ended" && (v.2 - 0.6).abs() < 0.02), "voice 4 did not play at 44.1 kHz");
+      let d = ours(&engine.configure(config(buffer_frames)));
+      println!("rate back to default: {} Hz", d.rate);
+      assert_eq!((d.asked_rate, d.rate), (0, initial_rate), "the driver goes back to the rate it had");
     }
   }
 }

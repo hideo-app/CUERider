@@ -48,6 +48,7 @@ const native = nativeAudio()
 /** desktop app: buses play through the native engine (browser: the web pickers) */
 const nativeOn = computed(() => native.available)
 const BUFFERS = [0, 32, 64, 128, 256, 512, 1024, 2048]
+const RATES = [0, 44100, 48000, 88200, 96000, 176400, 192000]
 if (native.available) native.devices().catch(() => {})
 
 function deviceChannels(dev: string): number {
@@ -97,6 +98,13 @@ function bufferOf(device: string): number {
 function setBuffer(device: string, frames: number) {
   if (frames > 0) s.value.audioBuffers[device] = frames
   else delete s.value.audioBuffers[device]
+}
+function rateOf(device: string): number {
+  return s.value.audioRates[device] ?? 0
+}
+function setRate(device: string, rate: number) {
+  if (rate > 0) s.value.audioRates[device] = rate
+  else delete s.value.audioRates[device]
 }
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
 
@@ -237,43 +245,35 @@ function onToggle(sec: Section, e: Event) {
         <button type="button" class="add-bus" :disabled="!show.canAddBus" @click="show.addBus()"><Plus :size="14" /> {{ t('settings.addBus') }}</button>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
         <div v-if="nativeOn && deviceRows.length" class="devices">
-          <div class="devices-title muted">{{ t('settings.devicesInUse') }}</div>
-          <table>
-            <thead>
-              <tr>
-                <th>{{ t('settings.colDevice') }}</th>
-                <th>{{ t('settings.colBuses') }}</th>
-                <th class="n">{{ t('settings.colRate') }}</th>
-                <th class="n">{{ t('settings.colChannels') }}</th>
-                <th>{{ t('settings.colBlock') }}</th>
-                <th class="n">{{ t('settings.colOutput') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="d in deviceRows" :key="d.device + d.ok">
-                <td>
-                  <div class="dev-name">
-                    <span class="host mono">{{ d.host }}</span>
-                    <span class="name" :class="{ bad: !d.ok }" :title="deviceLabel(d)">{{ deviceLabel(d) }}</span>
-                  </div>
-                </td>
-                <td class="buses-cell muted">{{ d.buses.filter((b) => b !== 'audition' || s.audition.enabled).map(busLabel).join(', ') }}</td>
-                <template v-if="d.ok">
-                  <td class="n mono">{{ t('settings.rateKhz', { n: d.rate / 1000 }) }}</td>
-                  <td class="n mono">{{ d.channels }}</td>
-                  <td>
-                    <select v-if="d.host === 'ASIO'" :title="t('settings.bufferHint')" :value="bufferOf(d.device)" @change="setBuffer(d.device, Number(($event.target as HTMLSelectElement).value))">
-                      <option v-for="b in BUFFERS" :key="b" :value="b">{{ b ? t('settings.bufferFrames', { n: b }) : t('settings.bufferDefault') }}</option>
-                    </select>
-                    <span v-else class="muted" :title="t('settings.bufferFixedHint')">{{ t('settings.bufferFixed', { n: d.bufferFrames }) }}</span>
-                    <div class="muted small mono">{{ t('settings.blockMs', { frames: d.bufferFrames, ms: ((d.bufferFrames / d.rate) * 1000).toFixed(1) }) }}</div>
-                  </td>
-                  <td class="n mono">{{ t('settings.ms', { n: d.latencyMs.toFixed(1) }) }}</td>
-                </template>
-                <td v-else colspan="4" class="bad">{{ t('settings.deviceError', { error: d.error }) }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <span class="th">{{ t('settings.devicesInUse') }}</span>
+          <span class="th">{{ t('settings.rate') }}</span>
+          <span class="th">{{ t('settings.buffer') }}</span>
+          <span class="th"></span>
+          <template v-for="d in deviceRows" :key="d.device + d.ok">
+            <div class="dev-name">
+              <span class="host mono">{{ d.host }}</span>
+              <span class="col">
+                <span class="name" :class="{ bad: !d.ok }">{{ deviceLabel(d) }}</span>
+                <span class="muted small">{{ d.buses.filter((b) => b !== 'audition' || s.audition.enabled).map(busLabel).join(', ') }}</span>
+              </span>
+            </div>
+            <select v-if="d.host === 'ASIO'" :title="t('settings.rateHint')" :value="rateOf(d.device)" @change="setRate(d.device, Number(($event.target as HTMLSelectElement).value))">
+              <option v-for="r in RATES" :key="r" :value="r">{{ r ? t('settings.rateKhz', { n: r / 1000 }) : t('settings.bufferDefault') }}</option>
+            </select>
+            <span v-else class="muted small">{{ d.ok ? t('settings.rateFixed', { n: d.rate / 1000 }) : '—' }}</span>
+            <select v-if="d.host === 'ASIO'" :title="t('settings.bufferHint')" :value="bufferOf(d.device)" @change="setBuffer(d.device, Number(($event.target as HTMLSelectElement).value))">
+              <option v-for="b in BUFFERS" :key="b" :value="b">{{ b ? t('settings.bufferFrames', { n: b }) : t('settings.bufferDefault') }}</option>
+            </select>
+            <span v-else class="muted small">{{ d.ok ? t('settings.bufferFixed', { n: d.bufferFrames }) : '—' }}</span>
+            <span class="muted small mono dev-status">
+              <template v-if="d.ok">
+                <span>{{ t('settings.deviceSpec', { rate: d.rate / 1000, ch: d.channels }) }}</span>
+                <span>{{ t('settings.deviceBlock', { frames: d.bufferFrames, ms: ((d.bufferFrames / d.rate) * 1000).toFixed(1) }) }}</span>
+                <span>{{ t('settings.outLatency', { out: d.latencyMs.toFixed(1) }) }}</span>
+              </template>
+              <span v-else class="bad">{{ t('settings.deviceError', { error: d.error }) }}</span>
+            </span>
+          </template>
         </div>
         <div class="audition">
           <label class="check"><input type="checkbox" v-model="s.audition.enabled" /> {{ t('audition.enable') }}</label>
@@ -533,58 +533,31 @@ details > :not(summary) {
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-/* devices in use: a table, one row per open device */
+/* devices in use: name, block size, status */
 .devices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 150px minmax(0, 180px);
+  gap: 8px 12px;
+  align-items: center;
   margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
-  overflow-x: auto;
-}
-.devices-title {
-  margin-bottom: 6px;
-}
-.devices table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.devices th {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-3);
-  text-align: left;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-}
-.devices td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
-  vertical-align: middle;
-}
-.devices tr:last-child td {
-  border-bottom: none;
-}
-.devices .n {
-  text-align: right;
-  white-space: nowrap;
-}
-.devices td select {
-  width: 150px;
-}
-.buses-cell {
-  font-size: 12px;
 }
 .dev-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
+}
+.dev-name .col {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 .dev-name .name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 260px;
 }
 .host {
   flex-shrink: 0;
@@ -593,6 +566,12 @@ details > :not(summary) {
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--text-2);
+}
+.dev-status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.35;
 }
 .bad {
   color: var(--warn);
@@ -615,6 +594,15 @@ details > :not(summary) {
   }
   .bus-info {
     grid-column: 2;
+  }
+  .devices {
+    grid-template-columns: minmax(0, 1fr) 130px 130px;
+  }
+  .devices .th:nth-child(4) {
+    display: none;
+  }
+  .dev-status {
+    grid-column: 1 / -1;
   }
 }
 .th {

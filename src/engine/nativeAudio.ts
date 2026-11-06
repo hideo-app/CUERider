@@ -44,6 +44,8 @@ export interface NativeDeviceStatus {
   /** frames per block in use, and the size asked for (0 = driver default) */
   bufferFrames: number
   askedFrames: number
+  /** sample rate asked for (0 = driver default) */
+  askedRate: number
   latencyMs: number
   buses: string[]
 }
@@ -60,6 +62,8 @@ export interface NativeConfig {
   enabled: boolean
   /** ASIO device id → frames per block (missing = driver default) */
   buffers: Record<string, number>
+  /** ASIO device id → sample rate (missing = driver default) */
+  rates: Record<string, number>
   buses: NativeBusConfig[]
 }
 

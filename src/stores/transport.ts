@@ -537,6 +537,7 @@ export const useTransportStore = defineStore('transport', () => {
     return {
       enabled: true,
       buffers: { ...settings.value.audioBuffers },
+      rates: { ...settings.value.audioRates },
       buses: engineBusIds.value.flatMap((id) => {
         const r = routingOf(id)
         return r ? [{ bus: id, device: r.nativeDevice, outStart: r.outStart, mono: r.outMono, volumeDb: r.volume }] : []

@@ -438,6 +438,8 @@ export interface ShowSettings {
    * missing = driver default). WASAPI devices have none: Windows sets their period
    */
   audioBuffers: Record<string, number>
+  /** native engine: sample rate of each ASIO device (missing = driver default); WASAPI follows Windows */
+  audioRates: Record<string, number>
   /** LUFS that "Normalize" brings media cues to (through their trim) */
   loudnessTarget: number
   /** measure the loudness of media files as they are added */

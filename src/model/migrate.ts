@@ -156,6 +156,8 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   delete (settings as unknown as Raw).audioBuffer
   if (!isObj(settings.audioBuffers)) settings.audioBuffers = {}
   for (const [k, v] of Object.entries(settings.audioBuffers)) if (!(Number.isFinite(v) && v > 0)) delete settings.audioBuffers[k]
+  if (!isObj(settings.audioRates)) settings.audioRates = {}
+  for (const [k, v] of Object.entries(settings.audioRates)) if (!(Number.isFinite(v) && v >= 8000)) delete settings.audioRates[k]
   if (oldBuffer > 0)
     for (const r of [...busIds(settings).map((id) => settings.buses[id]), settings.audition])
       if (/^asio:/i.test(r.nativeDevice) && !settings.audioBuffers[r.nativeDevice]) settings.audioBuffers[r.nativeDevice] = oldBuffer
