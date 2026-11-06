@@ -10,6 +10,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "tauri:dev:asio": "tauri dev --features asio",
+    "tauri:build:asio": "tauri build --features asio",
     "test": "vitest run"
   },
   "dependencies": {

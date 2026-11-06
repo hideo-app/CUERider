@@ -826,16 +826,20 @@ mod tests {
         l.push((v.id, v.state.to_string(), v.elapsed, v.start_latency_ms, v.splices));
       }
     }));
-    let cfg = EngineConfig {
-      enabled: true,
-      buffer_frames: 0,
-      buses: vec![BusConfig { bus: "queue".into(), device: String::new(), out_start: 0, mono: false, volume_db: 0.0 }],
-    };
     let devices = engine.devices().unwrap();
     for d in &devices {
       println!("{} · {} · {} ch · {} Hz{}", d.host, d.name, d.channels, d.rate, if d.is_default { " (default)" } else { "" });
     }
     assert!(devices.iter().any(|d| d.is_default));
+    // CUERIDER_TEST_DEVICE = part of a device name (e.g. an ASIO driver), CUERIDER_TEST_BUFFER = block size,
+    // CUERIDER_TEST_OUT = first output channel (0-based)
+    let device = std::env::var("CUERIDER_TEST_DEVICE")
+      .ok()
+      .map(|n| devices.iter().find(|d| d.name.contains(&n)).unwrap_or_else(|| panic!("no device matching {n}")).id.clone())
+      .unwrap_or_default();
+    let buffer_frames = std::env::var("CUERIDER_TEST_BUFFER").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
+    let out_start = std::env::var("CUERIDER_TEST_OUT").ok().and_then(|b| b.parse().ok()).unwrap_or(0);
+    let cfg = EngineConfig { enabled: true, buffer_frames, buses: vec![BusConfig { bus: "queue".into(), device, out_start, mono: false, volume_db: 0.0 }] };
     let status = engine.configure(cfg);
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");
     let plain = PlanSpec::plain(0.0, 0.0);
