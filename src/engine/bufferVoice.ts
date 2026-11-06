@@ -30,6 +30,11 @@ function loadBuffer(ctx: BaseAudioContext, url: string): Promise<AudioBuffer> {
   return p
 }
 
+/** decode a file ahead of time (standby cue), so starting it does not wait for the decode */
+export function preloadBuffer(ctx: BaseAudioContext, url: string): void {
+  void loadBuffer(ctx, url).catch(() => {})
+}
+
 interface Scheduled {
   pass: Pass
   node: AudioBufferSourceNode

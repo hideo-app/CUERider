@@ -134,6 +134,15 @@ function onToggle(sec: Section, e: Event) {
           </template>
         </div>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
+        <div class="audition">
+          <label class="check"><input type="checkbox" v-model="s.audition.enabled" /> {{ t('audition.enable') }}</label>
+          <div v-if="s.audition.enabled" class="audition-row">
+            <DevicePicker v-if="supportsSink" v-model="s.audition.deviceId" />
+            <input type="range" min="-40" max="10" step="0.5" v-model.number="s.audition.volume" @dblclick="s.audition.volume = 0" />
+            <span class="mono small">{{ s.audition.volume.toFixed(1) }} dB</span>
+          </div>
+          <span class="muted small">{{ t('audition.hint') }}</span>
+        </div>
       </details>
 
       <details :open="openSections.has('playback')" @toggle="onToggle('playback', $event)">
@@ -389,6 +398,22 @@ details > :not(summary) {
 }
 .backups button {
   flex-shrink: 0;
+}
+.audition {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.audition-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.audition-row input[type='range'] {
+  width: 140px;
 }
 .footer-note {
   margin: 4px 2px 0;

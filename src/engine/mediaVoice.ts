@@ -108,7 +108,8 @@ export class MediaVoice implements Handle {
 
   async start(): Promise<void> {
     if (this.ctx.state === 'suspended') await this.ctx.resume()
-    this.el.src = this.opts.url
+    // a preloaded element already holds this file (and its metadata): keep it
+    if (!this.el.src || this.el.src !== new URL(this.opts.url, location.href).href) this.el.src = this.opts.url
     if (!this.source) {
       this.source = this.ctx.createMediaElementSource(this.el)
       this.source.connect(this.chain.panner)

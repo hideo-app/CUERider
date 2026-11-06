@@ -42,6 +42,8 @@ export interface MediaStartOptions {
   fadeIn: number
   /** seconds from the trimmed start (Load to time) */
   offset: number
+  /** started as a preview (audition), directly or inside a previewed group */
+  preview: boolean
 }
 
 export interface RuntimeDeps {
@@ -180,7 +182,8 @@ export class Runtime {
       loop: isMediaCue(cue) ? cue.playCount === 0 : false,
       seekable: isMediaCue(cue),
       fromCart: list.kind === 'cart',
-      preview: via === 'preview',
+      // the children of a previewed group are previews too
+      preview: via === 'preview' || !!(parentIid && this.controls.get(parentIid)?.inst.preview),
       videoTarget: isVisualCue(cue) ? cue.target : undefined,
     } satisfies Instance)
     const ctl: Control = { inst, handle: null, prewait: null, timers: new Set(), children: new Set(), ended: false, stopped: false }
@@ -268,7 +271,7 @@ export class Runtime {
         if (transition) fadeIn = this.applyTransition(cue, iid, fadeIn)
         const offset = this.loaded.get(cue.id) ?? 0
         this.loaded.delete(cue.id)
-        return this.d.createHandle(cue, iid, { fadeIn, offset })
+        return this.d.createHandle(cue, iid, { fadeIn, offset, preview: ctl.inst.preview })
       }
       case 'group':
         if (via === 'go' || via === 'trigger') {

@@ -4,13 +4,13 @@ import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '..
 import { BUS_IDS, isGroupCue, isMediaCue } from '../types'
 import { uid } from '../utils/format'
 import { mediaUrl } from '../platform'
-import { audioEngine, type AudioBus } from '../engine/audioEngine'
+import { audioEngine, keepPreloaded, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
-import { BUFFER_MAX_SECONDS } from '../engine/bufferVoice'
+import { BUFFER_MAX_SECONDS, preloadBuffer } from '../engine/bufferVoice'
 import { Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
-import { isSkipped, playheadAfterGo } from '../model/tree'
+import { isSkipped, locate, playheadAfterGo, walk } from '../model/tree'
 import { useShowStore } from './show'
 import { TextProxy } from '../engine/textProxy'
 import { sendNetworkCue } from '../engine/oscControl'
@@ -103,6 +103,11 @@ export const useTransportStore = defineStore('transport', () => {
     return loops && cue.fileDuration > 0 && cue.fileDuration <= BUFFER_MAX_SECONDS && !(cue.preservePitch && cue.rate !== 1)
   }
 
+  /** a preview plays on the preview output when there is one, never on air */
+  function audioBusFor(cue: MediaCue, preview: boolean): EngineBusId {
+    return preview && settings.value.audition.enabled ? 'audition' : busOf(cue, showStore.listOfCue(cue.id))
+  }
+
   /** playing video instances, to reroute them live */
   const liveVideos = new Map<string, { cueId: string; proxy: VideoProxy; o: MediaStartOptions; key: string }>()
 
@@ -116,7 +121,7 @@ export const useTransportStore = defineStore('transport', () => {
       switch (cue.type) {
         case 'audio': {
           if (!cue.file) throw new Error(t('err.noAudioFile', { n: cue.number }))
-          const bus = audioEngine().bus(busOf(cue, showStore.listOfCue(cue.id)))
+          const bus = audioEngine().bus(audioBusFor(cue, o.preview))
           const v = wantsBuffer(cue) ? bus.createBufferVoice(voiceOpts(cue, o)) : bus.createVoice(voiceOpts(cue, o))
           v.onError = (m) => notify(cueMsg(cue, m))
           return v
@@ -335,18 +340,74 @@ export const useTransportStore = defineStore('transport', () => {
     },
   )
 
+  // ---------------------------------------------------------------- standby preload
+  /**
+   * audio cues that GO will start next: the standby cue (every audio cue of a group)
+   * and the cues chained to it by auto-continue / auto-follow
+   */
+  function standbyAudio(max = 4): MediaCue[] {
+    const list = showStore.activeList
+    let cur = showStore.playheadCue
+    const out: MediaCue[] = []
+    for (let guard = 0; cur && out.length < max && guard < 50; guard++) {
+      walk([cur], (c) => {
+        if (c.type === 'audio' && c.file && out.length < max) out.push(c)
+      })
+      if (cur.continueMode === 'none') break
+      const loc = locate(list.cues, cur.id)
+      cur = (loc && loc.siblings[loc.index + 1]) || null
+    }
+    return out
+  }
+
+  let preloadTimer: ReturnType<typeof setTimeout> | null = null
+  function preloadStandby() {
+    if (preloadTimer) clearTimeout(preloadTimer)
+    preloadTimer = setTimeout(() => {
+      const keep = new Set<string>()
+      for (const cue of standbyAudio()) {
+        const url = mediaUrl(cue.file)
+        if (wantsBuffer(cue)) preloadBuffer(audioEngine().bus(busOf(cue, showStore.listOfCue(cue.id))).ctx, url)
+        else {
+          preloadAudio(url, cue.startAt)
+          keep.add(url)
+        }
+      }
+      keepPreloaded(keep)
+    }, 150)
+  }
+  watch(
+    () => standbyAudio()
+      .map((c) => `${c.file}|${c.startAt}|${wantsBuffer(c)}`)
+      .join('|'),
+    preloadStandby,
+    { immediate: true },
+  )
+
   // ---------------------------------------------------------------- tick loop
   setInterval(() => runtime.tick(), 33)
 
   // ---------------------------------------------------------------- bus routing
   // buses are created on first use (see audioEngine): apply settings then, and on change
-  async function applyDevice(id: BusId, bus: AudioBus, dev: string) {
-    if (!(await bus.setDevice(dev)) && dev) notify(t('err.device', { bus: showStore.busName(id) }), 'info')
+  async function applyDevice(id: EngineBusId, bus: AudioBus, dev: string) {
+    if (!(await bus.setDevice(dev)) && dev) notify(t('err.device', { bus: id === 'audition' ? t('audition.name') : showStore.busName(id) }), 'info')
   }
   audioEngine().onCreate = (id, bus) => {
-    bus.setVolume(settings.value.buses[id].volume)
-    void applyDevice(id, bus, settings.value.buses[id].deviceId)
+    const s = id === 'audition' ? settings.value.audition : settings.value.buses[id]
+    bus.setVolume(s.volume)
+    void applyDevice(id, bus, s.deviceId)
   }
+  watch(
+    () => settings.value.audition.volume,
+    (v) => audioEngine().existing('audition')?.setVolume(v),
+  )
+  watch(
+    () => settings.value.audition.deviceId,
+    (dev) => {
+      const bus = audioEngine().existing('audition')
+      if (bus) void applyDevice('audition', bus, dev)
+    },
+  )
   for (const id of BUS_IDS) {
     watch(
       () => settings.value.buses[id].volume,

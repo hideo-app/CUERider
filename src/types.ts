@@ -369,8 +369,16 @@ export interface MidiSettings {
   pause: MidiTrigger
 }
 
+/** "Preview" / audition output (headphones): previews play here instead of on air */
+export interface AuditionSettings {
+  enabled: boolean
+  deviceId: string
+  volume: number
+}
+
 export interface ShowSettings {
   buses: Record<BusId, BusSettings>
+  audition: AuditionSettings
   transition: TransitionMode
   /** crossfade / fade-out duration in seconds */
   transitionTime: number

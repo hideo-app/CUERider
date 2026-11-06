@@ -21,6 +21,7 @@ export function defaultTriggers(): Triggers {
 export function defaultSettings(): ShowSettings {
   return {
     buses: Object.fromEntries(BUS_IDS.map((id) => [id, { deviceId: '', volume: 0, name: '' }])) as Record<(typeof BUS_IDS)[number], BusSettings>,
+    audition: { enabled: false, deviceId: '', volume: 0 },
     transition: 'crossfade',
     transitionTime: 2,
     autoRemovePlayed: false,

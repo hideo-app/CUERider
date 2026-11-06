@@ -36,6 +36,8 @@ let lists: CueList[]
 let started: string[]
 let handles: Map<string, FakeMedia>
 let played: string[]
+/** cue name → started as a preview */
+let previews: Record<string, boolean>
 let rt: Runtime
 let currentSettings: ReturnType<typeof defaultSettings>
 const settings = () => currentSettings
@@ -48,6 +50,7 @@ function setup(cues: Cue[], cart: Cue[] = []) {
   lists = [l, c]
   started = []
   played = []
+  previews = {}
   handles = new Map()
   currentSettings = { ...defaultSettings(), transition: 'overlap' }
   const settings = currentSettings
@@ -57,8 +60,9 @@ function setup(cues: Cue[], cart: Cue[] = []) {
     isArmed: (c) => c.armed,
     targetOf: (c) => ('targetId' in c ? c.targetId : ''),
     settings: () => settings,
-    createHandle: (cue, iid) => {
+    createHandle: (cue, iid, opts) => {
       started.push(cue.name)
+      previews[cue.name] = opts.preview
       const h = new FakeMedia('fileDuration' in cue ? cue.fileDuration : 1)
       handles.set(iid, h)
       return h as unknown as Handle
@@ -86,6 +90,16 @@ async function advance(ms: number) {
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'queueMicrotask'] }))
 afterEach(() => vi.useRealTimers())
+
+describe('preview', () => {
+  it('marks previews, also inside a previewed group, so they can play on the preview output', async () => {
+    const l = setup([make('group', 'G', { mode: 'timeline', children: [audio('A', 2), audio('B', 2)] }), audio('C', 2)])
+    rt.trigger(l.cues[0], 'preview')
+    rt.trigger(l.cues[1], 'go')
+    await advance(10)
+    expect(previews).toEqual({ A: true, B: true, C: false })
+  })
+})
 
 describe('timing', () => {
   it('pre-wait delays the action', async () => {

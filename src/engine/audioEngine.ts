@@ -6,6 +6,56 @@ import { t } from '../i18n'
 
 export type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
 
+/** the show's buses plus the preview (audition) output */
+export type EngineBusId = BusId | 'audition'
+
+// ---------- preloaded media elements (standby cue) ----------
+/** url → element with that file set and its metadata loaded, not yet routed */
+const ready = new Map<string, HTMLAudioElement>()
+const READY_MAX = 6
+
+function unload(el: HTMLAudioElement) {
+  el.removeAttribute('src')
+  el.load()
+}
+
+/** opens the file now so a later start finds it ready (seeked to `startAt`) */
+export function preloadAudio(url: string, startAt = 0) {
+  if (!url || ready.has(url)) return
+  if (ready.size >= READY_MAX) {
+    const [oldUrl, oldEl] = ready.entries().next().value!
+    ready.delete(oldUrl)
+    unload(oldEl)
+  }
+  const el = new Audio()
+  el.crossOrigin = 'anonymous'
+  el.preload = 'auto'
+  el.addEventListener('loadedmetadata', () => startAt > 0 && (el.currentTime = startAt), { once: true })
+  el.addEventListener('error', () => ready.get(url) === el && ready.delete(url), { once: true })
+  el.src = url
+  ready.set(url, el)
+}
+
+/** drops preloaded files no longer needed */
+export function keepPreloaded(urls: Set<string>) {
+  for (const [url, el] of ready)
+    if (!urls.has(url)) {
+      ready.delete(url)
+      unload(el)
+    }
+}
+
+/** a preloaded element for this file, handed over once */
+function takePreloaded(url: string): HTMLAudioElement | undefined {
+  const el = ready.get(url)
+  if (el) ready.delete(url)
+  return el
+}
+
+export function preloadedCount(): number {
+  return ready.size
+}
+
 /**
  * One audio bus = its own AudioContext, so it can be routed to its own output device.
  * voices → bus gain → destination (+ splitter/analysers for the meter)
@@ -69,7 +119,7 @@ export class AudioBus {
   }
 
   createVoice(opts: VoiceOptions): MediaVoice {
-    return new MediaVoice(this.ctx, this.gain, new Audio(), opts)
+    return new MediaVoice(this.ctx, this.gain, takePreloaded(opts.url) ?? new Audio(), opts)
   }
 
   /** sample-accurate engine for loops / slices */
@@ -80,11 +130,11 @@ export class AudioBus {
 
 class AudioEngine {
   /** created on first use: an unused bus does not hold an AudioContext open */
-  private buses = new Map<BusId, AudioBus>()
+  private buses = new Map<EngineBusId, AudioBus>()
   /** applies the current volume / device to a bus when it is created */
-  onCreate?: (id: BusId, bus: AudioBus) => void
+  onCreate?: (id: EngineBusId, bus: AudioBus) => void
 
-  bus(id: BusId): AudioBus {
+  bus(id: EngineBusId): AudioBus {
     let b = this.buses.get(id)
     if (!b) {
       this.buses.set(id, (b = new AudioBus()))
@@ -95,12 +145,12 @@ class AudioEngine {
   }
 
   /** the bus if it was already created */
-  existing(id: BusId): AudioBus | undefined {
+  existing(id: EngineBusId): AudioBus | undefined {
     return this.buses.get(id)
   }
 
   /** peaks without creating the bus (meters of unused buses stay at 0) */
-  peaks(id: BusId): [number, number] {
+  peaks(id: EngineBusId): [number, number] {
     return this.buses.get(id)?.peaks() ?? [0, 0]
   }
 
