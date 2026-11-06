@@ -75,7 +75,7 @@ function warn(r: RunningCue) {
             <button class="icon" @click="transport.nudgeInstance(r.iid, 10)" :title="t('active.fwd10')">+10</button>
           </span>
           <button class="icon" @click="transport.togglePauseInstance(r.iid)" :title="r.state === 'paused' ? t('top.resume') : t('top.pause')" :aria-label="r.state === 'paused' ? t('top.resume') : t('top.pause')"><component :is="r.state === 'paused' ? Play : Pause" :size="14" fill="currentColor" /></button>
-          <button class="icon sep" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')" :aria-label="t('active.panic')"><TrendingDown :size="14" /></button>
+          <button class="icon" @click="transport.stopInstance(r.iid, show.show.settings.panicFade)" :title="t('active.panic')" :aria-label="t('active.panic')"><TrendingDown :size="14" /></button>
           <button class="icon danger" @click="transport.stopInstance(r.iid, 0)" :title="t('active.stopNow')" :aria-label="t('active.stopNow')"><Square :size="13" fill="currentColor" /></button>
         </div>
       </div>
@@ -186,10 +186,6 @@ function warn(r: RunningCue) {
 .row button {
   padding: 2px 7px;
   font-size: 11px;
-}
-/* keeps pause apart from the stop pair (fade stop, stop now) */
-.row button.sep {
-  margin-left: 8px;
 }
 .seek {
   display: inline-flex;
