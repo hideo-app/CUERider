@@ -14,12 +14,26 @@ export function isBusId(v: unknown): v is BusId {
   return (BUS_IDS as readonly unknown[]).includes(v)
 }
 
-export interface BusSettings {
+/** where a bus plays in the native engine: device and output channels */
+export interface NativeRouting {
+  /** native engine device id; '' = system default */
+  nativeDevice: string
+  /** first output channel, 0-based (0 = outputs 1–2) */
+  outStart: number
+  /** sum to one channel (outStart) instead of a stereo pair */
+  outMono: boolean
+}
+
+export interface BusSettings extends NativeRouting {
+  /** browser output device (Web Audio engine, and the sound of video cues) */
   deviceId: string
   volume: number
   /** custom name; '' = default name ("Queue", "Bus 2", …) */
   name: string
 }
+
+/** 'native' = audio cues play in the Rust engine (desktop app); 'web' = in the WebView */
+export type AudioEngineKind = 'native' | 'web'
 
 /** what happens to same-kind media already playing when a new one is started with GO / hotkey */
 export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
@@ -401,7 +415,7 @@ export interface MidiSettings {
 }
 
 /** "Preview" / audition output (headphones): previews play here instead of on air */
-export interface AuditionSettings {
+export interface AuditionSettings extends NativeRouting {
   enabled: boolean
   deviceId: string
   volume: number
@@ -410,6 +424,9 @@ export interface AuditionSettings {
 export interface ShowSettings {
   buses: Record<BusId, BusSettings>
   audition: AuditionSettings
+  audioEngine: AudioEngineKind
+  /** native engine: frames per audio block (0 = driver default) */
+  audioBuffer: number
   /** LUFS that "Normalize" brings media cues to (through their trim) */
   loudnessTarget: number
   /** measure the loudness of media files as they are added */

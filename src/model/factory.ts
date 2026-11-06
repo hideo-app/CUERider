@@ -1,6 +1,6 @@
 /** Default values for every cue type, list and workspace (pure, testable). */
 import { BUS_IDS } from '../types'
-import type { BusSettings, Cue, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
+import type { BusSettings, Cue, NativeRouting, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
 import { uid } from '../utils/format'
 
 export function defaultMidi(): MidiTrigger {
@@ -18,10 +18,16 @@ export function defaultTriggers(): Triggers {
   }
 }
 
+export function defaultRouting(): NativeRouting {
+  return { nativeDevice: '', outStart: 0, outMono: false }
+}
+
 export function defaultSettings(): ShowSettings {
   return {
-    buses: Object.fromEntries(BUS_IDS.map((id) => [id, { deviceId: '', volume: 0, name: '' }])) as Record<(typeof BUS_IDS)[number], BusSettings>,
-    audition: { enabled: false, deviceId: '', volume: 0 },
+    buses: Object.fromEntries(BUS_IDS.map((id) => [id, { deviceId: '', volume: 0, name: '', ...defaultRouting() }])) as Record<(typeof BUS_IDS)[number], BusSettings>,
+    audition: { enabled: false, deviceId: '', volume: 0, ...defaultRouting() },
+    audioEngine: 'native',
+    audioBuffer: 0,
     loudnessTarget: -23,
     loudnessAuto: true,
     transition: 'crossfade',

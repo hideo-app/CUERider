@@ -18,6 +18,7 @@ fn quit_app(app: tauri::AppHandle) {
   app.exit(0);
 }
 
+mod audio;
 mod media;
 mod obs;
 mod osc;
@@ -78,6 +79,7 @@ pub fn run() {
       app.manage(obs::ObsServer { port });
       app.manage(osc::OscState::default());
       app.manage(CloseGuard::default());
+      app.manage(audio::AudioEngine::start(app.handle().clone()));
       Ok(())
     })
     .on_window_event(|window, event| {
@@ -125,7 +127,13 @@ pub fn run() {
       asrun::asrun_read,
       asrun::asrun_days,
       asrun::asrun_folder,
-      loudness::measure_loudness
+      loudness::measure_loudness,
+      audio::audio_devices,
+      audio::audio_configure,
+      audio::audio_status,
+      audio::audio_prepare,
+      audio::audio_play,
+      audio::audio_control
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

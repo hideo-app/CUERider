@@ -97,9 +97,11 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   const settings = fill(defaultSettings(), settingsRaw)
   // v1 had masterVolume / outputDeviceId before buses existed
   if (!isObj(settingsRaw.buses) && (settingsRaw.outputDeviceId !== undefined || settingsRaw.masterVolume !== undefined)) {
-    settings.buses.queue = { deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' }
+    settings.buses.queue = { ...settings.buses.queue, deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' }
   }
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
+  if (settings.audioEngine !== 'native' && settings.audioEngine !== 'web') settings.audioEngine = 'native'
+  if (!Number.isFinite(settings.audioBuffer) || settings.audioBuffer < 0) settings.audioBuffer = 0
   if (settings.videoTarget !== 'window' && settings.videoTarget !== 'obs') settings.videoTarget = 'window'
   if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !isBusId(settings.videoBus)) settings.videoBus = 'auto'
 

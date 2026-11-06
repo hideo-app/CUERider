@@ -13,7 +13,9 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { BUS_IDS, type BusId, type MidiTrigger } from '../types'
+import { BUS_IDS, type BusId, type MidiTrigger, type NativeRouting } from '../types'
+import { nativeAudio } from '../engine/nativeAudio'
+import type { EngineBusId } from '../engine/audioEngine'
 
 const emit = defineEmits<{ close: []; open: [dialog: 'relink' | 'collect'] }>()
 const show = useShowStore()
@@ -40,6 +42,43 @@ async function openBackups() {
 }
 const s = computed(() => show.show.settings)
 const supportsSink = audioEngine().supportsDeviceSelection
+
+// ---------- native engine: device, output channels, block size, measured latency ----------
+const native = nativeAudio()
+const nativeOn = computed(() => native.available && s.value.audioEngine === 'native')
+const BUFFERS = [0, 32, 64, 128, 256, 512, 1024, 2048]
+if (native.available) native.devices().catch(() => {})
+
+function deviceChannels(dev: string): number {
+  const d = native.info.devices.find((x) => (dev ? x.id === dev : x.isDefault))
+  return Math.max(2, d?.channels ?? 2)
+}
+/** 's<start>' = stereo pair from that channel, 'm<n>' = mono on channel n (0-based) */
+function routeValue(r: NativeRouting) {
+  return (r.outMono ? 'm' : 's') + r.outStart
+}
+function setRoute(r: NativeRouting, v: string) {
+  r.outMono = v[0] === 'm'
+  r.outStart = Number(v.slice(1)) || 0
+}
+function channelOptions(r: NativeRouting) {
+  const n = Math.max(deviceChannels(r.nativeDevice), r.outStart + (r.outMono ? 1 : 2))
+  const out: { value: string; label: string }[] = []
+  for (let c = 0; c + 1 < n; c += 2) out.push({ value: 's' + c, label: t('settings.channelsPair', { a: c + 1, b: c + 2 }) })
+  for (let c = 0; c < n; c++) out.push({ value: 'm' + c, label: t('settings.channelMono', { n: c + 1 }) })
+  // a pair starting on an odd channel, kept if the show uses one
+  if (!r.outMono && r.outStart % 2) out.unshift({ value: 's' + r.outStart, label: t('settings.channelsPair', { a: r.outStart + 1, b: r.outStart + 2 }) })
+  return out
+}
+function statusOf(id: EngineBusId): string {
+  const d = native.info.status.find((x) => x.buses.includes(id))
+  if (!d) return ''
+  if (!d.ok) return t('settings.deviceError', { error: d.error })
+  const parts = [t('settings.deviceStatus', { rate: d.rate / 1000, frames: d.bufferFrames, out: d.latencyMs.toFixed(1) })]
+  const go = native.info.startLatency[id]
+  if (go) parts.push(t('settings.goLatency', { ms: go.toFixed(1) }))
+  return parts.join(' · ')
+}
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
 
 const bridge = videoBridge()
@@ -60,7 +99,10 @@ async function refreshOsc() {
   osc.value = await oscStatus()
 }
 refreshOsc()
-const oscTimer = setInterval(refreshOsc, 1500)
+const oscTimer = setInterval(() => {
+  refreshOsc()
+  if (nativeOn.value) native.refreshStatus().catch(() => {})
+}, 1500)
 onBeforeUnmount(() => {
   clearInterval(oscTimer)
   cancelLearn()
@@ -134,6 +176,22 @@ function onToggle(sec: Section, e: Event) {
     <div class="settings">
       <details :open="openSections.has('outputs')" @toggle="onToggle('outputs', $event)">
         <summary>{{ t('settings.outputs') }}</summary>
+        <div v-if="native.available" class="engine">
+          <label>
+            <span class="muted">{{ t('settings.engine') }}</span>
+            <select v-model="s.audioEngine">
+              <option value="native">{{ t('settings.engineNative') }}</option>
+              <option value="web">{{ t('settings.engineWeb') }}</option>
+            </select>
+          </label>
+          <label v-if="nativeOn">
+            <span class="muted">{{ t('settings.buffer') }}</span>
+            <select v-model.number="s.audioBuffer">
+              <option v-for="b in BUFFERS" :key="b" :value="b">{{ b ? t('settings.bufferFrames', { n: b }) : t('settings.bufferDefault') }}</option>
+            </select>
+          </label>
+          <span class="muted small hint">{{ t('settings.engineHint') }}</span>
+        </div>
         <div class="buses">
           <span class="th">{{ t('settings.busName') }}</span>
           <span class="th">{{ t('settings.busDevice') }}</span>
@@ -143,19 +201,35 @@ function onToggle(sec: Section, e: Event) {
               <span class="num mono"><Star v-if="id === 'cart'" :size="13" /><template v-else>{{ i + 1 }}</template></span>
               <input v-model="s.buses[id].name" :placeholder="t(`bus.${id}` as MessageKey)" />
             </div>
-            <DevicePicker v-if="supportsSink" v-model="s.buses[id].deviceId" />
+            <div v-if="nativeOn" class="native-dev">
+              <DevicePicker native v-model="s.buses[id].nativeDevice" />
+              <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.buses[id])" @change="setRoute(s.buses[id], ($event.target as HTMLSelectElement).value)">
+                <option v-for="o in channelOptions(s.buses[id])" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+            </div>
+            <DevicePicker v-else-if="supportsSink" v-model="s.buses[id].deviceId" />
             <span v-else class="muted small">—</span>
-            <span class="muted small">{{ busHint(id) }}</span>
+            <span class="muted small bus-info">
+              <span>{{ busHint(id) }}</span>
+              <span v-if="nativeOn && statusOf(id)" class="mono">{{ statusOf(id) }}</span>
+            </span>
           </template>
         </div>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
         <div class="audition">
           <label class="check"><input type="checkbox" v-model="s.audition.enabled" /> {{ t('audition.enable') }}</label>
           <div v-if="s.audition.enabled" class="audition-row">
-            <DevicePicker v-if="supportsSink" v-model="s.audition.deviceId" />
+            <div v-if="nativeOn" class="native-dev">
+              <DevicePicker native v-model="s.audition.nativeDevice" />
+              <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.audition)" @change="setRoute(s.audition, ($event.target as HTMLSelectElement).value)">
+                <option v-for="o in channelOptions(s.audition)" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+            </div>
+            <DevicePicker v-else-if="supportsSink" v-model="s.audition.deviceId" />
             <input type="range" min="-40" max="10" step="0.5" v-model.number="s.audition.volume" @dblclick="s.audition.volume = 0" />
             <span class="mono small">{{ s.audition.volume.toFixed(1) }} dB</span>
           </div>
+          <span v-if="nativeOn && statusOf('audition')" class="muted small mono">{{ statusOf('audition') }}</span>
           <span class="muted small">{{ t('audition.hint') }}</span>
         </div>
       </details>
@@ -377,6 +451,42 @@ details[open] > summary {
 }
 details > :not(summary) {
   margin: 12px;
+}
+/* outputs: engine choice above the buses */
+.engine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.engine label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.engine .hint {
+  flex-basis: 100%;
+}
+.native-dev {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.native-dev .chan {
+  flex-shrink: 0;
+  width: 92px;
+}
+.audition-row .native-dev {
+  flex: 1;
+}
+.bus-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 /* outputs: one row per bus */
 .buses {

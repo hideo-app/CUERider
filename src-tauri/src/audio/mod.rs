@@ -1,0 +1,793 @@
+//! Native audio engine: audio cues play here instead of in the WebView.
+//!
+//! - one cpal output stream per device in use; every bus renders into the stream of its
+//!   device, on its own channels (stereo pair or a single channel)
+//! - voices stream from disk (see `source`) and are mixed in the device callback
+//!   (see `mixer`); the standby / cart cues are prepared ahead so GO only adds a voice
+//! - a control thread owns the cpal streams; a state thread reports positions, levels and
+//!   meters to the UI ~30 times a second (`audio-state` event)
+
+mod curves;
+mod mixer;
+mod source;
+
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use mixer::{BusMixer, Cmd, FadeSpec, Trash, Voice, VoiceInit, VoiceShared, ST_ENDED, ST_PAUSED, ST_PLAYING};
+use source::Source;
+
+pub const BUS_NAMES: [&str; 6] = ["queue", "bus2", "bus3", "bus4", "cart", "audition"];
+const DEFAULT_RATE: u32 = 48000;
+/// prepared (preloaded) sources kept at most
+const MAX_PREPARED: usize = 64;
+
+fn bus_index(name: &str) -> Result<usize, String> {
+  BUS_NAMES.iter().position(|b| *b == name).ok_or_else(|| format!("unknown bus {name}"))
+}
+
+// ------------------------------------------------------------------ shared state
+
+struct BusSlot {
+  /// locked only by device callbacks (try_lock): a bus renders on one device at a time
+  mixer: Mutex<BusMixer>,
+  cmds: Mutex<rtrb::Producer<Cmd>>,
+  trash: Mutex<rtrb::Consumer<Trash>>,
+  peaks: Arc<[AtomicU32; 2]>,
+  /// serial of the stream rendering this bus (0 = none)
+  stream: AtomicU32,
+  /// first output channel (0-based) and mono
+  start: AtomicU32,
+  mono: AtomicBool,
+  /// sample rate of its device
+  rate: AtomicU32,
+}
+
+impl BusSlot {
+  fn new() -> Self {
+    let (ctx, crx) = rtrb::RingBuffer::new(1024);
+    let (ttx, trx) = rtrb::RingBuffer::new(1024);
+    let peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+    BusSlot {
+      mixer: Mutex::new(BusMixer::new(crx, ttx, peaks.clone())),
+      cmds: Mutex::new(ctx),
+      trash: Mutex::new(trx),
+      peaks,
+      stream: AtomicU32::new(0),
+      start: AtomicU32::new(0),
+      mono: AtomicBool::new(false),
+      rate: AtomicU32::new(DEFAULT_RATE),
+    }
+  }
+
+  fn send(&self, cmd: Cmd) -> Result<(), String> {
+    self.cmds.lock().unwrap().push(cmd).map_err(|_| "audio engine busy".to_string())
+  }
+
+  fn rate(&self) -> u32 {
+    self.rate.load(Ordering::Relaxed)
+  }
+}
+
+struct Shared {
+  buses: [BusSlot; 6],
+}
+
+// ------------------------------------------------------------------ config / status
+
+#[derive(Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BusConfig {
+  pub bus: String,
+  /// cpal device id ('' = system default)
+  pub device: String,
+  pub out_start: u32,
+  pub mono: bool,
+  pub volume_db: f32,
+}
+
+#[derive(Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineConfig {
+  pub enabled: bool,
+  /// frames per callback (0 = driver default)
+  pub buffer_frames: u32,
+  pub buses: Vec<BusConfig>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStatus {
+  /// requested id ('' = default)
+  pub device: String,
+  pub name: String,
+  pub ok: bool,
+  pub error: String,
+  pub rate: u32,
+  pub channels: u16,
+  pub buffer_frames: u32,
+  /// callback → speaker, as reported by the driver
+  pub latency_ms: f64,
+  pub buses: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+  pub id: String,
+  pub name: String,
+  pub channels: u16,
+  pub rate: u32,
+  pub is_default: bool,
+  pub host: String,
+}
+
+// ------------------------------------------------------------------ control thread
+
+enum Ctl {
+  Configure(EngineConfig, mpsc::Sender<()>),
+  Failed(u32),
+}
+
+struct OpenStream {
+  serial: u32,
+  /// requested id ('' = default) and the resolved one
+  requested: String,
+  resolved: String,
+  name: String,
+  rate: u32,
+  channels: u16,
+  buffer: Arc<AtomicU32>,
+  latency_us: Arc<AtomicU64>,
+  _stream: cpal::Stream,
+}
+
+fn find_device(host: &cpal::Host, id: &str) -> Option<cpal::Device> {
+  if id.is_empty() {
+    return host.default_output_device();
+  }
+  let did = cpal::DeviceId::from_str(id).ok()?;
+  host.device_by_id(&did)
+}
+
+fn device_name(d: &cpal::Device) -> String {
+  d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "?".into())
+}
+
+fn build_stream<T>(
+  device: &cpal::Device,
+  config: &cpal::StreamConfig,
+  serial: u32,
+  shared: Arc<Shared>,
+  buffer: Arc<AtomicU32>,
+  latency_us: Arc<AtomicU64>,
+  ctl: mpsc::Sender<Ctl>,
+) -> Result<cpal::Stream, String>
+where
+  T: SizedSample + FromSample<f32>,
+{
+  let channels = config.channels as usize;
+  let rate = config.sample_rate;
+  let mut scratch = vec![0f32; 8192 * channels];
+  let data = move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+    let ts = info.timestamp();
+    let lat = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as u64);
+    latency_us.store(lat, Ordering::Relaxed);
+    buffer.store((data.len() / channels) as u32, Ordering::Relaxed);
+    if scratch.len() < data.len() {
+      scratch.resize(data.len(), 0.0);
+    }
+    let mix = &mut scratch[..data.len()];
+    mix.fill(0.0);
+    for b in shared.buses.iter() {
+      if b.stream.load(Ordering::Relaxed) != serial {
+        continue;
+      }
+      if let Ok(mut m) = b.mixer.try_lock() {
+        m.render(mix, channels, rate, b.start.load(Ordering::Relaxed) as usize, b.mono.load(Ordering::Relaxed), lat);
+      }
+    }
+    for (o, s) in data.iter_mut().zip(mix.iter()) {
+      *o = T::from_sample(s.clamp(-1.0, 1.0));
+    }
+  };
+  let err = move |e: cpal::StreamError| {
+    log::warn!("audio stream {serial}: {e}");
+    let _ = ctl.send(Ctl::Failed(serial));
+  };
+  device.build_output_stream::<T, _, _>(config, data, err, None).map_err(|e| e.to_string())
+}
+
+struct Control {
+  shared: Arc<Shared>,
+  host: cpal::Host,
+  streams: Vec<OpenStream>,
+  config: EngineConfig,
+  errors: HashMap<String, String>,
+  next_serial: u32,
+  tx: mpsc::Sender<Ctl>,
+  status: Arc<Mutex<Vec<DeviceStatus>>>,
+}
+
+impl Control {
+  fn open(&mut self, requested: &str) -> Result<usize, String> {
+    let device = find_device(&self.host, requested).ok_or_else(|| "device not found".to_string())?;
+    let resolved = device.id().map(|i| i.to_string()).unwrap_or_default();
+    if let Some(i) = self.streams.iter().position(|s| s.resolved == resolved && !resolved.is_empty()) {
+      return Ok(i);
+    }
+    let def = device.default_output_config().map_err(|e| e.to_string())?;
+    let mut config = def.config();
+    if self.config.buffer_frames > 0 {
+      config.buffer_size = cpal::BufferSize::Fixed(self.config.buffer_frames);
+    }
+    self.next_serial += 1;
+    let serial = self.next_serial;
+    let buffer = Arc::new(AtomicU32::new(0));
+    let latency = Arc::new(AtomicU64::new(0));
+    let build = |config: &cpal::StreamConfig| {
+      let (s, b, l, t) = (self.shared.clone(), buffer.clone(), latency.clone(), self.tx.clone());
+      match def.sample_format() {
+        cpal::SampleFormat::F32 => build_stream::<f32>(&device, config, serial, s, b, l, t),
+        cpal::SampleFormat::F64 => build_stream::<f64>(&device, config, serial, s, b, l, t),
+        cpal::SampleFormat::I16 => build_stream::<i16>(&device, config, serial, s, b, l, t),
+        cpal::SampleFormat::I32 => build_stream::<i32>(&device, config, serial, s, b, l, t),
+        cpal::SampleFormat::U16 => build_stream::<u16>(&device, config, serial, s, b, l, t),
+        f => Err(format!("unsupported sample format {f}")),
+      }
+    };
+    // a buffer size the driver refuses falls back to its default
+    let stream = match build(&config) {
+      Ok(s) => s,
+      Err(e) if config.buffer_size != cpal::BufferSize::Default => {
+        log::warn!("buffer {}: {e}, using the default", self.config.buffer_frames);
+        config.buffer_size = cpal::BufferSize::Default;
+        build(&config)?
+      }
+      Err(e) => return Err(e),
+    };
+    stream.play().map_err(|e| e.to_string())?;
+    self.streams.push(OpenStream {
+      serial,
+      requested: requested.to_string(),
+      resolved,
+      name: device_name(&device),
+      rate: config.sample_rate,
+      channels: config.channels,
+      buffer,
+      latency_us: latency,
+      _stream: stream,
+    });
+    Ok(self.streams.len() - 1)
+  }
+
+  /// opens / closes streams and routes the buses to match the config
+  fn apply(&mut self) {
+    self.errors.clear();
+    let mut used = Vec::new();
+    let shared = self.shared.clone();
+    for (i, slot) in shared.buses.iter().enumerate() {
+      let cfg = self.config.buses.iter().find(|b| b.bus == BUS_NAMES[i]).cloned().unwrap_or_default();
+      slot.start.store(cfg.out_start, Ordering::Relaxed);
+      slot.mono.store(cfg.mono, Ordering::Relaxed);
+      let _ = slot.send(Cmd::Volume(cfg.volume_db));
+      if !self.config.enabled {
+        slot.stream.store(0, Ordering::Relaxed);
+        continue;
+      }
+      match self.open(&cfg.device) {
+        Ok(si) => {
+          let s = &self.streams[si];
+          slot.rate.store(s.rate, Ordering::Relaxed);
+          slot.stream.store(s.serial, Ordering::Relaxed);
+          used.push(s.serial);
+        }
+        Err(e) => {
+          slot.stream.store(0, Ordering::Relaxed);
+          self.errors.insert(cfg.device.clone(), e);
+        }
+      }
+    }
+    // streams nobody renders on are closed (after the buses left them)
+    self.streams.retain(|s| used.contains(&s.serial));
+    self.publish();
+  }
+
+  fn publish(&self) {
+    let mut out: Vec<DeviceStatus> = self
+      .streams
+      .iter()
+      .map(|s| DeviceStatus {
+        device: s.requested.clone(),
+        name: s.name.clone(),
+        ok: true,
+        error: String::new(),
+        rate: s.rate,
+        channels: s.channels,
+        buffer_frames: s.buffer.load(Ordering::Relaxed),
+        latency_ms: s.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
+        buses: self
+          .shared
+          .buses
+          .iter()
+          .enumerate()
+          .filter(|(_, b)| b.stream.load(Ordering::Relaxed) == s.serial)
+          .map(|(i, _)| BUS_NAMES[i].to_string())
+          .collect(),
+      })
+      .collect();
+    for (dev, e) in &self.errors {
+      out.push(DeviceStatus {
+        device: dev.clone(),
+        name: dev.clone(),
+        ok: false,
+        error: e.clone(),
+        rate: 0,
+        channels: 0,
+        buffer_frames: 0,
+        latency_ms: 0.0,
+        buses: self.config.buses.iter().filter(|b| &b.device == dev).map(|b| b.bus.clone()).collect(),
+      });
+    }
+    *self.status.lock().unwrap() = out;
+  }
+
+  fn run(mut self, rx: mpsc::Receiver<Ctl>) {
+    let mut retry_at: Option<Instant> = None;
+    loop {
+      match rx.recv_timeout(Duration::from_millis(500)) {
+        Ok(Ctl::Configure(cfg, done)) => {
+          // a new buffer size needs new streams
+          if cfg.buffer_frames != self.config.buffer_frames {
+            for b in self.shared.buses.iter() {
+              b.stream.store(0, Ordering::Relaxed);
+            }
+            self.streams.clear();
+          }
+          self.config = cfg;
+          self.apply();
+          retry_at = (!self.errors.is_empty()).then(|| Instant::now() + Duration::from_secs(2));
+          let _ = done.send(());
+        }
+        Ok(Ctl::Failed(serial)) => {
+          // device lost (unplugged, driver reset): drop it and try again shortly
+          for b in self.shared.buses.iter() {
+            let _ = b.stream.compare_exchange(serial, 0, Ordering::Relaxed, Ordering::Relaxed);
+          }
+          if let Some(s) = self.streams.iter().find(|s| s.serial == serial) {
+            self.errors.insert(s.requested.clone(), "device lost".into());
+          }
+          self.streams.retain(|s| s.serial != serial);
+          self.publish();
+          retry_at = Some(Instant::now() + Duration::from_secs(1));
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+          if retry_at.is_some_and(|t| Instant::now() >= t) && self.config.enabled {
+            self.apply();
+            retry_at = (!self.errors.is_empty()).then(|| Instant::now() + Duration::from_secs(2));
+          } else {
+            self.publish();
+          }
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ engine
+
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepItem {
+  pub bus: String,
+  pub path: String,
+  pub start: f64,
+  pub end: f64,
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct PrepKey {
+  path: String,
+  start_ms: i64,
+  end_ms: i64,
+  rate: u32,
+}
+
+impl PrepKey {
+  fn new(path: &str, start: f64, end: f64, rate: u32) -> Self {
+    PrepKey { path: path.to_string(), start_ms: (start * 1000.0).round() as i64, end_ms: (end * 1000.0).round() as i64, rate }
+  }
+}
+
+struct VoiceEntry {
+  bus: usize,
+  shared: Arc<VoiceShared>,
+  path: String,
+  start: f64,
+  end: f64,
+  /// state already reported as ended
+  gone: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayReq {
+  pub id: u32,
+  pub bus: String,
+  pub path: String,
+  pub start_at: f64,
+  pub end_at: f64,
+  pub offset: f64,
+  pub volume_db: f32,
+  pub trim_db: f32,
+  pub pan: f32,
+  pub fade_in: f64,
+  pub fade_out: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Op {
+  Stop { fade: f64 },
+  Pause,
+  Resume,
+  Seek { time: f64 },
+  Fade { spec: FadeSpec },
+  Duck { gain: f32, seconds: f64 },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
+struct VoiceState {
+  id: u32,
+  state: &'static str,
+  elapsed: f64,
+  level_db: f32,
+  duration: f64,
+  start_latency_ms: f64,
+  error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct StatePayload {
+  voices: Vec<VoiceState>,
+  peaks: HashMap<&'static str, [f32; 2]>,
+}
+
+pub struct AudioEngine {
+  shared: Arc<Shared>,
+  ctl: Mutex<mpsc::Sender<Ctl>>,
+  voices: Mutex<HashMap<u32, VoiceEntry>>,
+  prepared: Mutex<(Vec<PrepItem>, HashMap<PrepKey, Box<Source>>)>,
+  status: Arc<Mutex<Vec<DeviceStatus>>>,
+}
+
+impl AudioEngine {
+  pub fn start(app: AppHandle) -> Arc<AudioEngine> {
+    Self::start_with(Box::new(move |p| {
+      let _ = app.emit_to("main", "audio-state", p);
+    }))
+  }
+
+  fn start_with(emit: Box<dyn Fn(StatePayload) + Send>) -> Arc<AudioEngine> {
+    let shared = Arc::new(Shared { buses: std::array::from_fn(|_| BusSlot::new()) });
+    let (tx, rx) = mpsc::channel();
+    let status = Arc::new(Mutex::new(Vec::new()));
+    let (sh, ctl_tx, st) = (shared.clone(), tx.clone(), status.clone());
+    // cpal objects stay on this thread (streams are not Send on every platform)
+    thread::Builder::new()
+      .name("cuerider-audio-ctl".into())
+      .spawn(move || {
+        let control = Control {
+          shared: sh,
+          host: cpal::default_host(),
+          streams: Vec::new(),
+          config: EngineConfig::default(),
+          errors: HashMap::new(),
+          next_serial: 0,
+          tx: ctl_tx,
+          status: st,
+        };
+        control.run(rx)
+      })
+      .expect("audio control thread");
+    let engine = Arc::new(AudioEngine { shared, ctl: Mutex::new(tx), voices: Mutex::new(HashMap::new()), prepared: Mutex::new((Vec::new(), HashMap::new())), status });
+    let e = engine.clone();
+    thread::Builder::new().name("cuerider-audio-state".into()).spawn(move || e.report_loop(emit)).expect("audio state thread");
+    engine
+  }
+
+  fn configure(&self, cfg: EngineConfig) -> Vec<DeviceStatus> {
+    let (done_tx, done_rx) = mpsc::channel();
+    let enabled = cfg.enabled;
+    if self.ctl.lock().unwrap().send(Ctl::Configure(cfg, done_tx)).is_ok() {
+      let _ = done_rx.recv_timeout(Duration::from_secs(10));
+    }
+    if enabled {
+      // device rates may have changed: prepared sources are re-made at the new rates
+      let items = self.prepared.lock().unwrap().0.clone();
+      self.prepare(items);
+    } else {
+      let mut p = self.prepared.lock().unwrap();
+      p.1.clear();
+    }
+    self.status.lock().unwrap().clone()
+  }
+
+  fn key_of(&self, it: &PrepItem) -> Option<PrepKey> {
+    let bus = bus_index(&it.bus).ok()?;
+    Some(PrepKey::new(&it.path, it.start, it.end, self.shared.buses[bus].rate()))
+  }
+
+  fn prepare(&self, items: Vec<PrepItem>) {
+    let mut p = self.prepared.lock().unwrap();
+    let keys: Vec<PrepKey> = items.iter().filter_map(|i| self.key_of(i)).take(MAX_PREPARED).collect();
+    p.1.retain(|k, _| keys.contains(k));
+    for k in keys {
+      if !p.1.contains_key(&k) {
+        let end = k.end_ms as f64 / 1000.0;
+        let src = Box::new(Source::open(&k.path, k.start_ms as f64 / 1000.0, end, k.rate));
+        p.1.insert(k, src);
+      }
+    }
+    p.0 = items;
+  }
+
+  /// a prepared source for this start, re-prepared at once for the next start (carts)
+  fn take_prepared(&self, key: &PrepKey) -> Option<Box<Source>> {
+    let mut p = self.prepared.lock().unwrap();
+    let src = p.1.remove(key)?;
+    // a source whose decoder already failed is not reused
+    if src.shared.error.lock().unwrap().is_some() {
+      return None;
+    }
+    let again = p.0.iter().any(|i| self.key_of(i).as_ref() == Some(key));
+    if again {
+      let fresh = Box::new(Source::open(&key.path, key.start_ms as f64 / 1000.0, key.end_ms as f64 / 1000.0, key.rate));
+      p.1.insert(key.clone(), fresh);
+    }
+    Some(src)
+  }
+
+  fn play(&self, r: PlayReq) -> Result<(), String> {
+    let bus = bus_index(&r.bus)?;
+    let slot = &self.shared.buses[bus];
+    let rate = slot.rate();
+    let from = r.start_at + r.offset.max(0.0);
+    let prepared = if r.offset <= 0.0 { self.take_prepared(&PrepKey::new(&r.path, r.start_at, r.end_at, rate)) } else { None };
+    let source = prepared.unwrap_or_else(|| Box::new(Source::open(&r.path, from, r.end_at, rate)));
+    let init = VoiceInit {
+      id: r.id,
+      volume_db: r.volume_db,
+      trim_db: r.trim_db,
+      pan: r.pan,
+      fade_in: r.fade_in,
+      fade_out: r.fade_out,
+      end_at: r.end_at,
+      offset: r.offset.max(0.0),
+    };
+    let (voice, shared) = Voice::new(init, source, rate);
+    self.voices.lock().unwrap().insert(r.id, VoiceEntry { bus, shared, path: r.path, start: r.start_at, end: r.end_at, gone: false });
+    slot.send(Cmd::Add(voice))
+  }
+
+  fn control(&self, id: u32, op: Op) -> Result<(), String> {
+    let voices = self.voices.lock().unwrap();
+    let Some(v) = voices.get(&id) else { return Ok(()) };
+    let slot = &self.shared.buses[v.bus];
+    let cmd = match op {
+      Op::Stop { fade } => Cmd::Stop { id, fade },
+      Op::Pause => Cmd::Pause(id),
+      Op::Resume => Cmd::Resume(id),
+      Op::Fade { spec } => Cmd::Fade { id, spec },
+      Op::Duck { gain, seconds } => Cmd::Duck { id, gain, seconds },
+      Op::Seek { time } => {
+        let src = Box::new(Source::open(&v.path, v.start + time.max(0.0), v.end, slot.rate()));
+        *v.shared.source.lock().unwrap() = src.shared.clone();
+        Cmd::Replace { id, source: src, elapsed: time.max(0.0) }
+      }
+    };
+    slot.send(cmd)
+  }
+
+  fn report_loop(&self, emit: Box<dyn Fn(StatePayload) + Send>) {
+    let mut quiet_ticks = 0u32;
+    loop {
+      thread::sleep(Duration::from_millis(33));
+      for b in self.shared.buses.iter() {
+        let mut t = b.trash.lock().unwrap();
+        while let Ok(x) = t.pop() {
+          drop(x);
+        }
+      }
+      let mut voices = Vec::new();
+      {
+        let mut map = self.voices.lock().unwrap();
+        for (id, e) in map.iter_mut() {
+          let st = e.shared.state.load(Ordering::Acquire);
+          let src = e.shared.source.lock().unwrap().clone();
+          let error = src.error.lock().unwrap().clone();
+          voices.push(VoiceState {
+            id: *id,
+            state: match st {
+              ST_PLAYING => "playing",
+              ST_PAUSED => "paused",
+              ST_ENDED => "ended",
+              _ => "waiting",
+            },
+            elapsed: e.shared.elapsed(),
+            level_db: e.shared.level_db(),
+            duration: src.duration(),
+            start_latency_ms: e.shared.start_latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
+            error,
+          });
+          if st == ST_ENDED {
+            e.gone = true;
+          }
+        }
+        map.retain(|_, e| !e.gone);
+      }
+      let mut peaks = HashMap::new();
+      let mut loud = false;
+      for (i, b) in self.shared.buses.iter().enumerate() {
+        let p = [f32::from_bits(b.peaks[0].swap(0, Ordering::Relaxed)), f32::from_bits(b.peaks[1].swap(0, Ordering::Relaxed))];
+        loud |= p[0] > 0.0 || p[1] > 0.0;
+        peaks.insert(BUS_NAMES[i], p);
+      }
+      if voices.is_empty() && !loud {
+        // idle: an occasional frame so the meters fall back to zero
+        quiet_ticks += 1;
+        if quiet_ticks > 3 {
+          continue;
+        }
+      } else {
+        quiet_ticks = 0;
+      }
+      emit(StatePayload { voices, peaks });
+    }
+  }
+}
+
+// ------------------------------------------------------------------ commands
+
+type EngineState<'a> = tauri::State<'a, Arc<AudioEngine>>;
+
+#[tauri::command]
+pub async fn audio_devices() -> Result<Vec<DeviceInfo>, String> {
+  tauri::async_runtime::spawn_blocking(|| {
+    let host = cpal::default_host();
+    let def = host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
+    let host_name = host.id().name().to_string();
+    let mut out = Vec::new();
+    for d in host.output_devices().map_err(|e| e.to_string())? {
+      let Ok(id) = d.id().map(|i| i.to_string()) else { continue };
+      let (channels, rate) = d.default_output_config().map(|c| (c.channels(), c.sample_rate())).unwrap_or((0, 0));
+      out.push(DeviceInfo { is_default: def.as_deref() == Some(id.as_str()), id, name: device_name(&d), channels, rate, host: host_name.clone() });
+    }
+    Ok(out)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn audio_configure(config: EngineConfig, engine: EngineState<'_>) -> Result<Vec<DeviceStatus>, String> {
+  let e = engine.inner().clone();
+  tauri::async_runtime::spawn_blocking(move || e.configure(config)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn audio_status(engine: EngineState<'_>) -> Vec<DeviceStatus> {
+  engine.status.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn audio_prepare(items: Vec<PrepItem>, engine: EngineState<'_>) {
+  engine.prepare(items);
+}
+
+#[tauri::command]
+pub fn audio_play(req: PlayReq, engine: EngineState<'_>) -> Result<(), String> {
+  engine.play(req)
+}
+
+#[tauri::command]
+pub fn audio_control(id: u32, op: Op, engine: EngineState<'_>) -> Result<(), String> {
+  engine.control(id, op)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// the JSON the UI sends (src/engine/nativeAudio.ts, transport store)
+  #[test]
+  fn reads_the_ui_messages() {
+    let r: PlayReq = serde_json::from_str(
+      r#"{"id":3,"bus":"cart","path":"C:\\a.wav","startAt":1.5,"endAt":0,"offset":0,"volumeDb":-3,"trimDb":0,"pan":0,"fadeIn":0.5,"fadeOut":2}"#,
+    )
+    .unwrap();
+    assert_eq!((r.id, r.bus.as_str(), r.fade_out), (3, "cart", 2.0));
+    for (json, ok) in [
+      (r#"{"op":"stop","fade":1.5}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"stop","fade":1.5}"#), Ok(Op::Stop { .. }))),
+      (r#"{"op":"pause"}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"pause"}"#), Ok(Op::Pause))),
+      (r#"{"op":"seek","time":3}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"seek","time":3}"#), Ok(Op::Seek { .. }))),
+      (r#"{"op":"duck","gain":0.25,"seconds":0.5}"#, matches!(serde_json::from_str::<Op>(r#"{"op":"duck","gain":0.25,"seconds":0.5}"#), Ok(Op::Duck { .. }))),
+    ] {
+      assert!(ok, "{json}");
+    }
+    let f: Op = serde_json::from_str(
+      r#"{"op":"fade","spec":{"duration":2,"curve":"scurve","intensity":0.5,"relative":true,"level":-10,"pan":null,"stopWhenDone":false}}"#,
+    )
+    .unwrap();
+    assert!(matches!(f, Op::Fade { spec } if spec.level == Some(-10.0) && spec.pan.is_none() && spec.relative));
+    let c: EngineConfig = serde_json::from_str(
+      r#"{"enabled":true,"bufferFrames":128,"buses":[{"bus":"queue","device":"","outStart":2,"mono":false,"volumeDb":0}]}"#,
+    )
+    .unwrap();
+    assert_eq!((c.buffer_frames, c.buses[0].out_start), (128, 2));
+    let p: Vec<PrepItem> = serde_json::from_str(r#"[{"bus":"queue","path":"x.mp3","start":0,"end":12.5}]"#).unwrap();
+    assert_eq!(p[0].end, 12.5);
+  }
+
+  /// plays a short file on the default output device through the whole engine
+  /// (silent: the voice is at -60 dB). Needs a sound card: `cargo test -- --ignored`
+  #[test]
+  #[ignore]
+  fn plays_on_the_default_device() {
+    let path = source::tests::write_wav(44100, 0.6);
+    let last = Arc::new(Mutex::new(Vec::<(u32, String, f64, f64)>::new()));
+    let l2 = last.clone();
+    let engine = AudioEngine::start_with(Box::new(move |p| {
+      let mut l = l2.lock().unwrap();
+      for v in p.voices {
+        l.push((v.id, v.state.to_string(), v.elapsed, v.start_latency_ms));
+      }
+    }));
+    let cfg = EngineConfig {
+      enabled: true,
+      buffer_frames: 0,
+      buses: vec![BusConfig { bus: "queue".into(), device: String::new(), out_start: 0, mono: false, volume_db: 0.0 }],
+    };
+    let status = engine.configure(cfg);
+    assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");
+    // prepared start: the ring is full before GO
+    engine.prepare(vec![PrepItem { bus: "queue".into(), path: path.clone(), start: 0.0, end: 0.0 }]);
+    thread::sleep(Duration::from_millis(300));
+    let req = |id| PlayReq {
+      id,
+      bus: "queue".into(),
+      path: path.clone(),
+      start_at: 0.0,
+      end_at: 0.0,
+      offset: 0.0,
+      volume_db: -60.0,
+      trim_db: 0.0,
+      pan: 0.0,
+      fade_in: 0.0,
+      fade_out: 0.0,
+    };
+    engine.play(req(1)).unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    let st = engine.status.lock().unwrap().clone();
+    let d = st.iter().find(|d| d.ok).unwrap();
+    println!("device {} · {} Hz · {} ch · block {} · output latency {:.1} ms", d.name, d.rate, d.channels, d.buffer_frames, d.latency_ms);
+    let l = last.lock().unwrap();
+    let ended = l.iter().find(|v| v.0 == 1 && v.1 == "ended").expect("voice did not end");
+    println!("played {:.3} s · GO → output {:.2} ms", ended.2, ended.3);
+    assert!((ended.2 - 0.6).abs() < 0.02);
+    assert!(ended.3 > 0.0);
+  }
+}

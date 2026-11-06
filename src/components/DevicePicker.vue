@@ -2,11 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
+import { nativeAudio } from '../engine/nativeAudio'
 import { t } from '../i18n'
 
 const model = defineModel<string>({ required: true })
+/** pick among the native engine's devices instead of the browser outputs */
+const props = defineProps<{ native?: boolean }>()
 
-const devices = ref<OutputDevice[]>([])
+const devices = ref<(OutputDevice & { sub?: string })[]>([])
 const systemDefault = ref('')
 const loading = ref(true)
 const testing = ref<string | null>(null)
@@ -23,7 +26,7 @@ interface Option {
 
 const options = computed<Option[]>(() => [
   { id: '', label: t('device.systemDefault'), sub: systemDefault.value },
-  ...devices.value.map((d) => ({ id: d.id, label: d.label, sub: '' })),
+  ...devices.value.map((d) => ({ id: d.id, label: d.label, sub: d.sub ?? '' })),
 ])
 
 const missing = computed(() => !!model.value && !loading.value && !devices.value.some((d) => d.id === model.value))
@@ -34,6 +37,16 @@ const current = computed<Option>(() =>
 )
 
 async function refresh() {
+  if (props.native) {
+    try {
+      const list = await nativeAudio().devices()
+      devices.value = list.map((d) => ({ id: d.id, label: d.name, sub: `${d.channels} ch · ${d.rate / 1000} kHz` }))
+      systemDefault.value = list.find((d) => d.isDefault)?.name ?? ''
+    } finally {
+      loading.value = false
+    }
+    return
+  }
   const res = await listOutputDevices()
   devices.value = res.devices
   systemDefault.value = res.systemDefault
@@ -135,7 +148,7 @@ onBeforeUnmount(() => {
             <span class="name">{{ o.label }}</span>
             <span class="sub" v-if="o.sub">{{ o.sub }}</span>
           </span>
-          <button type="button" class="test" :disabled="testing !== null" :title="t('device.testTitle')" @click.stop="test(o.id)">
+          <button v-if="!native" type="button" class="test" :disabled="testing !== null" :title="t('device.testTitle')" @click.stop="test(o.id)">
             <Music :size="13" /> {{ testing === o.id ? '…' : t('device.test') }}
           </button>
         </div>

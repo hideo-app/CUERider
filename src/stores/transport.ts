@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
-import { BUS_IDS, isGroupCue, isMediaCue } from '../types'
+import { BUS_IDS, isGroupCue, isMediaCue, type NativeRouting } from '../types'
 import { uid } from '../utils/format'
 import { asrunAppend, mediaUrl } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
-import { audioEngine, keepPreloaded, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
+import { audioEngine, keepPreloaded, listOutputDevices, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
+import { isLocalPath, nativeAudio, NativeVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
@@ -109,6 +110,22 @@ export const useTransportStore = defineStore('transport', () => {
     return loops && cue.fileDuration > 0 && cue.fileDuration <= BUFFER_MAX_SECONDS && !(cue.preservePitch && cue.rate !== 1)
   }
 
+  /**
+   * audio cues the native engine plays: plain playback of a local file.
+   * Loops / slices and rate changes stay on the Web Audio engines for now.
+   */
+  function wantsNative(cue: MediaCue): boolean {
+    return (
+      cue.type === 'audio' &&
+      nativeAudio().available &&
+      settings.value.audioEngine === 'native' &&
+      isLocalPath(cue.file) &&
+      cue.playCount === 1 &&
+      cue.slices.length === 0 &&
+      (cue.rate || 1) === 1
+    )
+  }
+
   /** a preview plays on the preview output when there is one, never on air */
   function audioBusFor(cue: MediaCue, preview: boolean): EngineBusId {
     return preview && settings.value.audition.enabled ? 'audition' : busOf(cue, showStore.listOfCue(cue.id))
@@ -148,7 +165,13 @@ export const useTransportStore = defineStore('transport', () => {
       switch (cue.type) {
         case 'audio': {
           if (!cue.file) throw new Error(t('err.noAudioFile', { n: cue.number }))
-          const bus = audioEngine().bus(audioBusFor(cue, o.preview))
+          const busId = audioBusFor(cue, o.preview)
+          if (wantsNative(cue)) {
+            const nv = new NativeVoice(busId, cue.file, voiceOpts(cue, o), cue.fileDuration)
+            nv.onError = (m) => notify(cueMsg(cue, m))
+            return nv
+          }
+          const bus = audioEngine().bus(busId)
           const v = wantsBuffer(cue) ? bus.createBufferVoice(voiceOpts(cue, o)) : bus.createVoice(voiceOpts(cue, o))
           v.onError = (m) => notify(cueMsg(cue, m))
           return v
@@ -419,12 +442,34 @@ export const useTransportStore = defineStore('transport', () => {
     return out
   }
 
+  /** cart buttons start instantly in the native engine: their files are kept prepared */
+  const CART_PREPARE_MAX = 48
+  function cartAudio(): MediaCue[] {
+    const out: MediaCue[] = []
+    for (const l of showStore.lists) {
+      if (l.kind !== 'cart') continue
+      walk(l.cues, (c) => {
+        if (c.type === 'audio' && c.file && out.length < CART_PREPARE_MAX) out.push(c)
+      })
+    }
+    return out
+  }
+
+  function prepareItem(cue: MediaCue): PrepareItem {
+    return { bus: audioBusFor(cue, false), path: cue.file, start: cue.startAt, end: cue.endAt }
+  }
+
   let preloadTimer: ReturnType<typeof setTimeout> | null = null
   function preloadStandby() {
     if (preloadTimer) clearTimeout(preloadTimer)
     preloadTimer = setTimeout(() => {
       const keep = new Set<string>()
-      for (const cue of standbyAudio()) {
+      const native: PrepareItem[] = []
+      for (const cue of [...standbyAudio(), ...cartAudio()]) {
+        if (wantsNative(cue)) {
+          native.push(prepareItem(cue))
+          continue
+        }
         const url = mediaUrl(cue.file)
         if (wantsBuffer(cue)) preloadBuffer(audioEngine().bus(busOf(cue, showStore.listOfCue(cue.id))).ctx, url)
         else {
@@ -433,12 +478,14 @@ export const useTransportStore = defineStore('transport', () => {
         }
       }
       keepPreloaded(keep)
+      if (nativeAudio().available) nativeAudio().prepare(native)
     }, 150)
   }
   watch(
-    () => standbyAudio()
-      .map((c) => `${c.file}|${c.startAt}|${wantsBuffer(c)}`)
-      .join('|'),
+    () =>
+      [...standbyAudio(), ...cartAudio()]
+        .map((c) => `${c.file}|${c.startAt}|${c.endAt}|${wantsBuffer(c)}|${wantsNative(c)}|${audioBusFor(c, false)}`)
+        .join('|') + `|${settings.value.audioEngine}`,
     preloadStandby,
     { immediate: true },
   )
@@ -449,8 +496,75 @@ export const useTransportStore = defineStore('transport', () => {
   // ---------------------------------------------------------------- bus routing
   // buses are created on first use (see audioEngine): apply settings then, and on change
   async function applyDevice(id: EngineBusId, bus: AudioBus, dev: string) {
+    dev = await webSinkFor(id, dev)
     if (!(await bus.setDevice(dev)) && dev) notify(t('err.device', { bus: id === 'audition' ? t('audition.name') : showStore.busName(id) }), 'info')
   }
+  function routingOf(id: EngineBusId): NativeRouting & { volume: number; deviceId: string } {
+    return id === 'audition' ? settings.value.audition : settings.value.buses[id]
+  }
+
+  /**
+   * With the native engine the bus device is picked among the native devices; the
+   * Web Audio part of the bus (video sound, loops) follows it onto the browser output
+   * with the same name, when there is one.
+   */
+  async function webSinkFor(id: EngineBusId, dev: string): Promise<string> {
+    if (!nativeAudio().available || settings.value.audioEngine !== 'native') return dev
+    const nd = routingOf(id).nativeDevice
+    if (!nd) return ''
+    const devices = nativeAudio().info.devices.length ? nativeAudio().info.devices : await nativeAudio().devices().catch(() => [])
+    const name = devices.find((d) => d.id === nd)?.name
+    if (!name) return ''
+    const web = await listOutputDevices().catch(() => ({ devices: [] as { id: string; label: string }[] }))
+    return web.devices.find((d) => d.label === name)?.id ?? ''
+  }
+
+  // native engine: devices, channels, volumes and block size follow the settings
+  function nativeConfig(): NativeConfig {
+    const ids: EngineBusId[] = [...BUS_IDS, 'audition']
+    return {
+      enabled: settings.value.audioEngine === 'native',
+      bufferFrames: settings.value.audioBuffer,
+      buses: ids.map((id) => {
+        const r = routingOf(id)
+        return { bus: id, device: r.nativeDevice, outStart: r.outStart, mono: r.outMono, volumeDb: r.volume }
+      }),
+    }
+  }
+  if (nativeAudio().available) {
+    let configTimer: ReturnType<typeof setTimeout> | null = null
+    let reported = ''
+    watch(
+      () => JSON.stringify(nativeConfig()),
+      () => {
+        if (configTimer) clearTimeout(configTimer)
+        configTimer = setTimeout(async () => {
+          try {
+            const status = await nativeAudio().configure(nativeConfig())
+            const failed = status.filter((d) => !d.ok)
+            const key = failed.map((d) => d.device + d.error).join('|')
+            if (failed.length && key !== reported) notify(t('native.deviceFailed', { error: failed.map((d) => d.error).join(', ') }), 'info')
+            reported = key
+            preloadStandby()
+          } catch (e) {
+            notify(String((e as Error)?.message ?? e))
+          }
+        }, 60)
+      },
+      { immediate: true },
+    )
+    // the Web Audio side of the buses follows a change of native device or engine
+    watch(
+      () => [settings.value.audioEngine, settings.value.audition.nativeDevice, ...BUS_IDS.map((id) => settings.value.buses[id].nativeDevice)].join('|'),
+      () => {
+        for (const id of [...BUS_IDS, 'audition'] as EngineBusId[]) {
+          const bus = audioEngine().existing(id)
+          if (bus) void applyDevice(id, bus, routingOf(id).deviceId)
+        }
+      },
+    )
+  }
+
   audioEngine().onCreate = (id, bus) => {
     const s = id === 'audition' ? settings.value.audition : settings.value.buses[id]
     bus.setVolume(s.volume)

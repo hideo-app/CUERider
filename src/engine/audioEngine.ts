@@ -1,6 +1,7 @@
 import { dbToGain } from '../utils/format'
 import { MediaVoice, type VoiceOptions } from './mediaVoice'
 import { BufferVoice } from './bufferVoice'
+import { nativeAudio } from './nativeAudio'
 import type { BusId } from '../types'
 import { t } from '../i18n'
 
@@ -149,9 +150,12 @@ class AudioEngine {
     return this.buses.get(id)
   }
 
-  /** peaks without creating the bus (meters of unused buses stay at 0) */
+  /** peaks without creating the bus (meters of unused buses stay at 0), Web Audio and native engine together */
   peaks(id: EngineBusId): [number, number] {
-    return this.buses.get(id)?.peaks() ?? [0, 0]
+    const web = this.buses.get(id)?.peaks() ?? [0, 0]
+    if (!nativeAudio().available) return web
+    const nat = nativeAudio().peaks(id)
+    return [Math.max(web[0], nat[0]), Math.max(web[1], nat[1])]
   }
 
   async unlock() {

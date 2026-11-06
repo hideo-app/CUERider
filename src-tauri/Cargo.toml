@@ -34,6 +34,10 @@ rosc = "0.11"
 ureq = "3"
 # waveform peaks
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "ogg", "vorbis", "pcm", "alac", "aiff", "adpcm"] }
+cpal = "0.17.1"
+rtrb = "0.4.1"
+rubato = "1.0.1"
+audioadapter-buffers = "2"
 
 [target.'cfg(windows)'.dependencies]
 # same versions Tauri/wry already use: lets us auto-grant media permissions in WebView2

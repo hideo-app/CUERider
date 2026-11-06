@@ -59,7 +59,7 @@ describe('migrateShow', () => {
 
   it('maps the oldest v1 settings (master volume + single device)', () => {
     const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [], cart: [], settings: { masterVolume: -6, outputDeviceId: 'old' } }, names)
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6, name: '' })
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6, name: '', nativeDevice: '', outStart: 0, outMono: false })
   })
 
   it('round-trips v2 and fills new fields in nested groups', () => {
@@ -101,8 +101,8 @@ describe('migrateShow', () => {
       names,
     )
     expect(Object.keys(s.settings.buses).sort()).toEqual(['bus2', 'bus3', 'bus4', 'cart', 'queue'])
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '' })
-    expect(s.settings.buses.bus2).toEqual({ deviceId: '', volume: 0, name: '' })
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '', nativeDevice: '', outStart: 0, outMono: false })
+    expect(s.settings.buses.bus2).toEqual({ deviceId: '', volume: 0, name: '', nativeDevice: '', outStart: 0, outMono: false })
     expect(s.lists.map((l) => l.bus)).toEqual(['queue', 'cart', 'bus3'])
     expect((s.lists[0].cues[0] as AudioCue).bus).toBe('auto')
   })
