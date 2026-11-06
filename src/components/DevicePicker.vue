@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
-import { isAsioDevice, nativeAudio, type NativeDevice } from '../engine/nativeAudio'
+import { nativeAudio, type NativeDevice } from '../engine/nativeAudio'
 import { t } from '../i18n'
 
 const model = defineModel<string>({ required: true })
@@ -20,14 +20,17 @@ const devices = computed<(OutputDevice & { sub?: string })[]>(() =>
 )
 /** ASIO drivers are listed by name: channels and rate show once the driver is in use */
 function nativeSub(d: NativeDevice): string {
-  const asio = isAsioDevice(d)
-  const st = asio && !d.channels ? native.info.status.find((s) => s.device === d.id && s.ok) : undefined
+  const st = !d.channels ? native.info.status.find((s) => s.device === d.id && s.ok) : undefined
   const ch = d.channels || st?.channels || 0
   const rate = d.rate || st?.rate || 0
-  const spec = ch ? `${ch} ch · ${rate / 1000} kHz` : ''
-  return asio ? (spec ? `ASIO · ${spec}` : 'ASIO') : spec
+  // driver type first (WASAPI / ASIO), then the format when known
+  return [d.host.toUpperCase(), ch ? `${ch} ch · ${rate / 1000} kHz` : ''].filter(Boolean).join(' · ')
 }
-const systemDefault = computed(() => (props.native ? (native.info.devices.find((d) => d.isDefault)?.name ?? '') : webDefault.value))
+const systemDefault = computed(() => {
+  if (!props.native) return webDefault.value
+  const d = native.info.devices.find((x) => x.isDefault)
+  return d ? `${d.host.toUpperCase()} · ${d.name}` : ''
+})
 const loading = ref(true)
 const testing = ref<string | null>(null)
 const open = ref(false)
