@@ -1,0 +1,309 @@
+//! Native video output window: CueRider's own projector / second-screen output.
+//!
+//! - decoding with Media Foundation (Windows' own, hardware-friendly decoders), one thread
+//!   per video (`decode`)
+//! - compositing with Direct3D 11, vsync-paced (`gpu`); text cues with DirectWrite (`text`)
+//! - a video whose sound plays on a native bus follows that voice's clock: picture and
+//!   sound cannot drift apart
+//! - window or borderless full screen on any monitor (`player`)
+//!
+//! It speaks the same messages as the web output page (src/output/main.ts): the UI's
+//! VideoProxy drives both the same way. Web outputs (OBS, other PCs) stay web pages.
+
+use std::collections::HashMap;
+use std::sync::{mpsc, Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use crate::audio::plan::{PlanSpec, Slice};
+use crate::audio::AudioEngine;
+
+#[cfg(windows)]
+mod decode;
+#[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
+mod mp4;
+#[cfg(windows)]
+mod player;
+#[cfg(windows)]
+mod text;
+mod timeline;
+
+fn one_i() -> i32 {
+  1
+}
+fn one_f() -> f64 {
+  1.0
+}
+
+/// a video cue's options (VoiceOptions of the UI, without the URL)
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Opts {
+  #[serde(default)]
+  pub start_at: f64,
+  #[serde(default)]
+  pub end_at: f64,
+  #[serde(default)]
+  pub fade_in: f64,
+  #[serde(default)]
+  pub fade_out: f64,
+  #[serde(default = "one_i")]
+  pub play_count: i32,
+  #[serde(default)]
+  pub slices: Option<Vec<Slice>>,
+  #[serde(default)]
+  pub first_slice_play_count: Option<i32>,
+  #[serde(default)]
+  pub rate: Option<f64>,
+  #[serde(default)]
+  pub offset: Option<f64>,
+  #[serde(default)]
+  pub fade_picture: Option<bool>,
+}
+
+impl Opts {
+  pub fn plan(&self) -> PlanSpec {
+    PlanSpec {
+      start_at: self.start_at.max(0.0),
+      end_at: self.end_at.max(0.0),
+      slices: self.slices.clone().unwrap_or_default(),
+      first_slice_play_count: self.first_slice_play_count.unwrap_or(1),
+      play_count: self.play_count,
+    }
+  }
+  pub fn rate(&self) -> f64 {
+    self.rate.filter(|r| *r > 0.0).unwrap_or(1.0)
+  }
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Fit {
+  Contain,
+  Cover,
+  Fill,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Fade {
+  pub duration: f64,
+  pub relative: bool,
+  pub opacity: Option<f64>,
+  pub rate: Option<f64>,
+  pub stop_when_done: bool,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TextStyle {
+  pub font: String,
+  pub size: f64,
+  pub bold: bool,
+  pub italic: bool,
+  pub color: String,
+  pub background: String,
+  pub align: String,
+  pub position: String,
+  pub offset_x: f64,
+  pub offset_y: f64,
+}
+
+/// the sound voice a picture follows, and the cue seconds between the two
+#[derive(Deserialize, Clone, Copy, Debug)]
+pub struct ClockRef {
+  pub id: u32,
+  #[serde(default)]
+  pub offset: f64,
+}
+
+/// from the UI (VideoProxy / TextProxy / settings), as for the web output page
+#[derive(Deserialize, Debug)]
+#[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ToOutput {
+  Play {
+    iid: String,
+    file: String,
+    opts: Opts,
+    fit: Fit,
+    #[serde(default)]
+    hold_last_frame: bool,
+    #[serde(default = "one_f")]
+    opacity: f64,
+    #[serde(default)]
+    clock: Option<ClockRef>,
+  },
+  FadeSpec {
+    iid: String,
+    spec: Fade,
+  },
+  Devamp {
+    iid: String,
+    mode: String,
+  },
+  Text {
+    iid: String,
+    text: String,
+    style: TextStyle,
+    #[serde(default)]
+    fade_in: f64,
+    #[serde(default = "one_f")]
+    opacity: f64,
+  },
+  Stop {
+    iid: String,
+    #[serde(default)]
+    fade: f64,
+  },
+  Pause {
+    iid: String,
+  },
+  Resume {
+    iid: String,
+  },
+  Seek {
+    iid: String,
+    time: f64,
+  },
+  Clear,
+  Ping,
+  Identify {
+    text: String,
+    #[serde(default)]
+    names: HashMap<String, String>,
+  },
+  /// duck, buses: the window plays no sound
+  #[serde(other)]
+  Other,
+}
+
+/// to the UI, as the web output page sends them
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FromOutput {
+  Ready { target: &'static str, playing: Vec<String> },
+  Closed { target: &'static str },
+  Key { hotkey: String },
+  Status { target: &'static str, iid: String, elapsed: f64, duration: f64 },
+  Ended { target: &'static str, iid: String },
+  SliceEnd { target: &'static str, iid: String },
+  Error { target: &'static str, iid: String, message: String },
+}
+
+pub const TARGET: &str = "window";
+
+pub enum Msg {
+  Post(ToOutput),
+  /// show the window: "" = a window, else full screen on that screen
+  Show(String),
+  /// window / full screen choice (applied now if shown, else at the next show)
+  Screen(String),
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Screen {
+  /// Windows' display name ("\\.\DISPLAY2"): stable while the monitor stays connected
+  pub id: String,
+  pub name: String,
+  pub number: u32,
+  pub width: i32,
+  pub height: i32,
+  pub primary: bool,
+}
+
+pub struct VideoOutput {
+  tx: Mutex<Option<mpsc::Sender<Msg>>>,
+}
+
+impl VideoOutput {
+  pub fn start(app: AppHandle, audio: Arc<AudioEngine>) -> VideoOutput {
+    #[cfg(windows)]
+    {
+      let emit = Box::new(move |m: FromOutput| {
+        let _ = app.emit_to("main", "video-output", m);
+      });
+      let clock = Box::new(move |id: u32| audio.clock(id));
+      VideoOutput { tx: Mutex::new(player::start(emit, clock)) }
+    }
+    #[cfg(not(windows))]
+    {
+      let _ = (app, audio);
+      VideoOutput { tx: Mutex::new(None) }
+    }
+  }
+
+  fn send(&self, m: Msg) -> Result<(), String> {
+    let tx = self.tx.lock().unwrap();
+    tx.as_ref().ok_or("output window not available")?.send(m).map_err(|_| "output window closed".to_string())
+  }
+}
+
+#[tauri::command]
+pub fn video_post(msg: serde_json::Value, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  // messages for a web output go to the web server only
+  if let Some(t) = msg.get("target").and_then(|t| t.as_str()) {
+    if t != TARGET {
+      return Ok(());
+    }
+  }
+  let m: ToOutput = serde_json::from_value(msg).map_err(|e| e.to_string())?;
+  if matches!(m, ToOutput::Other) {
+    return Ok(());
+  }
+  state.send(Msg::Post(m))
+}
+
+#[tauri::command]
+pub fn video_show(screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  state.send(Msg::Show(screen))
+}
+
+#[tauri::command]
+pub fn video_screen(screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  state.send(Msg::Screen(screen))
+}
+
+#[tauri::command]
+pub fn video_screens() -> Vec<Screen> {
+  #[cfg(windows)]
+  {
+    player::screens()
+  }
+  #[cfg(not(windows))]
+  {
+    Vec::new()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn reads_the_web_page_messages() {
+    let m: ToOutput = serde_json::from_str(
+      r#"{"t":"play","target":"window","iid":"a1","file":"C:\\v.mp4","opts":{"volumeDb":0,"startAt":1,"endAt":0,"fadeIn":0.5,"fadeOut":0,"playCount":1,"pan":0,"rate":1,"offset":0,"fadePicture":true,"slices":[{"time":3,"playCount":2}]},"fit":"cover","holdLastFrame":true,"opacity":0.8,"audio":"none","clock":{"id":7,"offset":0}}"#,
+    )
+    .unwrap();
+    match m {
+      ToOutput::Play { opts, fit, hold_last_frame, clock, .. } => {
+        assert_eq!(fit, Fit::Cover);
+        assert!(hold_last_frame);
+        assert_eq!(clock.unwrap().id, 7);
+        assert_eq!(opts.plan().slices.len(), 1);
+        assert_eq!(opts.fade_picture, Some(true));
+      }
+      _ => panic!("not a play"),
+    }
+    let m: ToOutput = serde_json::from_str(r#"{"t":"fadeSpec","target":"window","iid":"a1","spec":{"duration":2,"curve":"linear","intensity":0.5,"relative":false,"opacity":0,"stopWhenDone":true}}"#).unwrap();
+    assert!(matches!(m, ToOutput::FadeSpec { spec: Fade { stop_when_done: true, .. }, .. }));
+    let m: ToOutput = serde_json::from_str(r#"{"t":"duck","target":"window","iid":"a1","gain":0.5,"seconds":1}"#).unwrap();
+    assert!(matches!(m, ToOutput::Other));
+    let s = serde_json::to_string(&FromOutput::SliceEnd { target: TARGET, iid: "x".into() }).unwrap();
+    assert_eq!(s, r#"{"t":"sliceEnd","target":"window","iid":"x"}"#);
+  }
+}

@@ -628,6 +628,12 @@ export const useTransportStore = defineStore('transport', () => {
   )
   // output names in notices ("Ledwall not connected…")
   videoBridge().outputName = (target) => showStore.targetName(target)
+  // window or full screen: where the Output button opens it, and live while it is open
+  videoBridge().outputScreen = () => settings.value.outputScreen ?? ''
+  watch(
+    () => settings.value.outputScreen,
+    (screen) => videoBridge().setScreen(screen ?? ''),
+  )
 
   // the output window plays video sound on the bus devices: keep it informed
   watch(

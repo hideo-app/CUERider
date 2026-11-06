@@ -19,7 +19,17 @@ export type VideoAudio = BusId | 'embed' | 'none'
 export type BusOutputs = Partial<Record<BusId, { sinkId: string; volumeDb: number }>>
 
 export type ToOutput =
-  | ({ t: 'play'; file: string; opts: OutputVoiceOptions; fit: VideoFit; holdLastFrame: boolean; opacity: number; audio: VideoAudio } & Targeted)
+  | ({
+      t: 'play'
+      file: string
+      opts: OutputVoiceOptions
+      fit: VideoFit
+      holdLastFrame: boolean
+      opacity: number
+      audio: VideoAudio
+      /** native output window: follow this native voice's clock (cue seconds + offset) */
+      clock?: { id: number; offset: number }
+    } & Targeted)
   | ({ t: 'fadeSpec'; spec: FadeSpec } & Targeted)
   | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
@@ -58,12 +68,14 @@ export interface LinkedOutput {
 
 /**
  * Main-window side of the video outputs:
- * - "window":   the CueRider output window, over BroadcastChannel
+ * - "window":   the CueRider output window: native in the app (src-tauri/src/video, Tauri
+ *               commands + "video-output" events), the output page over BroadcastChannel
+ *               in the browser build
  * - web output: any browser page on the local server (/out/<id>), over WebSocket; every
  *               page gets every message and keeps those for its own id
  */
 class VideoBridge {
-  private ch = new BroadcastChannel(VIDEO_CHANNEL)
+  private ch: BroadcastChannel | null = isTauri ? null : new BroadcastChannel(VIDEO_CHANNEL)
   private ws: WebSocket | null = null
   private proxies = new Map<string, VideoProxy>()
   private linked = new Map<string, LinkedOutput>()
@@ -77,11 +89,18 @@ class VideoBridge {
   onKey?: (hotkey: string) => void
   /** connection changes (for the UI) */
   onStatus?: () => void
+  /** where the output window goes when opened ('' = a window, else full screen on that screen) */
+  outputScreen: () => string = () => ''
 
   constructor() {
-    this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
-    this.post({ t: 'ping' })
-    if (isTauri) this.connectWeb()
+    if (this.ch) this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
+    if (isTauri) {
+      import('@tauri-apps/api/event')
+        .then(({ listen }) => listen<FromOutput>('video-output', (e) => this.receive(e.payload)))
+        .then(() => this.post({ t: 'ping' }))
+        .catch(() => {})
+      this.connectWeb()
+    } else this.post({ t: 'ping' })
   }
 
   private async connectWeb() {
@@ -167,8 +186,10 @@ class VideoBridge {
     // messages often carry Vue reactive proxies (cue.slices, text style, …), which
     // BroadcastChannel cannot structured-clone → send plain JSON data instead
     const json = JSON.stringify(m)
-    this.ch.postMessage(JSON.parse(json))
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(json)
+    const forWindow = !('target' in m) || m.target === 'window'
+    if (this.ch) this.ch.postMessage(JSON.parse(json))
+    else if (forWindow && m.t !== 'buses') tauriInvoke('video_post', { msg: JSON.parse(json) }).catch((e) => console.warn('video_post', e))
+    if (this.ws?.readyState === WebSocket.OPEN && !(forWindow && 'target' in m)) this.ws.send(json)
   }
 
   /** make sure the output for `target` is listening; resolves false on timeout */
@@ -197,8 +218,17 @@ class VideoBridge {
 
   /** show the output window (Output button) and let it announce itself */
   async openWindow() {
-    await openOutputWindow()
+    try {
+      await openOutputWindow(this.outputScreen())
+    } catch (e) {
+      console.warn('output window', e)
+    }
     this.post({ t: 'ping' })
+  }
+
+  /** window / full screen of the output window, while it is open */
+  setScreen(screen: string) {
+    if (isTauri) tauriInvoke('video_screen', { screen }).catch(() => {})
   }
 
   register(p: VideoProxy) {
@@ -443,6 +473,8 @@ export class VideoProxy implements Handle, LinkedOutput {
   private resyncPicture(pictureElapsed: number) {
     const v = this.companion
     if (!v || !this.companionLive || this._paused || this.finished || !this.connected) return
+    // the native output window follows the sound's own clock: nothing to correct
+    if (this.clockRef()) return
     if (this.opts.playCount !== 1 || (this.opts.slices?.length ?? 0) > 0) return
     const now = performance.now()
     if (now - this.lastResync < RESYNC_EVERY_MS) return
@@ -452,6 +484,16 @@ export class VideoProxy implements Handle, LinkedOutput {
     this.send({ t: 'seek', time: sound })
   }
 
+  /**
+   * the sound voice the native output window's picture follows: the companion on a native
+   * bus (picture cue seconds = its elapsed + offset)
+   */
+  private clockRef(): { id: number; offset: number } | undefined {
+    const id = this.companion?.clockId
+    if (this.target !== 'window' || !isTauri || id === undefined) return undefined
+    return { id, offset: this.companionBase - this.elapsedBase }
+  }
+
   /** (re)send the video at the current position */
   private sendPlay() {
     this.connected = true
@@ -459,7 +501,8 @@ export class VideoProxy implements Handle, LinkedOutput {
     const { offset, playCount, base } = this.resumePoint(pos)
     this.elapsedBase = base
     const opts = { ...this.opts, offset, playCount, volumeDb: this.levelNow, fadeIn: pos > 0.05 ? 0 : this.opts.fadeIn }
-    this.send({ t: 'play', file: this.file, opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio })
+    const clock = this.clockRef()
+    this.send({ t: 'play', file: this.file, opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio, ...(clock ? { clock } : {}) })
     if (this._paused) this.send({ t: 'pause' })
   }
 

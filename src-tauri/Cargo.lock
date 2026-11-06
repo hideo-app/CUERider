@@ -727,6 +727,8 @@ dependencies = [
  "tower-http",
  "ureq",
  "webview2-com",
+ "windows",
+ "windows-numerics",
 ]
 
 [[package]]

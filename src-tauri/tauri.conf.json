@@ -22,17 +22,6 @@
         "backgroundColor": "#141519",
         "backgroundThrottling": "disabled",
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
-      },
-      {
-        "label": "output",
-        "title": "CueRider — Output",
-        "url": "output.html",
-        "width": 960,
-        "height": 540,
-        "visible": false,
-        "backgroundColor": "#000000",
-        "backgroundThrottling": "disabled",
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

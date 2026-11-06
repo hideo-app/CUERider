@@ -16,6 +16,8 @@ export interface Handle {
   devamp?(mode: 'slice' | 'cue', onSliceEnd?: () => void): void
   /** optional: extra gain for ducking (1 = none), applied with its own ramp */
   duck?(gain: number, seconds: number): void
+  /** native engine voice id: a video picture on the output window follows its clock */
+  readonly clockId?: number
   /** current values, for "relative" fades and "set from target" */
   readonly levelDb?: number
   tick(): void

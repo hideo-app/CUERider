@@ -480,6 +480,8 @@ export interface ShowSettings {
   activeNewestFirst: boolean
   /** destination given to new video and text cues */
   videoTarget: VideoTarget
+  /** CueRider's output window: '' = a window, else full screen on that screen (Windows display id) */
+  outputScreen: string
   /** web outputs (pages served by CueRider at /out/<id>), in order */
   webOutputs: WebOutput[]
   /** sound output given to new video cues ('embed' = inside OBS, for OBS targets) */

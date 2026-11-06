@@ -26,6 +26,7 @@ mod asrun;
 mod loudness;
 mod mediafiles;
 mod showfile;
+mod video;
 
 /// WebView2 hides audio output device names until the page is granted microphone
 /// access. CueRider only needs the names (to pick the output), so grant it silently
@@ -70,16 +71,16 @@ pub fn run() {
         )?;
       }
       #[cfg(windows)]
-      for label in ["main", "output"] {
-        if let Some(w) = app.get_webview_window(label) {
-          auto_grant_media_permission(&w);
-        }
+      if let Some(w) = app.get_webview_window("main") {
+        auto_grant_media_permission(&w);
       }
       let port = obs::start(app.handle().clone()).unwrap_or(0);
       app.manage(obs::ObsServer { port });
       app.manage(osc::OscState::default());
       app.manage(CloseGuard::default());
-      app.manage(audio::AudioEngine::start(app.handle().clone()));
+      let engine = audio::AudioEngine::start(app.handle().clone());
+      app.manage(video::VideoOutput::start(app.handle().clone(), engine.clone()));
+      app.manage(engine);
       Ok(())
     })
     .on_window_event(|window, event| {
@@ -94,8 +95,8 @@ pub fn run() {
             let _ = window.emit("main-close-requested", ());
           }
         }
-        // the output window only hides when closed (it is reused), so it would keep the
-        // process alive with no visible window: closing the main window quits the app
+        // the native output window lives on its own thread: closing the main window
+        // quits the app, output included
         tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
         _ => {}
       }
@@ -134,7 +135,11 @@ pub fn run() {
       audio::audio_prepare,
       audio::audio_play,
       audio::audio_control,
-      audio::audio_volume
+      audio::audio_volume,
+      video::video_post,
+      video::video_show,
+      video::video_screen,
+      video::video_screens
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

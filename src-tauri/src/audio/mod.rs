@@ -8,8 +8,8 @@
 //!   meters to the UI ~30 times a second (`audio-state` event)
 
 mod curves;
-mod mixer;
-mod plan;
+pub(crate) mod mixer;
+pub(crate) mod plan;
 mod source;
 
 use std::collections::HashMap;
@@ -853,6 +853,11 @@ impl AudioEngine {
   fn volume(&self, bus: &str, db: f32) -> Result<(), String> {
     let slot = self.shared.slot(bus)?;
     self.shared.buses[slot].send(Cmd::Volume(db))
+  }
+
+  /// position and state of a playing voice: the clock a video picture follows
+  pub fn clock(&self, id: u32) -> Option<Arc<VoiceShared>> {
+    self.voices.lock().unwrap().get(&id).map(|v| v.shared.clone())
   }
 
   fn control(&self, id: u32, op: Op) -> Result<(), String> {

@@ -255,13 +255,13 @@ export async function onNativeFileDrop(cb: (paths: string[], x: number, y: numbe
 
 let browserOutput: Window | null = null
 
-export async function openOutputWindow(): Promise<void> {
+/**
+ * Show the output window: in the app the native one ('' = a window, else full screen on
+ * that screen), in the browser build a pop-up with the output page
+ */
+export async function openOutputWindow(screen = ''): Promise<void> {
   if (isTauri) {
-    // the output window is declared in tauri.conf.json (hidden) so it shares browser args with main
-    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
-    const w = await WebviewWindow.getByLabel('output')
-    // show without focusing: keyboard focus must stay on the operator window
-    if (w && !(await w.isVisible())) await w.show()
+    await tauriInvoke('video_show', { screen })
     return
   }
   if (browserOutput && !browserOutput.closed) return

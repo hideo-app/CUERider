@@ -45,6 +45,7 @@ export function defaultSettings(): ShowSettings {
     autoNumber: true,
     activeNewestFirst: false,
     videoTarget: 'window',
+    outputScreen: '',
     videoBus: 'auto',
     osc: { enabled: false, port: 53000, passcode: '' },
     midi: { enabled: false, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },

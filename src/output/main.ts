@@ -1,6 +1,7 @@
 /**
  * Video output, driven by the operator window. Same page, two modes:
- * - window: CueRider's own output window (BroadcastChannel)
+ * - window: the output pop-up of the browser build (BroadcastChannel); the desktop app
+ *           has a native output window instead (src-tauri/src/video)
  * - web:    a web output in any browser, http://127.0.0.1:<port>/out/<id>
  *           (WebSocket, `?ws=<port>&out=<id>`): an OBS Browser Source, a second PC…
  * Vanilla TS – no framework needed here.
@@ -11,7 +12,7 @@ import { VIDEO_CHANNEL, type BusOutputs, type FromOutput, type ToOutput, type Vi
 import type { BusId, TextStyle, VideoTarget } from '../types'
 import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
-import { ensurePlatformReady, isTauri, mediaUrl } from '../platform'
+import { ensurePlatformReady, mediaUrl } from '../platform'
 import './output.css'
 
 const params = new URLSearchParams(location.search)
@@ -24,16 +25,8 @@ document.documentElement.dataset.mode = wsPort ? 'web' : 'window'
 type Send = (m: FromOutput) => void
 let post: Send = () => {}
 
-/**
- * tell the operator window this output can play. The desktop output window exists
- * hidden from startup: while hidden it stays silent, so cues never play into an
- * invisible window (it is only shown with the Output button).
- */
+/** tell the operator window this output can play */
 async function announce() {
-  if (target === 'window' && isTauri) {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window')
-    if (!(await getCurrentWindow().isVisible())) return
-  }
   post({ t: 'ready', target, playing: [...layers.keys(), ...texts.keys()] })
 }
 
@@ -364,12 +357,8 @@ setInterval(() => {
 // ---------- window-only behaviour ----------
 if (target === 'window') {
   // F / double-click = fullscreen; everything else is forwarded to the operator window
-  const toggleFullscreen = async () => {
-    if (isTauri) {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window')
-      const w = getCurrentWindow()
-      await w.setFullscreen(!(await w.isFullscreen()))
-    } else if (document.fullscreenElement) document.exitFullscreen()
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen()
     else document.documentElement.requestFullscreen()
   }
 
@@ -385,21 +374,6 @@ if (target === 'window') {
     }
   })
   window.addEventListener('dblclick', toggleFullscreen)
-
-  if (isTauri) {
-    // closing the output only hides it, so it can be reopened with the same browser settings
-    import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
-      const w = getCurrentWindow()
-      w.onCloseRequested(async (ev) => {
-        ev.preventDefault()
-        layers.forEach((l) => l.voice.stop(0))
-        clearHeld()
-        post({ t: 'closed', target })
-        await w.setFullscreen(false)
-        await w.hide()
-      })
-    })
-  }
 }
 
 window.addEventListener('beforeunload', () => post({ t: 'closed', target }))

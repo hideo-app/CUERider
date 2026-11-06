@@ -222,6 +222,9 @@ let nextId = 1
 /** an audio cue playing in the native engine */
 export class NativeVoice implements Handle {
   readonly id = nextId++
+  get clockId() {
+    return this.id
+  }
   private snap: VoiceSnap | null = null
   private snapAt = 0
   private finished = false
