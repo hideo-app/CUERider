@@ -115,10 +115,9 @@ class VideoBridge {
 
   private outputGone(target: VideoTarget) {
     this.ready[target] = false
-    // OBS (e.g. source hidden / OBS restarted): the show goes on here and resyncs later.
-    // The output window is the operator's own: closing it stops what it was showing.
-    if (target === 'obs') [...this.linked.values()].filter((p) => p.target === 'obs').forEach((p) => p.remoteLost())
-    else [...this.proxies.values()].filter((p) => p.target === target).forEach((p) => p.remoteEnded())
+    // output window closed / OBS source hidden: the show goes on here and is shown
+    // again, at its current position, when the output comes back
+    ;[...this.linked.values()].filter((p) => p.target === target).forEach((p) => p.remoteLost())
     this.onStatus?.()
   }
 
@@ -193,12 +192,6 @@ class VideoBridge {
     })
   }
 
-  /** like ensureOutput, but throws a user-facing error when the output does not answer */
-  async requireOutput(target: VideoTarget): Promise<void> {
-    if (await this.ensureOutput(target)) return
-    throw new Error(target === 'obs' ? t('err.obsNotConnected', { url: this.obsUrl || OBS_FALLBACK_URL }) : t('err.outputUnavailable'))
-  }
-
   /** show the output window (Output button) and let it announce itself */
   async openWindow() {
     await openOutputWindow()
@@ -221,8 +214,9 @@ class VideoBridge {
   }
 
   /** notice shown when a cue starts while OBS is not connected */
-  obsWaitingMessage(): string {
-    return t('err.obsWaiting', { url: this.obsUrl || OBS_FALLBACK_URL })
+  /** notice shown when a cue starts while its output is not there */
+  waitingMessage(target: VideoTarget): string {
+    return target === 'obs' ? t('err.obsWaiting', { url: this.obsUrl || OBS_FALLBACK_URL }) : t('err.outputWaiting')
   }
 }
 
@@ -374,7 +368,7 @@ export class VideoProxy implements Handle, LinkedOutput {
     if (b.ready[target]) this.sendPlay()
     else {
       this.connected = false
-      this.onNotice?.(target === 'obs' ? b.obsWaitingMessage() : t('err.outputUnavailable'))
+      this.onNotice?.(b.waitingMessage(target))
     }
   }
 
@@ -391,29 +385,19 @@ export class VideoProxy implements Handle, LinkedOutput {
 
   async start() {
     const b = videoBridge()
-    if (this.target === 'window') {
-      b.register(this)
-      try {
-        await b.requireOutput('window')
-      } catch (e) {
-        b.unregister(this.iid)
-        throw e
-      }
-      this.started = true
-      this.lastUpdate = performance.now()
-      this.sendPlay()
-      return
-    }
-    // OBS: the cue starts now whether or not OBS is listening; it shows up there
-    // (at the current position) as soon as the Browser Source connects
+    // the cue starts now whether or not its output is there; it shows up (at the
+    // current position) as soon as the output window is opened / OBS connects
     this.started = true
     this.lastUpdate = performance.now()
     this.startCompanion()
-    const ok = await b.ensureOutput('obs')
+    const target = this.target
+    const ok = await b.ensureOutput(target)
     if (this.finished) return
     b.register(this)
+    // rerouted meanwhile: reroute() already took care of it
+    if (target !== this.target) return
     if (ok) this.sendPlay()
-    else this.onNotice?.(b.obsWaitingMessage())
+    else this.onNotice?.(b.waitingMessage(target))
   }
 
   private startCompanion() {

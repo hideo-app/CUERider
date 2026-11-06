@@ -198,9 +198,8 @@ const en: Record<keyof typeof it, string> = {
   'err.device': 'Cannot use the selected device for: {bus}',
   'err.mediaLoad': 'Cannot load the media file',
   'err.playback': 'Playback error',
-  'err.obsNotConnected': 'OBS source not connected. In OBS add a "Browser source" with URL {url}',
   'err.obsWaiting': 'OBS not connected: the cue runs on and appears in OBS at its current position as soon as the Browser Source ({url}) connects',
-  'err.outputUnavailable': 'output window not open: open it with the Output button',
+  'err.outputWaiting': 'output window not open: the cue runs on and appears at its current position when you open it with the Output button',
 
   // app / output
   'app.dropHint': 'Drop to add cues',

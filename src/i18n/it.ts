@@ -196,9 +196,8 @@ export default {
   'err.device': 'Impossibile usare il dispositivo scelto per: {bus}',
   'err.mediaLoad': 'Impossibile caricare il media',
   'err.playback': 'Errore di riproduzione',
-  'err.obsNotConnected': 'fonte OBS non connessa. In OBS aggiungi una "Fonte browser" con URL {url}',
   'err.obsWaiting': 'OBS non connesso: la cue va avanti e comparirà in OBS dal punto in cui si trova appena la fonte browser ({url}) si collega',
-  'err.outputUnavailable': 'finestra output non aperta: aprila con il pulsante Output',
+  'err.outputWaiting': 'finestra output non aperta: la cue va avanti e compare dal punto in cui si trova quando la apri con il pulsante Output',
 
   // app / output
   'app.dropHint': 'Rilascia per aggiungere le cue',

@@ -49,21 +49,14 @@ export class TextProxy implements Handle, LinkedOutput {
 
   async start() {
     const b = videoBridge()
-    if (this.cue.target === 'window') {
-      await b.requireOutput('window')
-      this.show(this.fadeIn)
-      this.timer.start()
-      this.started = true
-      return
-    }
-    // OBS: the title runs here regardless and appears as soon as the source connects
+    // the title runs here regardless and appears as soon as its output is there
     this.timer.start()
     this.started = true
-    const ok = await b.ensureOutput('obs')
+    const ok = await b.ensureOutput(this.cue.target)
     if (this.finished) return
     b.link(this)
     if (ok) this.show(this.fadeIn)
-    else this.onNotice?.(b.obsWaitingMessage())
+    else this.onNotice?.(b.waitingMessage(this.cue.target))
   }
 
   private show(fadeIn: number) {
