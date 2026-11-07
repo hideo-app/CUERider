@@ -13,9 +13,11 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, patchOf, VIRTUAL_DEVICE, type AudioPatch, type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
+import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, patchOf, VIRTUAL_DEVICE, type AudioInput, type AudioPatch,
+ type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
 import MatrixEditor from './MatrixEditor.vue'
 import { patchChannels, routeDb, setOutputs } from '../model/matrix'
+import { gainToDb } from '../utils/format'
 import { TC_RATES } from '../engine/timecode'
 import { timecodeState } from '../engine/timecodeIn'
 
@@ -106,6 +108,53 @@ function dawKey(p: AudioPatch): string {
 function addPatch() {
   openPatch.value = show.addPatch()
 }
+
+// ---------- audio inputs: a device's channels (or a DAW track) that Mic cues play ----------
+/** channels of an input's device (a DAW track: stereo; ASIO before it is open: 16) */
+function inputDeviceChannels(i: AudioInput): number {
+  if (i.device.startsWith('virtual:daw-in:')) return 2
+  const d = native.info.devices.find((x) => x.input && (i.device ? x.id === i.device : x.isDefault))
+  const st = native.inputs.status.find((x) => x.id === i.id)
+  return Math.max(d?.channels || st?.deviceChannels || 16, ...i.channels.map((c) => c + 1))
+}
+/** 'm<n>' = channel n alone, 's<n>' = the pair n, n+1 (0-based) */
+function inputRouteValue(i: AudioInput): string {
+  return (i.channels.length >= 2 ? 's' : 'm') + (i.channels[0] ?? 0)
+}
+function setInputRoute(i: AudioInput, v: string) {
+  const n = Number(v.slice(1)) || 0
+  i.channels = v[0] === 's' ? [n, n + 1] : [n]
+}
+function inputRouteOptions(i: AudioInput) {
+  const n = inputDeviceChannels(i)
+  const out: { value: string; label: string }[] = []
+  for (let c = 0; c + 1 < n; c += 2) out.push({ value: 's' + c, label: t('settings.channelsPair', { a: c + 1, b: c + 2 }) })
+  for (let c = 0; c < n; c++) out.push({ value: 'm' + c, label: t('settings.channelMono', { n: c + 1 }) })
+  const cur = inputRouteValue(i)
+  if (!out.some((o) => o.value === cur)) out.unshift({ value: cur, label: cur[0] === 's' ? t('settings.channelsPair', { a: i.channels[0] + 1, b: i.channels[0] + 2 }) : t('settings.channelMono', { n: i.channels[0] + 1 }) })
+  return out
+}
+function inputStatus(i: AudioInput): string {
+  if (i.enabled === false) return t('input.off')
+  const st = native.inputs.status.find((x) => x.id === i.id)
+  if (!st) return ''
+  if (!st.ok) return st.error || t('input.closed')
+  const what = [st.host, st.rate ? t('settings.rateKhz', { n: st.rate / 1000 }) : '', st.name].filter(Boolean).join(' · ')
+  return st.active ? what : `${what} · ${t('input.silent')}`
+}
+function inputMeter(i: AudioInput): number {
+  const db = gainToDb(native.inputs.peaks[i.id] ?? 0)
+  return Math.max(0, Math.min(100, ((db + 60) / 60) * 100))
+}
+// statuses (open, DAW track names) while the settings are open
+let inputTimer: ReturnType<typeof setInterval> | null = null
+if (native.available) {
+  void native.refreshInputs()
+  inputTimer = setInterval(() => void native.refreshInputs(), 1000)
+}
+onBeforeUnmount(() => {
+  if (inputTimer) clearInterval(inputTimer)
+})
 /** what belongs to the bus itself: its device failing, the last GO-to-sound time */
 function statusOf(id: EngineBusId): string[] {
   const d = native.info.status.find((x) => x.buses.includes(id))
@@ -486,6 +535,36 @@ function onToggle(sec: Section, e: Event) {
         </div>
         <p v-if="!supportsSink && !nativeOn" class="muted small">{{ t('settings.noSink') }}</p>
         <p class="muted small">{{ t('patch.hint') }}</p>
+        <div v-if="nativeOn" class="buses patches inputs">
+          <span class="th"></span>
+          <span class="th"></span>
+          <span class="th">{{ t('input.title') }}</span>
+          <span class="th">{{ t('input.device') }}</span>
+          <span class="th"></span>
+          <span class="th"></span>
+          <template v-for="(inp, i) in s.inputs" :key="inp.id">
+            <input type="checkbox" class="on-off" :checked="inp.enabled !== false" :title="t('input.onTitle')" :aria-label="t('input.onTitle')" @change="inp.enabled = ($event.target as HTMLInputElement).checked ? undefined : false" />
+            <span class="num mono">{{ i + 1 }}</span>
+            <input v-model="inp.name" class="cell-name" :placeholder="t('input.n', { n: i + 1 })" />
+            <div class="native-dev" :class="{ off: inp.enabled === false }">
+              <DevicePicker native input v-model="inp.device" />
+              <select class="chan" :title="t('input.channels')" :value="inputRouteValue(inp)" @change="setInputRoute(inp, ($event.target as HTMLSelectElement).value)">
+                <option v-for="o in inputRouteOptions(inp)" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+            </div>
+            <span class="muted small bus-info">
+              <span class="in-meter" role="meter" :aria-label="t('mic.level')" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(inputMeter(inp))"><span :style="{ width: inputMeter(inp) + '%' }"></span></span>
+              <span class="mono">{{ inputStatus(inp) }}</span>
+            </span>
+            <button type="button" class="icon remove" :title="t('input.remove')" :aria-label="t('input.remove')" @click="show.removeInput(inp.id)">
+              <Trash2 :size="14" />
+            </button>
+          </template>
+        </div>
+        <div v-if="nativeOn" class="row adds">
+          <button type="button" class="small-btn add-web" @click="show.addInput()"><Plus :size="13" /> {{ t('input.add') }}</button>
+        </div>
+        <p v-if="nativeOn" class="muted small">{{ t('input.hint') }}</p>
         <div v-if="isTauri && daw" class="row plugin">
           <span class="small" :class="daw.current ? 'ok' : 'muted'">{{ dawLine }}</span>
           <button v-if="daw.available && !daw.current" type="button" class="small-btn" :disabled="installing" @click="installDaw">
@@ -880,6 +959,19 @@ details > :not(summary) {
 }
 .vbuses {
   grid-template-columns: 16px 64px 170px 320px minmax(0, 1fr) 28px;
+}
+.in-meter {
+  display: block;
+  width: 120px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg-2);
+  overflow: hidden;
+}
+.in-meter span {
+  display: block;
+  height: 100%;
+  background: var(--go);
 }
 .patch-pick {
   width: 100%;

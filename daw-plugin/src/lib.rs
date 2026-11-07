@@ -4,9 +4,13 @@
 //! DAW's rate with a few milliseconds of margin, and keeps the two clocks together with a
 //! tiny, inaudible speed correction.
 //!
+//! The same file has "CueRider Send" (send.rs): the other way, a track into CueRider as
+//! an audio input.
+//!
 //! Plain CLAP 1.x ABI written out by hand (no SDK needed to build).
 
 mod reader;
+mod send;
 mod shared;
 
 use std::cell::UnsafeCell;
@@ -212,7 +216,7 @@ static FEATURES: Shared<[*const c_char; 4]> = Shared([c"audio-effect".as_ptr(), 
 static DESCRIPTOR: Shared<Descriptor> = Shared(Descriptor {
   version: CLAP_VERSION,
   id: c"org.cuerider.bus".as_ptr(),
-  name: c"CueRider".as_ptr(),
+  name: c"CueRider Bus".as_ptr(),
   vendor: c"CueRider".as_ptr(),
   url: c"".as_ptr(),
   manual_url: c"".as_ptr(),
@@ -241,16 +245,19 @@ unsafe extern "C" fn entry_get_factory(id: *const c_char) -> *const c_void {
 }
 
 unsafe extern "C" fn factory_count(_: *const PluginFactory) -> u32 {
-  1
+  2
 }
 unsafe extern "C" fn factory_descriptor(_: *const PluginFactory, index: u32) -> *const Descriptor {
-  if index == 0 {
-    &DESCRIPTOR.0
-  } else {
-    std::ptr::null()
+  match index {
+    0 => &DESCRIPTOR.0,
+    1 => &send::SEND_DESCRIPTOR.0,
+    _ => std::ptr::null(),
   }
 }
-unsafe extern "C" fn factory_create(_: *const PluginFactory, _host: *const Host, id: *const c_char) -> *const Plugin {
+unsafe extern "C" fn factory_create(_: *const PluginFactory, host: *const Host, id: *const c_char) -> *const Plugin {
+  if !id.is_null() && CStr::from_ptr(id) == c"org.cuerider.send" {
+    return send::create(host);
+  }
   if id.is_null() || CStr::from_ptr(id) != c"org.cuerider.bus" {
     return std::ptr::null();
   }

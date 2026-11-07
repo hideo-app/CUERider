@@ -11,9 +11,11 @@ import TimeInput from '../TimeInput.vue'
 import TextEditor from './TextEditor.vue'
 import MidiCueEditor from './MidiCueEditor.vue'
 import TimecodeCueEditor from './TimecodeCueEditor.vue'
+import MicCueEditor from './MicCueEditor.vue'
 import MatrixEditor from '../MatrixEditor.vue'
 import { busOf } from '../../stores/transport'
-import { patchOf, type Crosspoints, type MediaCue } from '../../types'
+import { isBusId, patchOf, QUEUE_BUS, type Crosspoints } from '../../types'
+
 import { cueChannels, cueMatrix, resizeMatrix } from '../../model/matrix'
 
 const props = defineProps<{ cue: Cue }>()
@@ -36,7 +38,7 @@ const targetOptions = computed(() =>
 function acceptsTarget(c: Cue): boolean {
   switch (props.cue.type) {
     case 'fade':
-      return isMediaCue(c) || c.type === 'text' || c.type === 'group'
+      return isMediaCue(c) || c.type === 'text' || c.type === 'group' || c.type === 'mic'
     case 'devamp':
     case 'load':
       return isMediaCue(c)
@@ -46,18 +48,22 @@ function acceptsTarget(c: Cue): boolean {
 }
 
 
-// ---------- matrix fade: sized on the target (its file's channels × its bus's outputs) ----------
-const fadeTarget = computed<MediaCue | null>(() => {
+// ---------- matrix fade: sized on the target (its channels × its bus's outputs) ----------
+/** the target's routing (a media cue: its file's channels; a Mic cue: its input's) */
+const fadeTarget = computed<{ fileChannels: number; matrix: Crosspoints; outLevels: number[]; outputs: number } | null>(() => {
   if (props.cue.type !== 'fade') return null
   const c = show.cueById(props.cue.targetId)
-  return c && isMediaCue(c) ? c : null
-})
-const targetOutputs = computed(() => {
-  const c = fadeTarget.value
-  if (!c) return 2
   const s = show.show.settings
-  return patchOf(s, busOf(c, show.listOfCue(c.id), s))?.outputs ?? 2
+  if (c && isMediaCue(c)) return { fileChannels: c.fileChannels, matrix: c.matrix, outLevels: c.outLevels, outputs: patchOf(s, busOf(c, show.listOfCue(c.id), s))?.outputs ?? 2 }
+  if (c?.type === 'mic') {
+    const list = show.listOfCue(c.id)
+    const bus = c.bus !== 'auto' && isBusId(c.bus, s) ? c.bus : list && isBusId(list.bus, s) ? list.bus : QUEUE_BUS
+    const channels = s.inputs.find((i) => i.id === c.input)?.channels.length ?? 1
+    return { fileChannels: channels, matrix: c.matrix, outLevels: c.outLevels, outputs: patchOf(s, bus)?.outputs ?? 2 }
+  }
+  return null
 })
+const targetOutputs = computed(() => fadeTarget.value?.outputs ?? 2)
 const fadeRows = computed(() => {
   const n = fadeTarget.value ? cueChannels(fadeTarget.value) : 2
   return n === 1 ? [t('matrix.mono')] : n === 2 ? ['L', 'R'] : Array.from({ length: n }, (_, i) => String(i + 1))
@@ -96,8 +102,15 @@ function setFromTarget() {
   if (target && isMediaCue(target)) {
     c.pan.value = target.pan
     c.rate.value = target.rate
-    c.matrix.matrix = cueMatrix(target, targetOutputs.value)
-    c.matrix.outLevels = fadeCols.value.map((_, i) => target.outLevels[i] ?? 0)
+  }
+  if (target?.type === 'mic') {
+    if (live === undefined) c.level.value = target.volume
+    c.pan.value = target.pan
+  }
+  const r = fadeTarget.value
+  if (r) {
+    c.matrix.matrix = cueMatrix(r, targetOutputs.value)
+    c.matrix.outLevels = fadeCols.value.map((_, i) => r.outLevels[i] ?? 0)
   }
 }
 </script>
@@ -266,6 +279,7 @@ function setFromTarget() {
     <!-- MIDI -->
     <MidiCueEditor v-if="cue.type === 'midi'" :cue="cue" />
     <TimecodeCueEditor v-if="cue.type === 'timecode'" :cue="cue" />
+    <MicCueEditor v-if="cue.type === 'mic'" :cue="cue" />
 
     <!-- NETWORK -->
     <template v-if="cue.type === 'network'">

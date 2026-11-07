@@ -132,6 +132,25 @@ export function obsAudioDevice(outputId: string): string {
 export function dawAudioDevice(busId: string): string {
   return `virtual:daw:${busId}`
 }
+/** slots a DAW track can send into CueRider with the CueRider Send plugin */
+export const DAW_SLOTS = 16
+/** the audio input a CueRider Send plugin in slot `n` (1…16) makes */
+export function dawInputDevice(slot: number): string {
+  return `virtual:daw-in:${slot}`
+}
+
+/** an audio input (a sound card's input channels, or a DAW track): Mic cues play it */
+export interface AudioInput {
+  id: string
+  /** '' = default name ("Input 1", …) */
+  name: string
+  /** native engine device id ('' = the system's default input) or a DAW slot */
+  device: string
+  /** the device's channels it takes, 0-based ([0] = mono on input 1, [0, 1] = a stereo pair) */
+  channels: number[]
+  /** false: not opened (its Mic cues run silent), settings kept */
+  enabled?: boolean
+}
 
 export const NDI_SIZES: [number, number][] = [
   [1280, 720],
@@ -193,6 +212,7 @@ export const CUE_TYPES = [
   'network',
   'midi',
   'timecode',
+  'mic',
 ] as const
 
 export type CueType = (typeof CUE_TYPES)[number]
@@ -557,7 +577,27 @@ export interface TimecodeCue extends CueBase {
   level: number
 }
 
-export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue | MidiOutCue | TimecodeCue
+/** Mic cue: an audio input on a bus while it runs (QLab) */
+export interface MicCue extends CueBase {
+  type: 'mic'
+  /** the input's id (settings.inputs) */
+  input: string
+  /** 'auto' = the list's bus */
+  bus: BusId | 'auto'
+  /** dB */
+  volume: number
+  /** input channel (row) × cue output (column), dB; empty = default */
+  matrix: Crosspoints
+  outLevels: number[]
+  /** -1…1 (two outputs) */
+  pan: number
+  fadeIn: number
+  fadeOut: number
+  /** seconds, 0 = until stopped */
+  duration: number
+}
+
+export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue | MidiOutCue | TimecodeCue | MicCue
 export type MediaCue = AudioCue | VideoCue
 /** cues shown on the video outputs */
 export type VisualCue = VideoCue | TextCue
@@ -616,6 +656,9 @@ export interface AuditionSettings {
 export interface ShowSettings {
   /** audio patches, in order (at least one) */
   patches: AudioPatch[]
+  /** audio inputs, in order */
+  inputs: AudioInput[]
+
   buses: Record<BusId, BusSettings>
 
   audition: AuditionSettings

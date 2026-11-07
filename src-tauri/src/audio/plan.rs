@@ -48,7 +48,7 @@ fn one() -> i32 {
 }
 
 impl PlanSpec {
-  #[cfg(test)]
+  /// one pass from `start` to `end` (also the plan of voices with no file: LTC, inputs)
   pub fn plain(start: f64, end: f64) -> Self {
     PlanSpec { start_at: start, end_at: end, slices: vec![], first_slice_play_count: 1, play_count: 1 }
   }

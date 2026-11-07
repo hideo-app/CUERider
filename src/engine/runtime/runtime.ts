@@ -364,7 +364,7 @@ export class Runtime {
     handle
       .start()
       .then(() => {
-        if (!ctl.ended && !inst.preview && (cue.type === 'audio' || cue.type === 'video' || cue.type === 'text')) {
+        if (!ctl.ended && !inst.preview && (cue.type === 'audio' || cue.type === 'video' || cue.type === 'text' || cue.type === 'mic')) {
           this.onAirIds.add(inst.iid)
           this.d.onAir?.(inst, cue)
         }
@@ -488,6 +488,9 @@ export class Runtime {
         // held: running until stopped / its duration, then the "off" goes out
         return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity, () => this.d.sendMidi?.(cue, 'off'))
       }
+      case 'mic':
+        // a live input on a bus: the media handle maker knows the engine
+        return this.d.createHandle(cue, iid, { fadeIn: cue.fadeIn, offset: 0, preview: ctl.inst.preview })
       case 'timecode':
         return this.d.timecode?.(cue, iid) ?? new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
       case 'memo':

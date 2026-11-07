@@ -51,14 +51,14 @@ const duration = computed(() => {
   }
   if (c.type === 'fade' || c.type === 'wait' || c.type === 'text') return c.duration
   if (c.type === 'midi' && c.hold && canHold(c.kind)) return c.duration
-  if (c.type === 'timecode') return c.duration
+  if (c.type === 'timecode' || c.type === 'mic') return c.duration
   if (c.type === 'stop') return c.fadeTime
   return 0
 })
 
 const infinite = computed(() => {
   const c = props.cue
-  return (isMediaCue(c) && (c.playCount === 0 || c.slices.some((s) => s.playCount < 0) || c.firstSlicePlayCount < 0)) || (c.type === 'text' && c.duration === 0) || (c.type === 'midi' && c.hold && canHold(c.kind) && c.duration === 0) || (c.type === 'timecode' && c.duration === 0)
+  return (isMediaCue(c) && (c.playCount === 0 || c.slices.some((s) => s.playCount < 0) || c.firstSlicePlayCount < 0)) || (c.type === 'text' && c.duration === 0) || (c.type === 'midi' && c.hold && canHold(c.kind) && c.duration === 0) || ((c.type === 'timecode' || c.type === 'mic') && c.duration === 0)
 })
 
 /** File / Target column: text plus an optional leading icon */
@@ -67,6 +67,7 @@ const target = computed<{ text: string; icon?: Component; warn?: boolean }>(() =
   if (isMediaCue(c)) return c.fileName ? { text: c.fileName } : { text: t('list.noFile'), icon: TriangleAlert, warn: true }
   if (c.type === 'text') return { text: c.text.split('\n')[0] }
   if (c.type === 'midi') return { text: describeMidi(c) + (c.hold && canHold(c.kind) ? ` · ${t('midiOut.held')}` : '') }
+  if (c.type === 'mic') return c.input && show.inputName(c.input) ? { text: show.inputName(c.input) } : { text: t('mic.noInput'), icon: TriangleAlert, warn: true }
   if (c.type === 'timecode') return { text: `${c.mode.toUpperCase()} ${c.start} · ${c.fps === 29.97 ? '29.97 DF' : c.fps}` }
   if (c.type === 'network') return { text: c.protocol === 'osc' ? `${c.host}:${c.port} ${c.address} ${c.args}` : `${c.method} ${c.url}` }
   if (isGroupCue(c)) return { text: t(`group.mode.${c.mode}` as MessageKey) }
@@ -132,7 +133,7 @@ const FIELDS: InlineField[] = ['number', 'name', 'preWait', 'duration', 'postWai
 function canEditField(f: InlineField): boolean {
   const c = props.cue
   if (!props.editable) return false
-  if (f === 'duration') return c.type === 'wait' || c.type === 'fade' || c.type === 'text' || (c.type === 'midi' && c.hold) || c.type === 'timecode'
+  if (f === 'duration') return c.type === 'wait' || c.type === 'fade' || c.type === 'text' || (c.type === 'midi' && c.hold) || c.type === 'timecode' || c.type === 'mic'
   if (f === 'postWait') return c.continueMode === 'auto-continue' && show.activeList.kind === 'list'
   return true
 }

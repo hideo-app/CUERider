@@ -35,6 +35,29 @@ pub struct AudioHeader {
   pub heartbeat_ms: AtomicU64,
 }
 
+/// a CueRider Send's ring (CueRider's src-tauri/src/audio/live.rs `TapHeader`): the plugin
+/// writes the track into it, CueRider reads it as an audio input
+#[repr(C)]
+pub struct TapHeader {
+  pub magic: u32,
+  pub rate: u32,
+  pub channels: u32,
+  pub capacity: u32,
+  pub written: AtomicU64,
+  pub heartbeat_ms: AtomicU64,
+  /// the track's name, UTF-16, 0-terminated
+  pub name: [u16; 64],
+}
+
+pub const TAP_MAGIC: u32 = 0x4352_5654;
+pub const TAP_CAPACITY: u32 = 32_768;
+/// slots a Send can write ("DAW 1"…)
+pub const SLOTS: u32 = 16;
+
+pub fn send_name(slot: u32) -> String {
+  format!(r"Local\CueRider-DAW-in-{slot}-audio")
+}
+
 pub const INDEX_NAME: &str = r"Local\CueRider-DAW-index";
 pub fn audio_name(bus: &str) -> String {
   format!(r"Local\CueRider-DAW-{bus}-audio")
@@ -104,5 +127,7 @@ mod tests {
   fn layout_matches_cuerider() {
     assert_eq!(std::mem::size_of::<Index>(), 8 + 32 * 224);
     assert_eq!(std::mem::size_of::<AudioHeader>(), 32);
+    // CueRider's live.rs asserts the same
+    assert_eq!(std::mem::size_of::<TapHeader>(), 160);
   }
 }

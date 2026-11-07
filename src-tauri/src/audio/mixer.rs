@@ -283,6 +283,11 @@ impl Voice {
         self.shared.splices.fetch_add(1, Ordering::Relaxed);
       }
     }
+    if let Some(l) = self.source.live.as_mut() {
+      self.consumed += 1;
+      self.src_read += 1;
+      return Some(l.next_frame());
+    }
     if self.source.rx.slots() < ch {
       return None;
     }

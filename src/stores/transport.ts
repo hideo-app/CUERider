@@ -1,13 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
-import type { BusId, Cue, CueList, MediaCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
+import type { BusId, Cue, CueList, MediaCue, MicCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
 import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings } from '../types'
 import type { CueRouting } from '../model/matrix'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
 import { audioEngine, keepPreloaded, listOutputDevices, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
-import { isLocalPath, nativeAudio, NativeVoice, planOf, type LiveVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
+import { InputVoice, isLocalPath, nativeAudio, NativeVoice, planOf,
+ type LiveVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
 import { elapsedNow, parentsFirst, readLiveState, restartOffset, writeLiveState, type LiveKind, type SavedInstance } from '../engine/liveState'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
@@ -98,6 +99,32 @@ export const useTransportStore = defineStore('transport', () => {
 
   function routingFor(cue: MediaCue, bus: EngineBusId): CueRouting {
     return { fileChannels: cue.fileChannels, matrix: cue.matrix, outLevels: cue.outLevels, outputs: outputsOf(bus) }
+  }
+
+  // ---------------------------------------------------------------- Mic cues
+  /** the bus a Mic cue plays on (previews on the preview output when there is one) */
+  function micBus(cue: MicCue, preview: boolean): EngineBusId {
+    if (preview && settings.value.audition.enabled) return 'audition'
+    if (cue.bus !== 'auto' && isBusId(cue.bus, settings.value)) return cue.bus
+    const list = showStore.listOfCue(cue.id)
+    return list && isBusId(list.bus, settings.value) ? list.bus : list?.kind === 'cart' ? CART_BUS : QUEUE_BUS
+  }
+
+  /** what an input voice needs: its level and its matrix (input channels × the bus's outputs) */
+  function micOpts(cue: MicCue, o: MediaStartOptions, bus: EngineBusId): VoiceOptions {
+    const input = settings.value.inputs.find((i) => i.id === cue.input)
+    return {
+      url: '',
+      volumeDb: cue.volume,
+      trimDb: 0,
+      startAt: 0,
+      endAt: 0,
+      fadeIn: o.fadeIn,
+      fadeOut: cue.fadeOut,
+      playCount: 1,
+      pan: cue.pan,
+      routing: { fileChannels: input?.channels.length ?? 1, matrix: cue.matrix, outLevels: cue.outLevels, outputs: outputsOf(bus) },
+    }
   }
 
   function voiceOpts(cue: MediaCue, o: MediaStartOptions, bus: EngineBusId): VoiceOptions {
@@ -252,6 +279,18 @@ export const useTransportStore = defineStore('transport', () => {
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
           liveVideos.set(iid, { cueId: cue.id, proxy: p, o, key: route.key })
           return p
+        }
+        case 'mic': {
+          if (!nativeAudio().available) throw new Error(t('err.micDesktop'))
+          const input = settings.value.inputs.find((i) => i.id === cue.input)
+          if (!input) throw new Error(t('err.noInput', { n: cue.number }))
+          const busId = micBus(cue, o.preview)
+          // bus or input off: the cue keeps its timing, silent
+          if ((busId !== 'audition' && !busEnabled(settings.value, busId)) || input.enabled === false) return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
+          const v = new InputVoice(busId, cue.input, micOpts(cue, o, busId), cue.duration, cue.fadeOut)
+          v.tag = iid
+          v.onError = (m) => notify(cueMsg(cue, m))
+          return v
         }
         case 'text':
           // video bus off: the text's timing only
@@ -543,6 +582,16 @@ export const useTransportStore = defineStore('transport', () => {
       case 'native': {
         // still in the engine, or it ended while the page was away
         const v = voice(s.iid)
+        if (v && cue.type === 'mic') {
+          keepVoices.add(v.id)
+          const iv = new InputVoice(v.bus, cue.input, micOpts(cue, o, v.bus), cue.duration, cue.fadeOut, v.id)
+          iv.tag = s.iid
+          iv.onError = (m) => notify(cueMsg(cue, m))
+          await iv.attach(v)
+          handle = iv
+          at = v.elapsed
+          break
+        }
         if (!v || !isMediaCue(cue)) return false
         keepVoices.add(v.id)
         const nv = new NativeVoice(v.bus, cue.file, voiceOpts(cue, o, v.bus), cue.fileDuration, v.id)
@@ -822,6 +871,8 @@ export const useTransportStore = defineStore('transport', () => {
         const r = routingOf(id)
         return r && (id === 'audition' || busEnabled(settings.value, id)) ? [{ bus: id, device: r.nativeDevice, outputs: r.outputs, routes: r.routes, volumeDb: r.volume }] : []
       }),
+      // inputs that are off are not opened
+      inputs: settings.value.inputs.filter((i) => i.enabled !== false).map((i) => ({ id: i.id, device: i.device, channels: [...i.channels] })),
     }
   }
   if (nativeAudio().available) {
@@ -840,6 +891,7 @@ export const useTransportStore = defineStore('transport', () => {
             if (failed.length && key !== reported) notify(t('native.deviceFailed', { error: failed.map((d) => d.error).join(', ') }), 'info')
             reported = key
             preloadStandby()
+            void nativeAudio().refreshInputs()
           } catch (e) {
             notify(String((e as Error)?.message ?? e))
           }

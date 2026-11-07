@@ -158,6 +158,8 @@ pub fn run() {
       audio::audio_volume,
       audio::audio_reset,
       audio::audio_voices,
+      audio::audio_play_input,
+      audio::audio_inputs_status,
       audio::audio_play_ltc,
       video::video_post,
       video::video_show,

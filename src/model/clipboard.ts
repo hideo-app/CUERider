@@ -102,7 +102,7 @@ export const PROPERTY_GROUPS: PropertyGroup[] = [
   { key: 'output', fields: ['bus', 'transition', 'transitionTime'], types: MEDIA },
   { key: 'picture', fields: ['target', 'fit', 'opacity', 'holdLastFrame'], types: ['video', 'text'] },
   { key: 'textStyle', fields: ['style'], types: ['text'] },
-  { key: 'duration', fields: ['duration'], types: ['wait', 'text', 'fade', 'midi', 'timecode'] },
+  { key: 'duration', fields: ['duration'], types: ['wait', 'text', 'fade', 'midi', 'timecode', 'mic'] },
   { key: 'midiMessage', fields: ['outputId', 'kind', 'channel', 'data1', 'data2', 'hold'], types: ['midi'] },
   { key: 'fadeShape', fields: ['curve', 'intensity', 'relative', 'level', 'pan', 'rate', 'opacity', 'matrix', 'stopWhenDone'], types: ['fade'] },
   { key: 'stopFade', fields: ['fadeTime'], types: ['stop'] },

@@ -20,6 +20,7 @@ import {
   TrendingDown,
   Type,
   Clock,
+  Mic,
 } from 'lucide-vue-next'
 import type { CueType } from '../types'
 
@@ -45,4 +46,5 @@ export const TYPE_ICON: Record<CueType, Component> = {
   network: Network,
   midi: SlidersVertical,
   timecode: Clock,
+  mic: Mic,
 }

@@ -35,6 +35,7 @@ export function defaultBus(patchId = FIRST_PATCH): BusSettings {
 export function defaultSettings(): ShowSettings {
   return {
     patches: [defaultPatch()],
+    inputs: [],
     buses: { [QUEUE_BUS]: defaultBus(), [CART_BUS]: defaultBus() },
     audition: { enabled: false, patchId: FIRST_PATCH, volume: 0 },
     audioBuffers: {},
@@ -173,6 +174,8 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
       return { ...base, type, outputId: '', kind: 'noteOn', channel: 1, data1: 60, data2: 127, hold: false, duration: 0 }
     case 'timecode':
       return { ...base, type, mode: 'mtc', start: '01:00:00:00', fps: 25, duration: 0, outputId: '', bus: 'auto', level: -12 }
+    case 'mic':
+      return { ...base, type, input: '', bus: 'auto', volume: 0, matrix: [], outLevels: [], pan: 0, fadeIn: 0, fadeOut: 0.5, duration: 0 }
   }
 }
 

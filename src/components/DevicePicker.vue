@@ -4,12 +4,15 @@ import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
 import { nativeAudio, type NativeDevice } from '../engine/nativeAudio'
 import { useShowStore } from '../stores/show'
-import { dawAudioDevice, obsAudioDevice, webAudioDevice } from '../types'
+import { dawAudioDevice, dawInputDevice, DAW_SLOTS, obsAudioDevice, webAudioDevice } from '../types'
 import { t } from '../i18n'
 
 const model = defineModel<string>({ required: true })
-/** pick among the native engine's devices instead of the browser outputs; `bus`: the audio bus it is for */
-const props = defineProps<{ native?: boolean; bus?: string }>()
+/**
+ * pick among the native engine's devices instead of the browser outputs; `bus`: the audio
+ * bus it is for; `input`: capture devices and DAW tracks (audio inputs) instead of outputs
+ */
+const props = defineProps<{ native?: boolean; bus?: string; input?: boolean }>()
 
 const webDevices = ref<OutputDevice[]>([])
 const webDefault = ref('')
@@ -18,6 +21,13 @@ const show = useShowStore()
 /** the app's own devices: a bus playing into a web output's pages or an OBS source */
 const virtualDevices = computed(() => {
   const s = show.show.settings
+  // inputs: the tracks of the DAW carrying a CueRider Send plugin, by slot
+  if (props.input)
+    return Array.from({ length: DAW_SLOTS }, (_, i) => {
+      const id = dawInputDevice(i + 1)
+      const track = native.inputs.status.find((x) => x.device === id && x.name)?.name
+      return { id, label: t('device.dawIn', { n: i + 1 }), sub: track ? t('device.dawInTrack', { name: track }) : t('device.dawInSub', { n: i + 1 }) }
+    })
   return [
     ...s.webOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: webAudioDevice(o.id), label: t('device.webOutput', { name: show.targetName(o.id) }), sub: t('device.webOutputSub') })),
     ...s.obsOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: obsAudioDevice(o.id), label: t('device.obsSource', { name: show.targetName(o.id) }), sub: t('device.obsSourceSub') })),
@@ -27,7 +37,7 @@ const virtualDevices = computed(() => {
 // native lists are shared by every picker: a scan in one shows in all
 const devices = computed<(OutputDevice & { sub?: string })[]>(() =>
   props.native
-    ? [...native.info.devices.map((d) => ({ id: d.id, label: d.name, sub: nativeSub(d) })), ...virtualDevices.value]
+    ? [...native.info.devices.filter((d) => !!d.input === !!props.input).map((d) => ({ id: d.id, label: d.name, sub: nativeSub(d) })), ...virtualDevices.value]
     : webDevices.value,
 )
 /** ASIO drivers are listed by name: channels and rate show once the driver is in use */
@@ -40,7 +50,7 @@ function nativeSub(d: NativeDevice): string {
 }
 const systemDefault = computed(() => {
   if (!props.native) return webDefault.value
-  const d = native.info.devices.find((x) => x.isDefault)
+  const d = native.info.devices.find((x) => x.isDefault && !!x.input === !!props.input)
   return d ? `${d.host.toUpperCase()} · ${d.name}` : ''
 })
 const loading = ref(true)

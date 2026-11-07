@@ -25,7 +25,7 @@ function toggle() {
 
 /** QLab-like grouping; Ctrl+N shortcuts in the same order as QLab where they exist */
 const SECTIONS: { title: MessageKey; items: { type: CueType; key?: string }[] }[] = [
-  { title: 'menu.media', items: [{ type: 'audio', key: '1' }, { type: 'video', key: '3' }, { type: 'text', key: '5' }] },
+  { title: 'menu.media', items: [{ type: 'audio', key: '1' }, { type: 'video', key: '3' }, { type: 'text', key: '5' }, { type: 'mic' }] },
   { title: 'menu.structure', items: [{ type: 'group', key: '0' }, { type: 'wait' }, { type: 'memo' }] },
   {
     title: 'menu.control',

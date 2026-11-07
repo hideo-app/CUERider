@@ -20,6 +20,31 @@ export interface NativeDevice {
   rate: number
   isDefault: boolean
   host: string
+  /** a capture device (audio inputs); ASIO drivers are listed both ways */
+  input?: boolean
+}
+
+/** an audio input as the engine opens it */
+export interface NativeInputConfig {
+  id: string
+  device: string
+  channels: number[]
+}
+
+/** an audio input's state (Settings) */
+export interface NativeInputStatus {
+  id: string
+  device: string
+  /** "WASAPI", "ASIO", "DAW" */
+  host: string
+  ok: boolean
+  /** sound is arriving */
+  active: boolean
+  error: string
+  rate: number
+  deviceChannels: number
+  /** DAW: the track's name */
+  name: string
 }
 
 export interface NativeDeviceList {
@@ -69,6 +94,7 @@ export interface NativeConfig {
   /** ASIO device id → sample rate (missing = driver default) */
   rates: Record<string, number>
   buses: NativeBusConfig[]
+  inputs: NativeInputConfig[]
 }
 
 /** a cue's range and loops, as the engine plans them (see src-tauri/src/audio/plan.rs) */
@@ -112,6 +138,8 @@ interface StatePayload {
   voices: VoiceSnap[]
   /** per bus, one peak per cue output */
   peaks: Record<string, number[]>
+  /** per audio input, its peak */
+  inputs?: Record<string, number>
 }
 
 /** a stored file reference the native engine can open (a path, not a URL) */
@@ -163,8 +191,22 @@ class NativeAudio {
     return tauriInvoke<number>('audio_reset', { keep })
   }
 
+  /** audio inputs: open or not, DAW track names (refreshInputs), meters (live) */
+  readonly inputs = reactive({ status: [] as NativeInputStatus[], peaks: {} as Record<string, number> })
+
+  async refreshInputs() {
+    this.inputs.status = await tauriInvoke<NativeInputStatus[]>('audio_inputs_status').catch(() => this.inputs.status)
+  }
+
+  /** a Mic cue: an audio input on a bus */
+  async playInput(req: { id: number; bus: EngineBusId; input: string; volumeDb: number; pan: number; fadeIn: number; matrix: unknown; tag: string }): Promise<void> {
+    await this.listen()
+    return tauriInvoke('audio_play_input', { req })
+  }
+
   private onState(p: StatePayload) {
     const now = performance.now()
+    if (p.inputs) this.inputs.peaks = p.inputs
     for (const [bus, pk] of Object.entries(p.peaks)) this.peaksByBus.set(bus, pk)
     this.peaksAt = now
     for (const s of p.voices) this.voices.get(s.id)?.update(s, now)
@@ -281,9 +323,9 @@ export class NativeVoice implements Handle {
   get clockId() {
     return this.id
   }
-  private snap: VoiceSnap | null = null
+  protected snap: VoiceSnap | null = null
   private snapAt = 0
-  private finished = false
+  protected finished = false
   private _paused = false
   private latencyNoted = false
   /** "slice left" callbacks of devamps, fired as the engine reports each splice */
@@ -294,9 +336,9 @@ export class NativeVoice implements Handle {
   onEnded?: () => void
   onError?: (msg: string) => void
 
-  private bus: EngineBusId
+  protected bus: EngineBusId
   private path: string
-  private opts: VoiceOptions
+  protected opts: VoiceOptions
   /** file length known to the show (s), until the engine reports it */
   private fileDuration: number
 
@@ -326,7 +368,7 @@ export class NativeVoice implements Handle {
     }, 2000)
   }
 
-  private get engine() {
+  protected get engine() {
     return nativeAudio()
   }
 
@@ -483,5 +525,55 @@ export class NativeVoice implements Handle {
     this.finished = true
     this.engine.unregister(this)
     this.onEnded?.()
+  }
+}
+
+/**
+ * Mic cue: an audio input on a bus, in the engine like an audio voice (fades, pause,
+ * matrix, ducking, taken over after a reload). It runs until stopped, or `length` seconds
+ * (fading out over its last `fadeOut`).
+ */
+export class InputVoice extends NativeVoice {
+  private input: string
+  private length: number
+  private endFade: number
+  private ending = false
+
+  constructor(bus: EngineBusId, input: string, opts: VoiceOptions, length: number, endFade: number, id?: number) {
+    super(bus, '', opts, 0, id)
+    this.input = input
+    this.length = Math.max(0, length)
+    this.endFade = Math.max(0, endFade)
+  }
+
+  override get duration(): number {
+    return this.length
+  }
+
+  override async start(): Promise<void> {
+    await this.engine.listen()
+    this.engine.register(this)
+    try {
+      await this.engine.playInput({
+        id: this.id,
+        bus: this.bus,
+        input: this.input,
+        volumeDb: this.opts.volumeDb,
+        pan: this.opts.pan || 0,
+        fadeIn: this.opts.fadeIn,
+        matrix: this.opts.routing ? cueGains(this.opts.routing, this.opts.routing.outputs) : null,
+        tag: this.tag,
+      })
+    } catch (e) {
+      this.engine.unregister(this)
+      throw new Error(String((e as Error)?.message ?? e) || t('err.playback'))
+    }
+  }
+
+  override tick() {
+    if (this.length > 0 && !this.ending && !this.finished && this.elapsed >= this.length - this.endFade) {
+      this.ending = true
+      this.stop(this.endFade)
+    }
   }
 }

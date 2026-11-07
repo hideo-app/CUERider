@@ -157,6 +157,30 @@ export const useShowStore = defineStore('show', () => {
     if (s.audition.patchId === id) s.audition.patchId = first
   }
 
+  // ---------- audio inputs ----------
+  /** name of an audio input: its own, or "Input 1", … ('' = no such input) */
+  function inputName(id: string): string {
+    const ins = show.value.settings.inputs
+    const i = ins.findIndex((x) => x.id === id)
+    return i < 0 ? '' : ins[i].name.trim() || t('input.n', { n: i + 1 })
+  }
+
+  /** a new input (mono, first channel of the default input device); returns its id */
+  function addInput(): string {
+    const ins = show.value.settings.inputs
+    let n = ins.length + 1
+    while (ins.some((x) => x.id === `in${n}`)) n++
+    ins.push({ id: `in${n}`, name: '', device: '', channels: [0] })
+    return `in${n}`
+  }
+
+  /** removes an input; its Mic cues are left without one (they warn) */
+  function removeInput(id: string) {
+    const s = show.value.settings
+    s.inputs = s.inputs.filter((x) => x.id !== id)
+    for (const c of allCues.value) if (c.type === 'mic' && c.input === id) c.input = ''
+  }
+
   // ---------- video buses (output windows, NDI sources, web outputs) ----------
   /** name of a video bus: its own, or "Output window", "Window 2", "NDI 1", "Web output 1"… */
   function targetName(target: string): string {
@@ -1209,6 +1233,9 @@ export const useShowStore = defineStore('show', () => {
     busName,
     probeChannels,
     patchName,
+    inputName,
+    addInput,
+    removeInput,
     addPatch,
     removePatch,
     visibleBuses,

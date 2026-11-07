@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { migrateShow } from './migrate'
-import { patchOf, type AudioCue, type FadeCue, type GroupCue, type VideoCue } from '../types'
+import { patchOf, type MicCue, type AudioCue, type FadeCue, type GroupCue, type VideoCue } from '../types'
 
 const names = { cueName: (t: string) => t, list: 'Main', cart: 'Cart' }
 
@@ -176,6 +176,34 @@ describe('migrateShow', () => {
       [null, -6],
     ])
     expect(a.outLevels).toEqual([0, 0])
+  })
+
+  it('keeps the audio inputs and leaves Mic cues on a missing one without it', () => {
+    const s = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'm', type: 'mic', input: 'gone' }, { id: 'n', type: 'mic', input: 'in1', matrix: [[0, 'x']] }] }],
+        settings: {
+          inputs: [
+            { id: 'in1', name: 'Guest', device: 'virtual:daw-in:2', channels: [0, 1] },
+            { id: 'in1', name: 'dup' },
+            { id: 'in2', channels: ['a'], enabled: false },
+          ],
+        },
+      },
+      names,
+    )
+    expect(s.settings.inputs).toEqual([
+      { id: 'in1', name: 'Guest', device: 'virtual:daw-in:2', channels: [0, 1] },
+      { id: 'in2', name: '', device: '', channels: [0], enabled: false },
+    ])
+    const [m, n] = s.lists[0].cues as MicCue[]
+    expect(m.input).toBe('')
+    expect(m.volume).toBe(0)
+    expect(n.input).toBe('in1')
+    expect(n.matrix).toEqual([[0, null]])
   })
 
   it('moves the old engine-wide block size to the ASIO devices in use', () => {

@@ -113,6 +113,8 @@ pub struct Source {
   pub rx: rtrb::Consumer<f32>,
   pub shared: Arc<SourceShared>,
   pub rate: u32,
+  /// an audio input (Mic cue): read straight from its tap, `rx` unused
+  pub live: Option<Box<super::live::LiveSource>>,
 }
 
 impl Drop for Source {
@@ -143,7 +145,7 @@ impl Source {
       *shared.error.lock().unwrap() = Some(e.to_string());
       shared.eof.store(true, Ordering::Release);
     }
-    Source { rx, shared, rate }
+    Source { rx, shared, rate, live: None }
   }
 
   /// LTC timecode from frame `start` on, mono at `rate`, endless (Timecode cue)
@@ -168,11 +170,24 @@ impl Source {
       *shared.error.lock().unwrap() = Some(e.to_string());
       shared.eof.store(true, Ordering::Release);
     }
-    Source { rx, shared, rate }
+    Source { rx, shared, rate, live: None }
+  }
+
+  /// an audio input's channels `pick` (Mic cue), at the output `rate`, endless
+  pub fn live(tap: Arc<super::live::Tap>, pick: &[usize], rate: u32) -> Source {
+    let (_, rx) = rtrb::RingBuffer::new(1);
+    let shared = Arc::new(SourceShared::default());
+    store_f64(&shared.total, -1.0);
+    let live = super::live::LiveSource::new(tap, pick, rate);
+    shared.set_channels(live.channels());
+    Source { rx, shared, rate, live: Some(Box::new(live)) }
   }
 
   /// frames ready to play
   pub fn frames_ready(&self) -> usize {
+    if self.live.is_some() {
+      return usize::MAX / 2;
+    }
     self.rx.slots() / self.shared.channels()
   }
 

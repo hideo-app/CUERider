@@ -20,6 +20,7 @@ export interface Issue {
     | 'warn.emptyGroup'
     | 'warn.badSlices'
     | 'warn.networkIncomplete'
+    | 'warn.noInput'
   params?: Record<string, string | number>
 }
 
@@ -50,17 +51,18 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
     if (!t) out.push({ key: 'warn.targetMissing' })
     else {
       const needsMedia = c.type === 'devamp' || c.type === 'load'
-      const fadeable = isMediaCue(t) || t.type === 'text' || t.type === 'group'
+      const fadeable = isMediaCue(t) || t.type === 'text' || t.type === 'group' || t.type === 'mic'
       if ((needsMedia && !isMediaCue(t)) || (c.type === 'fade' && !fadeable)) out.push({ key: 'warn.targetType' })
     }
   }
-  if (c.type === 'fade' && !c.level.enabled && !c.pan.enabled && !c.rate.enabled && !c.opacity.enabled) out.push({ key: 'warn.fadeNoParam' })
+  if (c.type === 'fade' && !c.level.enabled && !c.pan.enabled && !c.rate.enabled && !c.opacity.enabled && !c.matrix.enabled) out.push({ key: 'warn.fadeNoParam' })
 
   if (parent?.mode === 'timeline' && c.continueMode !== 'none') out.push({ key: 'warn.timelineContinue' })
   if (parent?.mode === 'playlist' && parent.crossfade && isMediaCue(c) && mediaLength(c) > 0 && mediaLength(c) <= parent.crossfadeTime)
     out.push({ key: 'warn.crossfadeTooLong' })
 
   if (isGroupCue(c) && !c.children.length) out.push({ key: 'warn.emptyGroup' })
+  if (c.type === 'mic' && !c.input) out.push({ key: 'warn.noInput' })
   if (c.type === 'network' && (c.protocol === 'osc' ? !c.host || !c.address : !/^https?:\/\/.+/.test(c.url))) out.push({ key: 'warn.networkIncomplete' })
   return out
 }

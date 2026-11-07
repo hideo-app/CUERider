@@ -8,6 +8,8 @@
 //!   meters to the UI ~30 times a second (`audio-state` event)
 
 mod curves;
+pub(crate) mod inputs;
+pub(crate) mod live;
 pub(crate) mod ltc;
 pub(crate) mod matrix;
 pub(crate) mod mixer;
@@ -172,6 +174,9 @@ pub struct EngineConfig {
   #[serde(default)]
   pub rates: HashMap<String, u32>,
   pub buses: Vec<BusConfig>,
+  /// audio inputs (Mic cues play them)
+  #[serde(default)]
+  pub inputs: Vec<inputs::InputConfig>,
 }
 
 #[derive(Serialize, Clone)]
@@ -208,6 +213,9 @@ pub struct DeviceInfo {
   pub rate: u32,
   pub is_default: bool,
   pub host: String,
+  /// a capture device (audio inputs); ASIO drivers are listed both ways
+  #[serde(default)]
+  pub input: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -254,6 +262,8 @@ fn host_label(id: &str) -> String {
 enum Ctl {
   Configure(EngineConfig, mpsc::Sender<()>),
   Failed(u32),
+  /// an input device stopped (unplugged, driver reset)
+  InputFailed(String),
   /// lists the output devices of every audio host (WASAPI, and ASIO when built with it)
   Devices(mpsc::Sender<DeviceList>),
 }
@@ -428,6 +438,10 @@ struct Control {
   next_serial: u32,
   tx: mpsc::Sender<Ctl>,
   status: Arc<Mutex<Vec<DeviceStatus>>>,
+  /// the audio inputs' taps, shared with the engine
+  inputs: inputs::Inputs,
+  /// capture streams open
+  in_streams: Vec<inputs::InStream>,
 }
 
 impl Control {
@@ -472,11 +486,13 @@ impl Control {
           let id = format!("{hid}:{name}");
           let open = self.streams.iter().find(|s| s.resolved == id);
           let (channels, rate) = open.map_or((0, 0), |s| (s.channels, s.rate));
-          out.push(DeviceInfo { id, name, channels, rate, is_default: false, host: hid.name().to_string() });
+          out.push(DeviceInfo { id: id.clone(), name: name.clone(), channels, rate, is_default: false, host: hid.name().to_string(), input: false });
+          out.push(DeviceInfo { id, name, channels: 0, rate, is_default: false, host: hid.name().to_string(), input: true });
         }
         continue;
       }
       out.extend(self.list_host(hid, default_host));
+      out.extend(self.list_inputs(hid, default_host));
     }
     DeviceList { devices: out, asio_available }
   }
@@ -490,7 +506,7 @@ impl Control {
       for d in devices {
         let Ok(id) = d.id().map(|i| i.to_string()) else { continue };
         let (channels, rate) = d.default_output_config().map(|c| (c.channels(), c.sample_rate())).unwrap_or((0, 0));
-        out.push(DeviceInfo { is_default: def.as_deref() == Some(id.as_str()), id, name: device_name(&d), channels, rate, host: hid.name().to_string() });
+        out.push(DeviceInfo { is_default: def.as_deref() == Some(id.as_str()), id, name: device_name(&d), channels, rate, host: hid.name().to_string(), input: false });
       }
     }
     out
@@ -691,6 +707,7 @@ impl Control {
     for (dev, e) in &self.errors {
       log::warn!("audio: device {dev:?}: {e}");
     }
+    self.apply_inputs();
     self.publish();
   }
 
@@ -774,11 +791,18 @@ impl Control {
           self.publish();
           retry_at = self.retry_time(1);
         }
+        Ok(Ctl::InputFailed(dev)) => {
+          self.input_failed(&dev);
+        }
         Err(mpsc::RecvTimeoutError::Timeout) => {
           if retry_at.is_some_and(|t| Instant::now() >= t) && self.config.enabled {
             self.apply();
             retry_at = self.retry_time(2);
           } else {
+            // a DAW plugin that came along, an input device back
+            if self.config.enabled && self.inputs_missing() {
+              self.apply_inputs();
+            }
             self.publish();
           }
         }
@@ -876,7 +900,27 @@ pub struct LtcReq {
   pub tag: String,
 }
 
+/// a Mic cue's voice: an audio input on a bus
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputReq {
+  pub id: u32,
+  pub bus: String,
+  /// the input's id (settings)
+  pub input: String,
+  pub volume_db: f32,
+  #[serde(default)]
+  pub pan: f32,
+  #[serde(default)]
+  pub fade_in: f64,
+  #[serde(default)]
+  pub matrix: Option<MatrixSpec>,
+  #[serde(default)]
+  pub tag: String,
+}
+
 /// a voice still in the engine, for a reloaded page
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveVoice {
@@ -940,6 +984,8 @@ struct StatePayload {
   voices: Vec<VoiceState>,
   /// per bus, one peak per cue output
   peaks: HashMap<String, Vec<f32>>,
+  /// per audio input, its peak (meters)
+  inputs: HashMap<String, f32>,
 }
 
 #[derive(Serialize)]
@@ -977,6 +1023,8 @@ pub struct AudioEngine {
   status: Arc<Mutex<Vec<DeviceStatus>>>,
   /// highest voice id played: a reloaded page starts its ids above it
   max_id: AtomicU32,
+  /// the audio inputs' taps (written by the control thread)
+  inputs: inputs::Inputs,
 }
 
 impl AudioEngine {
@@ -990,7 +1038,8 @@ impl AudioEngine {
     let shared = Arc::new(Shared { buses: std::array::from_fn(|_| BusSlot::new()), names: Mutex::new(vec![None; MAX_BUSES]) });
     let (tx, rx) = mpsc::channel();
     let status = Arc::new(Mutex::new(Vec::new()));
-    let (sh, ctl_tx, st) = (shared.clone(), tx.clone(), status.clone());
+    let ins: inputs::Inputs = Arc::new(Mutex::new(inputs::InputTable::default()));
+    let (sh, ctl_tx, st, ins2) = (shared.clone(), tx.clone(), status.clone(), ins.clone());
     // cpal objects stay on this thread (streams are not Send on every platform)
     thread::Builder::new()
       .name("cuerider-audio-ctl".into())
@@ -1006,6 +1055,8 @@ impl AudioEngine {
           next_serial: 0,
           tx: ctl_tx,
           status: st,
+          inputs: ins2,
+          in_streams: Vec::new(),
         };
         control.run(rx)
       })
@@ -1017,6 +1068,7 @@ impl AudioEngine {
       prepared: Mutex::new((Vec::new(), HashMap::new())),
       status,
       max_id: AtomicU32::new(0),
+      inputs: ins,
     });
     let e = engine.clone();
     thread::Builder::new().name("cuerider-audio-state".into()).spawn(move || e.report_loop(emit)).expect("audio state thread");
@@ -1106,6 +1158,37 @@ impl AudioEngine {
     let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false, tag: r.tag };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
+  }
+
+  /// a Mic cue: an audio input on a bus, until stopped
+  fn play_input(&self, r: InputReq) -> Result<(), String> {
+    let (tap, pick) = self.inputs.lock().unwrap().get(&r.input).ok_or_else(|| "input not available".to_string())?;
+    let bus = self.shared.slot(&r.bus)?;
+    let slot = &self.shared.buses[bus];
+    let rate = slot.rate();
+    let source = Box::new(Source::live(tap, &pick, rate));
+    let current = source.shared.clone();
+    let init = VoiceInit {
+      id: r.id,
+      volume_db: r.volume_db,
+      trim_db: 0.0,
+      pan: r.pan,
+      fade_in: r.fade_in,
+      fade_out: 0.0,
+      speed: 1.0,
+      matrix: r.matrix.as_ref().map(|m| m.to_mat()),
+      no_duck: false,
+    };
+    let (voice, shared) = Voice::new(init, source, rate);
+    self.max_id.fetch_max(r.id, Ordering::Relaxed);
+    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_splices: 0, gone: false, tag: r.tag };
+    self.voices.lock().unwrap().insert(r.id, entry);
+    slot.send(Cmd::Add(voice))
+  }
+
+  /// the audio inputs: open, sound arriving, errors
+  fn inputs_status(&self) -> Vec<inputs::InputStatus> {
+    self.inputs.lock().unwrap().status()
   }
 
   fn play_ltc(&self, r: LtcReq) -> Result<(), String> {
@@ -1318,6 +1401,8 @@ impl AudioEngine {
           peaks.insert(name.clone(), p);
         }
       }
+      let inputs = self.inputs.lock().unwrap().peaks();
+      loud |= inputs.values().any(|p| *p > 0.0);
       if voices.is_empty() && !loud {
         // idle: an occasional frame so the meters fall back to zero
         quiet_ticks += 1;
@@ -1327,7 +1412,7 @@ impl AudioEngine {
       } else {
         quiet_ticks = 0;
       }
-      emit(StatePayload { voices, peaks });
+      emit(StatePayload { voices, peaks, inputs });
     }
   }
 }
@@ -1391,6 +1476,18 @@ pub fn audio_voices(engine: EngineState<'_>) -> LiveVoices {
   engine.live_voices()
 }
 
+/// a Mic cue: an audio input on a bus (stopped / paused / faded with audio_control)
+#[tauri::command]
+pub fn audio_play_input(req: InputReq, engine: EngineState<'_>) -> Result<(), String> {
+  engine.play_input(req)
+}
+
+/// the audio inputs: open, sound arriving, errors, DAW track names
+#[tauri::command]
+pub fn audio_inputs_status(engine: EngineState<'_>) -> Vec<inputs::InputStatus> {
+  engine.inputs_status()
+}
+
 /// a bus volume as the fader moves (straight to the mixer, with a short ramp)
 #[tauri::command]
 pub fn audio_volume(bus: String, db: f32, engine: EngineState<'_>) -> Result<(), String> {
@@ -1400,6 +1497,20 @@ pub fn audio_volume(bus: String, db: f32, engine: EngineState<'_>) -> Result<(),
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// virtual devices for tests: what each one receives (the factory is set once per process)
+  fn test_sink(id: &str) -> Arc<Mutex<Vec<f32>>> {
+    type Sinks = Mutex<HashMap<String, Arc<Mutex<Vec<f32>>>>>;
+    static SINKS: std::sync::OnceLock<Sinks> = std::sync::OnceLock::new();
+    let sinks = SINKS.get_or_init(|| {
+      set_virtual_devices(Box::new(|id: &str| -> Option<VirtualSink> {
+        let got = SINKS.get()?.lock().unwrap().get(id).cloned()?;
+        Some(Box::new(move |s: &[f32]| got.lock().unwrap().extend_from_slice(s)))
+      }));
+      Mutex::new(HashMap::new())
+    });
+    sinks.lock().unwrap().entry(id.to_string()).or_default().clone()
+  }
 
   /// the JSON the UI sends (src/engine/nativeAudio.ts, transport store)
   #[test]
@@ -1451,15 +1562,7 @@ mod tests {
   #[test]
   fn plays_into_a_virtual_device() {
     let path = source::tests::write_wav(48000, 0.5);
-    let got = Arc::new(Mutex::new(Vec::<f32>::new()));
-    let g = got.clone();
-    set_virtual_devices(Box::new(move |id: &str| -> Option<VirtualSink> {
-      if id != "test:sink" {
-        return None;
-      }
-      let g = g.clone();
-      Some(Box::new(move |s: &[f32]| g.lock().unwrap().extend_from_slice(s)))
-    }));
+    let got = test_sink("test:sink");
     let engine = AudioEngine::start_with(Box::new(|_| {}));
     let device = format!("{VIRTUAL_PREFIX}test:sink");
     let status = engine.configure(EngineConfig {
@@ -1467,6 +1570,7 @@ mod tests {
       buffers: HashMap::new(),
       rates: HashMap::new(),
       buses: vec![BusConfig::stereo("queue", &device, 0)],
+      inputs: vec![],
     });
     let d = status.iter().find(|d| d.device == device).expect("virtual device listed");
     assert!(d.ok && d.rate == 48000 && d.channels == 2, "{:?}", d.error);
@@ -1511,6 +1615,37 @@ mod tests {
     assert!(d.late == 0, "{} late callbacks", d.late);
   }
 
+  /// a Mic cue: an input's channel 2 (a writer thread, its own clock) heard on the bus
+  #[test]
+  fn plays_an_input_on_a_bus() {
+    let got = test_sink("test:mic");
+    let engine = AudioEngine::start_with(Box::new(|_| {}));
+    let device = format!("{VIRTUAL_PREFIX}test:mic");
+    engine.configure(EngineConfig { enabled: true, buffers: HashMap::new(), rates: HashMap::new(), buses: vec![BusConfig::stereo("queue", &device, 0)], inputs: vec![] });
+    let tap = live::Tap::local(44100, 2);
+    engine.inputs.lock().unwrap().insert("mic", tap.clone(), vec![1]);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (t, s) = (tap.clone(), stop.clone());
+    let writer = thread::spawn(move || {
+      let block = [0.0f32, 0.25].repeat(441);
+      while !s.load(Ordering::Relaxed) {
+        t.write(&block);
+        thread::sleep(Duration::from_millis(10));
+      }
+    });
+    let req: InputReq = serde_json::from_str(r#"{"id":9,"bus":"queue","input":"mic","volumeDb":0,"tag":"m1"}"#).unwrap();
+    engine.play_input(req).unwrap();
+    thread::sleep(Duration::from_millis(600));
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    let s = got.lock().unwrap();
+    // the mono channel on both outputs, at its level
+    let tail = &s[s.len() / 2..s.len() * 3 / 4];
+    let near = tail.iter().filter(|v| (**v - 0.25).abs() < 0.01).count();
+    assert!(near * 10 > tail.len() * 9, "{near} of {} near 0.25", tail.len());
+    assert!(engine.play_input(serde_json::from_str(r#"{"id":10,"bus":"queue","input":"none","volumeDb":0}"#).unwrap()).is_err());
+  }
+
   #[test]
   #[ignore]
   fn plays_on_the_default_device() {
@@ -1543,6 +1678,7 @@ mod tests {
       buffers: HashMap::from([(device.clone(), frames)]),
       rates: if test_rate > 0 { HashMap::from([(device.clone(), test_rate)]) } else { HashMap::new() },
       buses: vec![BusConfig::stereo("queue", &device, out_start)],
+      inputs: vec![],
     };
     let status = engine.configure(config(buffer_frames));
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");

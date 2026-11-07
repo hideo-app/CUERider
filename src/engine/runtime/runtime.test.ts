@@ -436,3 +436,16 @@ describe('taking over after a page reload', () => {
     expect(started).toEqual(['A'])
   })
 })
+
+describe('Mic cues', () => {
+  it('play their input through the media handle, go on air and stop like audio', async () => {
+    const m = make('mic', 'Guest', { input: 'in1', fadeIn: 0.5 })
+    setup([m])
+    rt.trigger(m, 'go')
+    await advance(10)
+    expect(started).toEqual(['Guest'])
+    expect(onAir).toEqual(['+Guest'])
+    rt.stop(rt.instances[0].iid, 0)
+    expect(onAir).toEqual(['+Guest', '-Guest!'])
+  })
+})

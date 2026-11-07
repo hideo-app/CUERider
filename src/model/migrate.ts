@@ -2,7 +2,7 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioInput, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
 import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type NameFn } from './factory'
 import { straightRoutes } from './matrix'
 import { uid } from '../utils/format'
@@ -155,6 +155,7 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   }
   settings.buses = buses
   fixPatches(settings, raw)
+  fixInputs(settings, raw, lists)
 
   const known = (v: unknown) => isBusId(v, settings)
   for (const l of lists) if (!known(l.bus)) l.bus = l.kind === 'cart' ? CART_BUS : QUEUE_BUS
@@ -166,6 +167,41 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   }
   for (const l of lists) fixCues(l.cues)
   if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !known(settings.videoBus)) settings.videoBus = 'auto'
+}
+
+/**
+ * Audio inputs: a list of { id, name, device, channels }; Mic cues on an input the show
+ * does not have lose it (they warn, see validate)
+ */
+function fixInputs(settings: ShowSettings, raw: Raw, lists: CueList[]) {
+  const ids = new Set<string>()
+  const inputs: AudioInput[] = []
+  if (Array.isArray(raw.inputs))
+    for (const i of raw.inputs)
+      if (isObj(i) && typeof i.id === 'string' && /^[\w-]+$/.test(i.id) && !ids.has(i.id)) {
+        ids.add(i.id)
+        const channels = Array.isArray(i.channels) ? i.channels.filter((c): c is number => Number.isInteger(c) && c >= 0 && c < 256).slice(0, MAX_OUTPUTS) : []
+        inputs.push({
+          id: i.id,
+          name: typeof i.name === 'string' ? i.name : '',
+          device: typeof i.device === 'string' ? i.device : '',
+          channels: channels.length ? channels : [0],
+          ...(i.enabled === false ? { enabled: false } : {}),
+        })
+      }
+  settings.inputs = inputs
+  const visit = (cues: Cue[]) => {
+    for (const c of cues) {
+      if (c.type === 'mic') {
+        if (!ids.has(c.input)) c.input = ''
+        const m = c as unknown as Raw
+        m.matrix = cleanMatrix(m.matrix)
+        m.outLevels = cleanLevels(m.outLevels)
+      }
+      if (isGroupCue(c)) visit(c.children)
+    }
+  }
+  for (const l of lists) visit(l.cues)
 }
 
 /** where buses played before audio patches existed (on the bus itself) */
