@@ -27,6 +27,7 @@ mod loudness;
 mod mediafiles;
 mod showfile;
 mod video;
+mod perf;
 
 /// WebView2 hides audio output device names until the page is granted microphone
 /// access. CueRider only needs the names (to pick the output), so grant it silently
@@ -159,6 +160,7 @@ pub fn run() {
       video::video_screen,
       video::video_hide,
       video::video_configure,
+      perf::perf_stats,
       video::video_ndi_runtime,
       video::obs_plugin::obs_plugin_status,
       video::obs_plugin::daw_index,

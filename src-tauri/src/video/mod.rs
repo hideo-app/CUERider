@@ -247,6 +247,84 @@ pub enum BusKind {
   Obs { width: u32, height: u32, fps: u32 },
 }
 
+// ------------------------------------------------------------------ load figures
+
+/// what one video bus did since it started (the Performance panel reads deltas)
+#[derive(Default)]
+pub struct BusStats {
+  pub frames: std::sync::atomic::AtomicU64,
+  pub draw_ns: std::sync::atomic::AtomicU64,
+  /// the slowest frame since the last read (µs)
+  pub peak_us: std::sync::atomic::AtomicU64,
+  /// frames that came much later than the usual pace
+  pub late: std::sync::atomic::AtomicU64,
+  pub layers: std::sync::atomic::AtomicU32,
+}
+
+static BUS_STATS: Mutex<Option<HashMap<String, Arc<BusStats>>>> = Mutex::new(None);
+
+pub fn bus_stats(id: &str) -> Arc<BusStats> {
+  BUS_STATS.lock().unwrap().get_or_insert_with(HashMap::new).entry(id.to_string()).or_default().clone()
+}
+
+pub fn drop_bus_stats(id: &str) {
+  if let Some(m) = BUS_STATS.lock().unwrap().as_mut() {
+    m.remove(id);
+  }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusPerf {
+  pub id: String,
+  pub kind: &'static str,
+  pub frames: u64,
+  pub draw_ns: u64,
+  pub peak_us: u64,
+  pub late: u64,
+  pub layers: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPerf {
+  pub buses: Vec<BusPerf>,
+  pub decoders: u32,
+  pub hardware_decoders: u32,
+}
+
+impl VideoOutput {
+  pub fn perf(&self) -> VideoPerf {
+    use std::sync::atomic::Ordering;
+    let buses = self.buses.lock().unwrap();
+    let stats = BUS_STATS.lock().unwrap();
+    let list = buses
+      .values()
+      .filter_map(|b| {
+        let s = stats.as_ref()?.get(&b.config.id)?;
+        Some(BusPerf {
+          id: b.config.id.clone(),
+          kind: match b.config.kind {
+            BusKind::Window => "window",
+            BusKind::Ndi { .. } => "ndi",
+            BusKind::Obs { .. } => "obs",
+          },
+          frames: s.frames.load(Ordering::Relaxed),
+          draw_ns: s.draw_ns.load(Ordering::Relaxed),
+          peak_us: s.peak_us.swap(0, Ordering::Relaxed),
+          late: s.late.load(Ordering::Relaxed),
+          layers: s.layers.load(Ordering::Relaxed),
+        })
+      })
+      .collect();
+    #[cfg(windows)]
+    let (decoders, hardware_decoders) = (decode::DECODERS.load(Ordering::Relaxed), decode::HW_DECODERS.load(Ordering::Relaxed));
+    #[cfg(not(windows))]
+    let (decoders, hardware_decoders) = (0, 0);
+    VideoPerf { buses: list, decoders, hardware_decoders }
+  }
+}
+
 /// the first output window, there before the UI says otherwise
 pub const FIRST_WINDOW: &str = "window";
 

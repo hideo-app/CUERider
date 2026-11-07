@@ -341,6 +341,10 @@ impl Voice {
       done += n;
     }
 
+    // out of decoded sound before the end: the decoder fell behind (a gap was heard)
+    if ran_out && self.splice.is_none() && !self.source.finished() {
+      super::perf::UNDERRUNS.fetch_add(1, Ordering::Relaxed);
+    }
     self.source.shared.read.store(self.src_read, Ordering::Relaxed);
     self.shared.elapsed.store((self.file_elapsed() / self.speed).to_bits(), Ordering::Relaxed);
     self.shared.level_db.store(gain_to_db(self.level.value()).to_bits(), Ordering::Relaxed);

@@ -95,6 +95,23 @@ impl Decoder {
   }
 }
 
+/// decoding threads alive, and those decoding on the GPU (Performance panel)
+pub static DECODERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static HW_DECODERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct Counted(&'static std::sync::atomic::AtomicU32);
+impl Counted {
+  fn new(c: &'static std::sync::atomic::AtomicU32) -> Counted {
+    c.fetch_add(1, Ordering::Relaxed);
+    Counted(c)
+  }
+}
+impl Drop for Counted {
+  fn drop(&mut self) {
+    self.0.fetch_sub(1, Ordering::Relaxed);
+  }
+}
+
 /// use the GPU's video decoder when there is one (Settings → Video)
 static HARDWARE: AtomicBool = AtomicBool::new(true);
 
@@ -439,7 +456,9 @@ impl Worker {
     if HARDWARE.load(Ordering::Relaxed) {
       self.hw = Hardware::new().map_err(|e| log::info!("video: no hardware decoding ({e})")).ok();
     }
+    let _alive = Counted::new(&DECODERS);
     let mut reader = Reader::open(path, self.hw.as_ref())?;
+    let _gpu = reader.hardware.then(|| Counted::new(&HW_DECODERS));
     let duration = unsafe {
       reader
         .r

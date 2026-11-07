@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keyLabel } from './utils/keyLabels'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { CircleAlert, CircleCheck, Info, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
+import { Activity, CircleAlert, CircleCheck, Info, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
 import type { Cue, CueType } from './types'
@@ -28,10 +28,13 @@ import RelinkDialog from './components/dialogs/RelinkDialog.vue'
 import CollectDialog from './components/dialogs/CollectDialog.vue'
 import AsRunDialog from './components/dialogs/AsRunDialog.vue'
 import ContextMenu from './components/ContextMenu.vue'
+import PerfPanel from './components/PerfPanel.vue'
 import { dialogRequest } from './utils/menus'
 
 const show = useShowStore()
 const transport = useTransportStore()
+/** the Performance panel (floating, not modal) */
+const perfOpen = ref(false)
 const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | 'asrun' | null>(null)
 // a right-click menu asks for one of these
 watch(dialogRequest, (d) => {
@@ -158,6 +161,9 @@ function handleHotkey(hk: string, repeat = false): boolean {
     }
     case 'Ctrl+L':
       dialog.value = 'asrun'
+      return true
+    case 'Ctrl+Shift+P':
+      perfOpen.value = !perfOpen.value
       return true
     case 'Ctrl+F':
       dialog.value = 'search'
@@ -431,6 +437,7 @@ onBeforeUnmount(() => {
         <template v-else><CircleCheck :size="15" /> <span class="lbl">{{ t('footer.noBroken') }}</span></template>
       </button>
       <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'"><ScrollText :size="15" /> <span class="lbl">{{ t('asrun.open') }}</span></button>
+      <button class="ghost" :class="{ on: perfOpen }" @click="perfOpen = !perfOpen" :title="t('perf.title') + ' (Ctrl+Shift+P)'"><Activity :size="15" /> <span class="lbl">{{ t('perf.open') }}</span></button>
       <button class="ghost reset" @click="resetWorkspace" :title="t('footer.resetTitle')"><RotateCcw :size="15" /> <span class="lbl">{{ t('footer.reset') }}</span></button>
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
@@ -445,6 +452,7 @@ onBeforeUnmount(() => {
     <CollectDialog v-if="dialog === 'collect'" @close="dialog = null" />
     <AsRunDialog v-if="dialog === 'asrun'" @close="dialog = null" />
     <ContextMenu />
+    <PerfPanel v-if="perfOpen" @close="perfOpen = false" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 

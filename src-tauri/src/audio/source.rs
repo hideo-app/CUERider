@@ -121,6 +121,7 @@ impl Source {
     let sh = shared.clone();
     let (p, spec) = (path.to_string(), spec.clone());
     let spawned = thread::Builder::new().name("cuerider-decode".into()).spawn(move || {
+      let _alive = super::perf::DecoderAlive::new();
       if let Err(e) = decode(&p, &spec, start, rate, tx, &sh) {
         *sh.error.lock().unwrap() = Some(e);
       }

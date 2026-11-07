@@ -887,6 +887,11 @@ struct Player {
   /// window / full screen choice for the next show
   screen: String,
   z: u64,
+  /// load figures for the Performance panel
+  stats: Arc<super::BusStats>,
+  last_frame: Option<Instant>,
+  /// usual time between frames (s), to spot late ones
+  pace: f64,
 }
 
 impl Player {
@@ -905,7 +910,8 @@ impl Player {
     if let Some(n) = ndi.as_mut() {
       n.open(&name);
     }
-    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0 };
+    let stats = super::bus_stats(&id);
+    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0, stats, last_frame: None, pace: 0.0 };
     p.report_ndi();
     // an NDI source is there as soon as it exists
     p.announce();
@@ -1014,6 +1020,7 @@ impl Player {
           Ok(m) => self.message(m),
           Err(TryRecvError::Empty) => break,
           Err(TryRecvError::Disconnected) => {
+            super::drop_bus_stats(&self.id);
             // the bus was removed
             if self.visible() {
               (self.emit)(FromOutput::Closed { target: self.target() });
@@ -1353,6 +1360,37 @@ impl Player {
 
   /// draw one frame (on `clear`); false without a device
   fn draw(&mut self, now: Instant, clear: [f32; 4]) -> bool {
+    let t0 = Instant::now();
+    let ok = self.compose(now, clear);
+    if ok {
+      self.count_frame(t0);
+    }
+    ok
+  }
+
+  /// frames, drawing time, frames much later than the usual pace
+  fn count_frame(&mut self, t0: Instant) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = &self.stats;
+    let took = t0.elapsed();
+    s.frames.fetch_add(1, Relaxed);
+    s.draw_ns.fetch_add(took.as_nanos() as u64, Relaxed);
+    s.peak_us.fetch_max(took.as_micros() as u64, Relaxed);
+    s.layers.store((self.layers.len() + self.texts.len()) as u32, Relaxed);
+    if let Some(last) = self.last_frame {
+      let gap = t0.saturating_duration_since(last).as_secs_f64();
+      if self.pace > 0.0 && gap > self.pace * 1.6 && gap < 1.0 {
+        s.late.fetch_add(1, Relaxed);
+      }
+      // a hidden window or a pause is not a pace
+      if gap < 0.25 {
+        self.pace = if self.pace == 0.0 { gap } else { self.pace * 0.98 + gap * 0.02 };
+      }
+    }
+    self.last_frame = Some(t0);
+  }
+
+  fn compose(&mut self, now: Instant, clear: [f32; 4]) -> bool {
     let (Some(gpu), Some(texts_r)) = (self.gpu.as_ref(), self.texts_r.as_ref()) else { return false };
     gpu.begin(clear);
     enum Item {

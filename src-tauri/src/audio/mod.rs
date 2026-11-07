@@ -10,6 +10,7 @@
 mod curves;
 pub(crate) mod mixer;
 pub(crate) mod plan;
+pub mod perf;
 mod source;
 
 use std::collections::HashMap;
@@ -166,6 +167,9 @@ pub struct DeviceStatus {
   /// callback → speaker, as reported by the driver
   pub latency_ms: f64,
   pub buses: Vec<String>,
+  /// the open stream (load figures: see perf), 0 = none
+  #[serde(skip)]
+  pub serial: u32,
 }
 
 #[derive(Serialize, Clone)]
@@ -296,6 +300,7 @@ fn start_virtual(serial: u32, shared: Arc<Shared>, mut sink: VirtualSink, buffer
     .name(format!("cuerider-audio-virtual-{serial}"))
     .spawn(move || {
       let mut mix = vec![0f32; VIRTUAL_BLOCK * 2];
+      let stats = perf::stream(serial);
       let start = Instant::now();
       let mut produced: u64 = 0;
       buffer.store(VIRTUAL_BLOCK as u32, Ordering::Relaxed);
@@ -306,12 +311,14 @@ fn start_virtual(serial: u32, shared: Arc<Shared>, mut sink: VirtualSink, buffer
           produced = due - VIRTUAL_BLOCK as u64;
         }
         while produced + VIRTUAL_BLOCK as u64 <= due {
+          let t0 = Instant::now();
           mix.fill(0.0);
           mix_buses(&shared, serial, &mut mix, 2, VIRTUAL_RATE, 0);
           for v in mix.iter_mut() {
             *v = v.clamp(-1.0, 1.0);
           }
           sink(&mix);
+          stats.record(t0.elapsed(), VIRTUAL_BLOCK, VIRTUAL_RATE);
           produced += VIRTUAL_BLOCK as u64;
         }
         thread::sleep(Duration::from_millis(2));
@@ -353,7 +360,9 @@ where
   let channels = config.channels as usize;
   let rate = config.sample_rate;
   let mut scratch = vec![0f32; 8192 * channels];
+  let stats = perf::stream(serial);
   let data = move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+    let t0 = Instant::now();
     let ts = info.timestamp();
     let lat = ts.playback.duration_since(&ts.callback).map_or(0, |d| d.as_micros() as u64);
     latency_us.store(lat, Ordering::Relaxed);
@@ -367,6 +376,7 @@ where
     for (o, s) in data.iter_mut().zip(mix.iter()) {
       *o = T::from_sample(s.clamp(-1.0, 1.0));
     }
+    stats.record(t0.elapsed(), data.len() / channels, rate);
   };
   let err = move |e: cpal::StreamError| {
     log::warn!("audio stream {serial}: {e}");
@@ -642,6 +652,7 @@ impl Control {
     }
     // streams nobody renders on are closed (after the buses left them)
     self.streams.retain(|s| used.contains(&s.serial));
+    perf::forget_except(&self.streams.iter().map(|s| s.serial).collect::<Vec<_>>());
     // no bus on ASIO any more: let the driver go (other programs can use the card)
     if !self.streams.iter().any(|s| is_asio_device(&s.resolved)) {
       self.asio_device = None;
@@ -679,6 +690,7 @@ impl Control {
           .filter(|(_, b)| b.stream.load(Ordering::Relaxed) == s.serial)
           .filter_map(|(i, _)| self.shared.name_of(i))
           .collect(),
+        serial: s.serial,
       })
       .collect();
     for (dev, e) in &self.errors {
@@ -695,6 +707,7 @@ impl Control {
         asked_rate: self.wanted_rate(dev),
         latency_ms: 0.0,
         buses: self.config.buses.iter().filter(|b| &b.device == dev).map(|b| b.bus.clone()).collect(),
+        serial: 0,
       });
     }
     *self.status.lock().unwrap() = out;
@@ -844,6 +857,33 @@ struct StatePayload {
   peaks: HashMap<String, [f32; 2]>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePerf {
+  pub device: String,
+  pub name: String,
+  pub host: String,
+  pub rate: u32,
+  pub buffer_frames: u32,
+  pub buses: Vec<String>,
+  pub calls: u64,
+  pub busy_ns: u64,
+  pub budget_ns: u64,
+  /// heaviest callback since the last read, as a share of its block
+  pub peak: f64,
+  pub late: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioPerf {
+  pub devices: Vec<DevicePerf>,
+  pub voices: usize,
+  pub prepared: usize,
+  pub underruns: u64,
+  pub decoders: u32,
+}
+
 pub struct AudioEngine {
   shared: Arc<Shared>,
   ctl: Mutex<mpsc::Sender<Ctl>>,
@@ -965,6 +1005,41 @@ impl AudioEngine {
   fn volume(&self, bus: &str, db: f32) -> Result<(), String> {
     let slot = self.shared.slot(bus)?;
     self.shared.buses[slot].send(Cmd::Volume(db))
+  }
+
+  /// load figures: each open stream, voices, gaps, decoders (Performance panel)
+  pub fn perf(&self) -> AudioPerf {
+    let devices = self
+      .status
+      .lock()
+      .unwrap()
+      .iter()
+      .filter(|d| d.ok && d.serial > 0)
+      .filter_map(|d| {
+        let s = perf::get(d.serial)?;
+        Some(DevicePerf {
+          device: d.device.clone(),
+          name: d.name.clone(),
+          host: d.host.clone(),
+          rate: d.rate,
+          buffer_frames: d.buffer_frames,
+          buses: d.buses.clone(),
+          calls: s.calls.load(Ordering::Relaxed),
+          busy_ns: s.busy_ns.load(Ordering::Relaxed),
+          budget_ns: s.budget_ns.load(Ordering::Relaxed),
+          peak: s.peak_permille.swap(0, Ordering::Relaxed) as f64 / 1000.0,
+          late: s.late.load(Ordering::Relaxed),
+        })
+      })
+      .collect();
+    let voices = self.voices.lock().unwrap().values().filter(|v| !v.gone).count();
+    AudioPerf {
+      devices,
+      voices,
+      prepared: self.prepared.lock().unwrap().1.len(),
+      underruns: perf::UNDERRUNS.load(Ordering::Relaxed),
+      decoders: perf::DECODERS.load(Ordering::Relaxed),
+    }
   }
 
   /// position and state of a playing voice: the clock a video picture follows
@@ -1194,6 +1269,14 @@ mod tests {
     assert!(s.len() > 48000 * 2 / 2, "{} samples", s.len());
     let loud = s.iter().filter(|v| v.abs() > 0.2).count();
     assert!(loud > 10_000, "{loud} loud samples");
+    drop(s);
+    // the Performance panel's figures for that stream
+    let p = engine.perf();
+    let d = p.devices.iter().find(|d| d.device == device).expect("stream figures");
+    assert!(d.calls >= 70, "{} callbacks", d.calls);
+    let load = d.busy_ns as f64 / d.budget_ns as f64;
+    assert!(load > 0.0 && load < 0.5, "load {load}");
+    assert!(d.late == 0, "{} late callbacks", d.late);
   }
 
   #[test]
