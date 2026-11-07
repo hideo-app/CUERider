@@ -5,9 +5,10 @@
 import { watch } from 'vue'
 import { isTauri, tauriInvoke as invoke } from '../platform'
 import type { Cue, CueList } from '../types'
-import { isGroupCue } from '../types'
+import { CART_BUS, QUEUE_BUS, isBusId, isGroupCue, patchOf } from '../types'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
+import { colorName, getCueProp, setCueProp, stepArgs, type Arg, type LiveChange, type PropContext } from './oscProps'
 
 type ShowStore = ReturnType<typeof useShowStore>
 type TransportStore = ReturnType<typeof useTransportStore>
@@ -21,24 +22,11 @@ interface OscIn {
 export const WORKSPACE_ID = 'cuerider-workspace'
 const VERSION = '5.0.0'
 
+/** properties OSC may set in Show mode too: levels and picture, ridden while on air */
+const LIVE_PROPS = new Set(['flagged', 'level', 'sliderLevel', 'pan', 'rate', 'opacity', 'translationX', 'translationY', 'scaleX', 'scaleY', 'rotation', 'rotationZ', 'rotateZ', 'layer'])
+
 const alwaysReply = new Set<string>()
 const authed = new Set<string>()
-
-const COLOR_NAMES: Record<string, string> = {
-  '#e5484d': 'red',
-  '#f76b15': 'orange',
-  '#ffc53d': 'yellow',
-  '#46a758': 'green',
-  '#12a594': 'teal',
-  '#0090ff': 'blue',
-  '#8e4ec6': 'purple',
-  '#d6409f': 'pink',
-  '#8d8d8d': 'grey',
-}
-
-function colorName(hex: string): string {
-  return COLOR_NAMES[hex] ?? 'none'
-}
 
 const QLAB_TYPES: Record<string, string> = { goto: 'GoTo', network: 'Network', devamp: 'Devamp' }
 
@@ -89,29 +77,38 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
     invoke('osc_reply', { conn: m.conn, address, json: JSON.stringify({ workspace_id: WORKSPACE_ID, address, status, data }) })
   }
 
-  function cueProp(c: Cue, prop: string, value: unknown): unknown {
-    const set = value !== undefined
+  /** the outputs of the bus a cue plays on, and a Mic cue's input channels (its matrix) */
+  function propContext(c: Cue): PropContext {
+    const s = show.show.settings
+    const list = show.listOfCue(c.id)
+    const own = 'bus' in c && c.bus !== 'auto' && c.bus !== 'embed' && isBusId(c.bus, s) ? c.bus : null
+    const bus = own ?? (list && isBusId(list.bus, s) ? list.bus : list?.kind === 'cart' ? CART_BUS : QUEUE_BUS)
+    const input = c.type === 'mic' ? s.inputs.find((i) => i.id === c.input) : undefined
+    return { outputs: patchOf(s, bus)?.outputs ?? 2, inputChannels: input?.channels.length ?? 1 }
+  }
+
+  /** a value set from outside reaches what the cue has on air at once (a very short fade) */
+  function playLive(c: Cue, live: LiveChange) {
+    if (live.geometry) transport.cueGeometryChanged(c)
+    const { geometry: _g, ...values } = live
+    if (!Object.keys(values).length || !transport.runtime.isRunning(c.id)) return
+    transport.runtime.fadeCue(c.id, { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ...values })
+  }
+
+  /**
+   * reads (no value) or sets a property; what the cue has on air follows. In Show mode only
+   * the values an operator rides live can be set (LIVE_PROPS): the rest of the list is locked
+   */
+  function cueProp(c: Cue, prop: string, args: Arg[]): unknown {
+    const ctx = propContext(c)
+    // live state and identity: read-only (arm / flag are not edits of the list)
     switch (prop) {
-      case 'name':
-        if (set && show.canEdit) c.name = String(value)
-        return c.name
-      case 'number':
-        if (set && show.canEdit) c.number = String(value)
-        return c.number
-      case 'notes':
-        if (set && show.canEdit) c.notes = String(value)
-        return c.notes
       case 'type':
         return qlabType(c)
       case 'uniqueID':
         return c.id
-      case 'colorName':
-        return colorName(c.color)
-      case 'flagged':
-        if (set) c.flagged = !!value
-        return c.flagged
       case 'armed':
-        if (set) show.armOverride[c.id] = !!value
+        if (args.length) show.armOverride[c.id] = !!args[0]
         return show.isArmed(c)
       case 'isRunning':
         return transport.runtime.isRunning(c.id)
@@ -119,19 +116,20 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
         return transport.runtime.running(c.id).some((i) => i.state === 'paused')
       case 'isLoaded':
         return transport.isLoaded(c.id)
-      case 'preWait':
-        if (set && show.canEdit) c.preWait = Number(value)
-        return c.preWait
-      case 'postWait':
-        if (set && show.canEdit) c.postWait = Number(value)
-        return c.postWait
       case 'actionElapsed':
         return transport.runtime.running(c.id)[0]?.elapsed ?? 0
       case 'duration':
-        return transport.runtime.running(c.id)[0]?.duration ?? ('fileDuration' in c ? c.fileDuration : 'duration' in c ? c.duration : 0)
-      default:
-        return undefined
+        if (!args.length) return transport.runtime.running(c.id)[0]?.duration ?? ('fileDuration' in c ? c.fileDuration : 'duration' in c ? c.duration : 0)
     }
+    // level and sliderLevel take slot arguments when read
+    const reading = prop === 'level' ? args.length === 0 || args.length === 2 : prop === 'sliderLevel' ? args.length <= 1 : args.length === 0
+    if (reading) return getCueProp(c, prop, args, ctx)
+    // Show mode: only what an operator rides on air (and the flag)
+    if (!show.canEdit && !LIVE_PROPS.has(prop)) return undefined
+    const live = setCueProp(c, prop, args, ctx)
+    if (!live) return undefined
+    playLive(c, live)
+    return getCueProp(c, prop, prop === 'level' && args.length >= 3 ? args.slice(0, 2) : prop === 'sliderLevel' ? args.slice(0, 1) : [], ctx)
   }
 
   function cueAction(c: Cue, action: string): boolean {
@@ -286,9 +284,16 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
           } catch {
             /* ignore */
           }
-          return answer(Object.fromEntries(keys.map((k) => [k, cueProp(targets[0], k, undefined)])))
+          return answer(Object.fromEntries(keys.map((k) => [k, cueProp(targets[0], k, [])])))
         }
-        const v = cueProp(targets[0], what, arg === undefined || arg === null ? undefined : arg)
+        // QLab: a set goes to every cue the address names; the reply is the first one's value
+        const step = parts[3] === '+' || parts[3] === '-' ? parts[3] : null
+        let v: unknown
+        for (const c of targets) {
+          const args = step ? stepArgs(c, what, step, m.args, propContext(c)) : m.args
+          const r = args ? cueProp(c, what, args) : undefined
+          if (c === targets[0]) v = r
+        }
         if (v === undefined) return reply(m, m.address, null, 'error')
         return answer(v)
       }

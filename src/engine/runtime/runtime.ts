@@ -915,6 +915,11 @@ export class Runtime {
     for (const i of this.instances.filter((x) => x.cueId === cueId)) this.stop(i.iid, fade)
   }
 
+  /** a fade on what a cue has on air (not what is already stopping): a value set from outside */
+  fadeCue(cueId: string, spec: FadeSpec) {
+    for (const i of this.instances.filter((x) => x.cueId === cueId && x.state !== 'stopping')) this.applyFade(i.iid, spec)
+  }
+
   /** pause all running instances of a cue */
   pauseCue(cueId: string) {
     for (const i of this.running(cueId)) this.pause(i.iid)
