@@ -24,6 +24,8 @@ export interface Issue {
     | 'warn.sysexBad'
     | 'warn.noInput'
     | 'warn.clapWeb'
+    | 'warn.webPending'
+    | 'warn.webMissing'
   params?: Record<string, string | number>
 }
 
@@ -38,7 +40,11 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
   if (c.number && (numberCount.get(c.number) ?? 0) > 1) out.push({ key: 'warn.duplicateNumber', params: { n: c.number } })
 
   if (isMediaCue(c)) {
-    if (!c.file) out.push({ key: 'warn.noFile' })
+    const web = c.webSource
+    // from a web page: the file comes (back) from there, unless it was a story
+    if (!c.file && web) out.push({ key: 'warn.webPending', params: { url: web.url } })
+    else if (!c.file) out.push({ key: 'warn.noFile' })
+    else if (ctx.missingFiles.has(c.file) && web && !web.ephemeral) out.push({ key: 'warn.webMissing', params: { url: web.url } })
     else if (ctx.missingFiles.has(c.file)) out.push({ key: 'warn.fileMissing', params: { file: c.fileName } })
     const end = mediaEnd(c)
     if (c.slices.some((s) => s.time <= c.startAt || (end > 0 && s.time >= end))) out.push({ key: 'warn.badSlices' })

@@ -130,6 +130,14 @@ export async function writeShowAt(path: string, json: string): Promise<void> {
   await tauriInvoke('save_show', { path, json })
 }
 
+/** one file of the computer (desktop), e.g. a program or a cookies file */
+export async function pickFile(filters: { name: string; extensions: string[] }[] = []): Promise<string | null> {
+  if (!isTauri) return null
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const res = await open({ multiple: false, filters })
+  return typeof res === 'string' ? res : null
+}
+
 export async function pickFolder(): Promise<string | null> {
   if (!isTauri) return null
   const { open } = await import('@tauri-apps/plugin-dialog')

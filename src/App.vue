@@ -29,6 +29,8 @@ import SearchPalette from './components/dialogs/SearchPalette.vue'
 import RelinkDialog from './components/dialogs/RelinkDialog.vue'
 import CollectDialog from './components/dialogs/CollectDialog.vue'
 import AsRunDialog from './components/dialogs/AsRunDialog.vue'
+import WebImportDialog from './components/dialogs/WebImportDialog.vue'
+import { isOnlyUrls, startWebMedia, webMedia } from './engine/webMedia'
 import ContextMenu from './components/ContextMenu.vue'
 import PerfPanel from './components/PerfPanel.vue'
 import { dialogRequest } from './utils/menus'
@@ -45,6 +47,8 @@ watch(dialogRequest, (d) => {
   dialogRequest.value = null
 })
 const dropping = ref(false)
+/** where Settings opens (the link import asks for its own part) */
+const settingsAt = ref<'web' | undefined>()
 const inspectorOpen = ref(true)
 
 // ---------- narrow window (e.g. a third of the screen): everything in one column ----------
@@ -295,7 +299,10 @@ const onCut = (e: ClipboardEvent) => onCopy(e, true)
 
 function onPaste(e: ClipboardEvent) {
   if (!cueClipboardEvent(e)) return
-  show.paste(e.clipboardData?.getData('text/plain') ?? '')
+  const text = e.clipboardData?.getData('text/plain') ?? ''
+  // links of web pages (YouTube, Instagram, TikTok…): offered for import as cues
+  if (show.canEdit && isOnlyUrls(text)) webMedia.dialog = { text }
+  else show.paste(text)
   e.preventDefault()
 }
 
@@ -366,6 +373,7 @@ onMounted(async () => {
   startMidi(show, transport)
   startWallClock(show, transport)
   startTimecode(show, transport)
+  startWebMedia(show)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keyup', onKeyup)
   narrowQuery.addEventListener('change', onNarrowChange)
@@ -448,7 +456,7 @@ onBeforeUnmount(() => {
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
     </footer>
 
-    <SettingsDialog v-if="dialog === 'settings'" @close="dialog = null" @open="(d) => (dialog = d)" />
+    <SettingsDialog v-if="dialog === 'settings'" :open-at="settingsAt" @close="(dialog = null), (settingsAt = undefined)" @open="(d) => ((settingsAt = undefined), (dialog = d))" />
     <RenumberDialog v-if="dialog === 'renumber'" @close="dialog = null" />
     <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" @relink="dialog = 'relink'" />
     <LoadToTimeDialog v-if="dialog === 'loadTime'" @close="dialog = null" />
@@ -458,6 +466,7 @@ onBeforeUnmount(() => {
     <RelinkDialog v-if="dialog === 'relink'" @close="dialog = null" />
     <CollectDialog v-if="dialog === 'collect'" @close="dialog = null" />
     <AsRunDialog v-if="dialog === 'asrun'" @close="dialog = null" />
+    <WebImportDialog v-if="webMedia.dialog" @close="webMedia.dialog = null" @settings="(webMedia.dialog = null), (settingsAt = 'web'), (dialog = 'settings')" />
     <ContextMenu />
     <PerfPanel v-if="perfOpen" @close="perfOpen = false" />
 

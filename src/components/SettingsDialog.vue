@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ChevronRight, Plus, Star, Trash2, X } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import type { CueType } from '../types'
@@ -12,6 +12,7 @@ import TimeInput from './TimeInput.vue'
 import DevicePicker from './DevicePicker.vue'
 import Modal from './dialogs/Modal.vue'
 import EffectsChain from './EffectsChain.vue'
+import WebMediaSettings from './WebMediaSettings.vue'
 import { fx, scanPlugins, setExtraPaths } from '../engine/effects'
 import { exportPresets, importPresets } from '../engine/fxPresets'
 import { openTextFile, saveTextFile } from '../platform'
@@ -30,6 +31,8 @@ import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
 const emit = defineEmits<{ close: []; open: [dialog: 'relink' | 'collect'] }>()
+/** 'web': opened from the link import, on Files → Media from the web */
+const props = defineProps<{ openAt?: 'web' }>()
 const show = useShowStore()
 /** "Test": middle C on channel 1 for half a second on the default MIDI output */
 async function testMidiOut() {
@@ -402,6 +405,13 @@ function loadOpen(): Section[] {
   return ['audio']
 }
 const openSections = ref(new Set<Section>(loadOpen()))
+// asked for a place: its section open (not remembered), scrolled to it
+if (props.openAt === 'web') openSections.value.add('files')
+onMounted(async () => {
+  if (!props.openAt) return
+  await nextTick()
+  document.querySelector(`[data-anchor="${props.openAt}"]`)?.scrollIntoView({ block: 'start' })
+})
 function onToggle(sec: Section, e: Event) {
   const isOpen = (e.target as HTMLDetailsElement).open
   if (isOpen === openSections.value.has(sec)) return
@@ -936,7 +946,7 @@ function onToggle(sec: Section, e: Event) {
         </div>
         <button @click="openBackups">{{ t('settings.openBackups') }}</button>
         </div>
-
+        <WebMediaSettings />
       </details>
 
       <p class="muted small footer-note">

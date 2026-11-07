@@ -4,7 +4,8 @@ import { computed, ref } from 'vue'
 import { useShowStore } from '../../stores/show'
 import { copyMedia, openFolder, pickFolder, writeShowAt } from '../../platform'
 import { basename, isLocalPath, resolveFrom, uniqueName } from '../../model/paths'
-import { hasFile } from '../../types'
+import { hasFile, isMediaCue } from '../../types'
+import { downloadedName } from '../../engine/webMedia'
 import { t } from '../../i18n'
 import Modal from './Modal.vue'
 
@@ -14,6 +15,9 @@ const show = useShowStore()
 const files = [...new Set(show.allCues.filter(hasFile).map((c) => c.file).filter(Boolean).filter(isLocalPath))]
 const missing = files.filter((f) => show.missingFiles.has(f))
 const toCopy = files.filter((f) => !show.missingFiles.has(f))
+/** files downloaded from web pages are named by the site's id in the cache: collected under their title */
+const nameOf = new Map<string, string>()
+for (const c of show.allCues) if (isMediaCue(c) && c.webSource?.title && c.file) nameOf.set(c.file, downloadedName({ title: c.webSource.title, id: c.webSource.id, path: c.file }))
 
 /** a name that is valid as a folder / file name on every OS */
 const safeName = (show.show.name || 'show').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim() || 'show'
@@ -37,7 +41,7 @@ async function start() {
   const taken = new Set<string>()
   const map = new Map<string, string>()
   const jobs = toCopy.map((from) => {
-    const to = resolveFrom(media, uniqueName(basename(from), taken))
+    const to = resolveFrom(media, uniqueName(nameOf.get(from) ?? basename(from), taken))
     map.set(from, to)
     return { from, to }
   })

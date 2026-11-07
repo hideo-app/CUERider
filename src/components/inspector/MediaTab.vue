@@ -8,7 +8,8 @@ import { useShowStore } from '../../stores/show'
 import { isWebTarget } from '../../types'
 import { TRANSITION_MODES, transitionLabel, useTransportStore } from '../../stores/transport'
 import { formatDb, formatTime, isImageFile } from '../../utils/format'
-import { pickMediaFiles } from '../../platform'
+import { isTauri, pickMediaFiles } from '../../platform'
+import { cancel, failureOf, fetchFor, jobFor, kindOf, webMedia } from '../../engine/webMedia'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import Waveform from '../Waveform.vue'
@@ -81,7 +82,19 @@ watch(
 
 async function replaceFile() {
   const [f] = await pickMediaFiles(props.cue.type, false)
-  if (f) show.setCueFile(props.cue, f)
+  if (!f) return
+  // a file of the computer: no longer the web page's
+  delete props.cue.webSource
+  show.setCueFile(props.cue, f)
+}
+
+// ---------- downloaded from a web page ----------
+const web = computed(() => props.cue.webSource)
+const job = computed(() => (web.value ? jobFor(web.value.url, kindOf(props.cue)) : undefined))
+const webError = computed(() => failureOf(props.cue))
+const webMissing = computed(() => !!web.value && (!props.cue.file || show.missingFiles.has(props.cue.file)))
+function fromLink() {
+  webMedia.dialog = { text: web.value?.url ?? '', cueId: props.cue.id }
 }
 
 
@@ -103,7 +116,21 @@ function sortSlices() {
       <div class="file-row">
         <div class="file-name" :title="cue.file">{{ cue.fileName || t('insp.noFile') }}</div>
         <button @click="replaceFile">{{ t('common.choose') }}</button>
+        <button v-if="isTauri" @click="fromLink" :title="t('web.fromLinkHint')">{{ t('web.fromLink') }}</button>
       </div>
+      <div v-if="web" class="web-row small">
+        <span class="muted">{{ web.site || t('web.page') }}</span>
+        <span class="web-url" :title="web.url">{{ web.title || web.url }}</span>
+        <template v-if="job">
+          <span class="mono">{{ job.state === 'queued' ? t('web.queued') : t('web.downloading', { p: job.percent.toFixed(0) }) }}</span>
+          <button @click="cancel(job)">{{ t('common.cancel') }}</button>
+        </template>
+        <template v-else>
+          <span v-if="web.ephemeral" class="warn" :title="t('web.ephemeralHint')">{{ t('web.ephemeralTag') }}</span>
+          <button v-if="webMissing || webError" @click="fetchFor(show, cue)">{{ t('web.downloadAgain') }}</button>
+        </template>
+      </div>
+      <div v-if="web && webError && !job" class="warn small web-error">{{ webError }}</div>
       <div v-if="still" class="insp-grid">
         <label>{{ t('insp.stillDuration') }}</label>
         <div class="inline"><TimeInput v-model="cue.endAt" /><span class="muted small">{{ t('insp.stillDurationHint') }}</span></div>
@@ -332,5 +359,26 @@ function sortSlices() {
 }
 .slices input[type='number'] {
   width: 70px;
+}
+.web-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -2px 0 8px;
+}
+.web-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.web-row .warn,
+.web-error {
+  color: var(--warn);
+}
+.web-error {
+  margin: -4px 0 8px;
+  overflow-wrap: anywhere;
 }
 </style>

@@ -28,6 +28,7 @@ mod mediafiles;
 mod showfile;
 mod video;
 mod perf;
+mod webmedia;
 
 /// WebView2 hides audio output device names until the page is granted microphone
 /// access. CueRider only needs the names (to pick the output), so grant it silently
@@ -79,6 +80,7 @@ pub fn run() {
       app.manage(obs::ObsServer { port });
       app.manage(osc::OscState::default());
       app.manage(CloseGuard::default());
+      app.manage(webmedia::WebMediaState::default());
       // virtual audio devices: a bus can play into a web output's pages or the OBS plugin
       audio::set_virtual_devices(Box::new(|id: &str| -> Option<audio::VirtualSink> {
         if let Some(out) = id.strip_prefix("web:") {
@@ -145,6 +147,14 @@ pub fn run() {
       mediafiles::find_files,
       mediafiles::copy_media,
       mediafiles::open_folder,
+      webmedia::webmedia_tools,
+      webmedia::webmedia_default_dir,
+      webmedia::webmedia_touch,
+      webmedia::webmedia_info,
+      webmedia::webmedia_cleanup,
+      webmedia::webmedia_lookup,
+      webmedia::webmedia_download,
+      webmedia::webmedia_cancel,
       asrun::asrun_append,
       asrun::asrun_read,
       asrun::asrun_days,

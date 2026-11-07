@@ -16,6 +16,7 @@ const OWN = new Set([
   'file',
   'fileName',
   'fileRel',
+  'webSource',
   'fileDuration',
   'fileChannels',
   'loudness',

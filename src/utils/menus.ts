@@ -13,6 +13,7 @@ import {
   FileAudio,
   FolderOpen,
   Group,
+  Link,
   ListOrdered,
   LocateFixed,
   Pause,
@@ -31,6 +32,7 @@ import { useShowStore, cueTypeLabel } from '../stores/show'
 import { useTransportStore, type RunningCue } from '../stores/transport'
 import { isMediaCue, type Cue, type CueList, type CueType } from '../types'
 import { pickMediaFiles } from '../platform'
+import { webMedia } from '../engine/webMedia'
 import { hotkeyLabel } from './keyLabels'
 import { t } from '../i18n'
 import type { MenuEntry } from './contextMenu'
@@ -109,6 +111,7 @@ export function listMenu(): MenuEntry[] {
     'sep',
     { section: t('ctx.newCue') },
     ...NEW_TYPES.map((n) => ({ label: cueTypeLabel(n.type), icon: Plus, shortcut: n.key ? k(n.key) : undefined, action: () => void show.newCueOfType(n.type) })),
+    { label: t('web.menu'), icon: Link, action: () => (webMedia.dialog = { text: '' }) },
     'sep',
     { label: t('ctx.renumber'), icon: ListOrdered, shortcut: k('Ctrl+R'), disabled: !show.cues.length, action: () => (dialogRequest.value = 'renumber') },
   ]
@@ -133,6 +136,8 @@ export function cartMenu(list: CueList, cell: { r: number; c: number; cue?: Cue 
           show.selectedIds = added.map((c) => c.id)
         },
       },
+      // web links from this slot on
+      { label: t('web.menu'), icon: Link, action: () => (webMedia.dialog = { text: '', cart: { listId: list.id, at: { r: cell.r, c: cell.c } } }) },
       { label: t('clip.paste'), icon: ClipboardPaste, shortcut: k('Ctrl+V'), disabled: !show.clipboard.length, action: () => show.paste() },
     ]
   }

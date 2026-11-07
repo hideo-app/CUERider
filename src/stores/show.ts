@@ -548,6 +548,36 @@ export const useShowStore = defineStore('show', () => {
     }
   }
 
+  /**
+   * new audio/video cues for web pages (YouTube, Instagram, TikTok…): placed now with their
+   * link and no file yet; engine/webMedia downloads the files and sets them. `cart`: into
+   * that cart from that slot on (a slot's menu, also the docked cart), else where new cues go
+   */
+  function addWebCues(urls: string[], type: 'audio' | 'video', cart?: { listId: string; at: { r: number; c: number } }): MediaCue[] {
+    if (!canEdit.value) return []
+    const into = cart ? lists.value.find((l) => l.id === cart.listId && l.kind === 'cart') : undefined
+    if (cart && !into) return []
+    const used = usedNumbers()
+    const added: MediaCue[] = []
+    for (const [i, url] of urls.entries()) {
+      const cue = withCueDefaults(createCue(type, into || isCart.value ? nextFreeNumber(used) : numberAfter(insertionPoint().afterId, undefined, used), defaultCueName)) as MediaCue
+      if (cue.number) used.add(cue.number)
+      cue.webSource = { url, site: '', id: '', title: '' }
+      cue.name = url.replace(/^https?:\/\/(www\.)?/i, '')
+      if (into) {
+        cue.cartPos = i === 0 && cart ? cart.at : firstFreeCell(into)
+        cue.continueMode = 'none'
+        into.cues.push(cue)
+      } else placeNew(cue)
+      added.push(cue)
+    }
+    if (added.length) {
+      selectedIds.value = added.map((c) => c.id)
+      if (!into && !activeList.value.playheadId && !isCart.value) activeList.value.playheadId = added[0].id
+    }
+    return added
+  }
+
   async function setCueFile(cue: MediaCue, f: PickedFile) {
     cue.file = f.file
     cue.fileName = f.name
@@ -1341,6 +1371,7 @@ export const useShowStore = defineStore('show', () => {
     addMediaToCart,
     newCueOfType,
     setCueFile,
+    addWebCues,
     removeCue,
     deleteSelected,
     duplicateSelected,

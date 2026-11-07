@@ -16,6 +16,8 @@ export interface AsRunStart {
   type: CueType
   file: string
   fileName: string
+  /** the web page a downloaded file came from */
+  source?: string
   list: string
   show: string
 }
@@ -106,7 +108,8 @@ function csvCell(v: string): string {
 
 /**
  * CSV for spreadsheets: ";" separated (opens in Excel with Italian settings), UTF-8 with
- * BOM. Columns: date, start, end, duration, number, name, file, type, list, show, outcome.
+ * BOM. Columns: date, start, end, duration, number, name, file, type, list, show, outcome,
+ * source (the web page of a downloaded file).
  */
 export function toCsv(rows: AsRunRow[], l: CsvLabels): string {
   const lines = [l.headers.map(csvCell).join(';')]
@@ -124,6 +127,7 @@ export function toCsv(rows: AsRunRow[], l: CsvLabels): string {
         r.list,
         r.show,
         r.how === 'end' ? l.ended : r.how === 'stop' ? l.stopped : l.open,
+        r.source ?? '',
       ]
         .map(csvCell)
         .join(';'),

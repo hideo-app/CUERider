@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { ChevronDown, Plus } from 'lucide-vue-next'
+import { ChevronDown, Link, Plus } from 'lucide-vue-next'
+import { webMedia } from '../engine/webMedia'
 import type { CueType } from '../types'
 import { cueTypeLabel } from '../stores/show'
 import CueTypeIcon from './CueTypeIcon.vue'
@@ -37,6 +38,12 @@ const SECTIONS: { title: MessageKey; items: { type: CueType; key?: string }[] }[
 function pick(type: CueType) {
   open.value = false
   emit('pick', type)
+}
+
+/** audio / video from a web page (YouTube, Instagram, TikTok…) */
+function fromLink() {
+  open.value = false
+  webMedia.dialog = { text: '' }
 }
 
 function outside(e: MouseEvent) {
@@ -77,6 +84,10 @@ onBeforeUnmount(() => {
           <span class="ico"><CueTypeIcon :type="it.type" /></span>
           <span class="lbl">{{ cueTypeLabel(it.type) }}</span>
           <kbd v-if="it.key">Ctrl+{{ it.key }}</kbd>
+        </button>
+        <button v-if="sec.title === 'menu.media'" class="item" role="menuitem" @click="fromLink">
+          <span class="ico"><Link :size="13" /></span>
+          <span class="lbl">{{ t('web.menu') }}</span>
         </button>
       </template>
     </div>

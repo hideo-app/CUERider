@@ -366,6 +366,7 @@ export const useTransportStore = defineStore('transport', () => {
         type: cue.type,
         file: media ? cue.file : '',
         fileName: media ? cue.fileName : cue.type === 'text' ? cue.text.split(/\r?\n/)[0] : '',
+        ...(media && cue.webSource ? { source: cue.webSource.url } : {}),
         list: showStore.listOfCue(cue.id)?.name ?? '',
         show: showStore.show.name,
       })

@@ -352,6 +352,22 @@ export interface EnvelopePoint {
   db: number
 }
 
+/**
+ * the web page a media file was downloaded from (YouTube, Instagram, TikTok… with yt-dlp):
+ * the file lives in the download cache and comes back from here when it is missing
+ */
+export interface WebSource {
+  /** the page's link */
+  url: string
+  /** yt-dlp extractor: Youtube, Instagram, TikTok… */
+  site: string
+  /** the content's id on that site */
+  id: string
+  title: string
+  /** gone from the site after a while (stories): cannot be downloaded again */
+  ephemeral?: boolean
+}
+
 export interface MediaCueFields {
   /** absolute path (desktop) or blob:/http URL (browser) */
   file: string
@@ -380,6 +396,8 @@ export interface MediaCueFields {
    * and its media move together (another PC, a USB stick) the media are found again
    */
   fileRel?: string
+  /** downloaded from a web page (see WebSource) */
+  webSource?: WebSource
   /**
    * integrated loudness (EBU R128) and sample peak of the trimmed part, measured by the
    * desktop app; `key` = file|startAt|endAt it was measured for (stale when they change)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dayKey, formatDuration, localIso, parseDay, toCsv, type AsRunRecord } from './asrun'
+import { dayKey, formatDuration, localIso, parseDay, toCsv, type AsRunRecord, type AsRunStart } from './asrun'
 
 const start = (id: string, t: string, name = id): AsRunRecord => ({
   k: 'start',
@@ -54,6 +54,9 @@ describe('as-run log', () => {
     const csv = toCsv(rows, labels)
     expect(csv.startsWith('\uFEFFDate;Start;')).toBe(true)
     const row = csv.split('\r\n')[1]
-    expect(row).toBe('2026-11-06;12:00:00;12:00:30;0:30;1;"Theme; ""GR""";"Theme; ""GR"".wav";Audio;Main;GR;stopped')
+    expect(row).toBe('2026-11-06;12:00:00;12:00:30;0:30;1;"Theme; ""GR""";"Theme; ""GR"".wav";Audio;Main;GR;stopped;')
+    // a downloaded file: the page it came from, last
+    const web = toCsv(parseDay(lines({ ...(start('w', '2026-11-06T12:01:00.000+01:00', 'Clip') as AsRunStart), source: 'https://youtu.be/x' })), labels)
+    expect(web.split('\r\n')[1].endsWith(';on air;https://youtu.be/x')).toBe(true)
   })
 })
