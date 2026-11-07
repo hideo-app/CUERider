@@ -59,3 +59,17 @@ describe('MSC and SysEx', () => {
     expect(midiCueBytes({ kind: 'file', channel: 1, data1: 0, data2: 0 })).toEqual([])
   })
 })
+
+import { mscForUs, parseMsc } from './midi'
+
+describe('MSC in', () => {
+  it('reads what mscBytes writes, and who it is for', () => {
+    const m = parseMsc(mscBytes({ device: 3, format: 0x10, command: 0x01, q: '12.5', list: '2', path: '' }))
+    expect(m).toEqual({ device: 3, format: 0x10, command: 1, q: '12.5', list: '2', path: '' })
+    expect(parseMsc([0xf0, 0x7e, 1, 2, 3, 4, 0xf7])).toBeNull()
+    expect(mscForUs(m!, 3)).toBe(true)
+    expect(mscForUs(m!, 4)).toBe(false)
+    expect(mscForUs({ ...m!, device: 127 }, 4)).toBe(true)
+    expect(mscForUs(m!, 127)).toBe(true)
+  })
+})

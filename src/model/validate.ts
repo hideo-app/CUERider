@@ -73,6 +73,7 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
   if (isMediaCue(c) && c.effects?.some((s) => s.kind === 'clap') && (/^(https?|blob):/i.test(c.file) || (c.preservePitch && (c.rate || 1) !== 1)))
     out.push({ key: 'warn.clapWeb' })
   if (c.type === 'midi' && c.kind === 'file' && !c.file) out.push({ key: 'warn.midiNoFile' })
+  else if (c.type === 'midi' && c.kind === 'file' && ctx.missingFiles.has(c.file)) out.push({ key: 'warn.fileMissing', params: { file: c.fileName } })
   if (c.type === 'midi' && c.kind === 'sysex' && !/^\s*f0[\s,]/i.test(c.sysex + ' ')) out.push({ key: 'warn.sysexBad' })
   if (c.type === 'network' && (c.protocol === 'osc' ? !c.host || !c.address : c.protocol === 'udp' ? !c.host || !c.text : !/^https?:\/\/.+/.test(c.url))) out.push({ key: 'warn.networkIncomplete' })
   return out

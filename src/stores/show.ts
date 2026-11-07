@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
-import { busIds, CART_BUS, FIXED_BUSES, hasTarget, isBusId, isGroupCue, isMediaCue, isWebTarget, MAX_BUSES, QUEUE_BUS, WINDOW_TARGET, type OutputKind } from '../types'
+import { busIds, CART_BUS, FIXED_BUSES, hasFile, hasTarget, isBusId, isGroupCue, isMediaCue, isWebTarget, MAX_BUSES, QUEUE_BUS, WINDOW_TARGET, type OutputKind } from '../types'
 import { baseName, isImageFile, isVideoFile, uid } from '../utils/format'
 import {
   askSaveChanges,
@@ -890,7 +890,7 @@ export const useShowStore = defineStore('show', () => {
 
   /** re-check media files on disk (desktop app): when files change and every 30 s */
   async function refreshMissingFiles() {
-    const paths = [...new Set(allCues.value.filter(isMediaCue).map((c) => c.file))]
+    const paths = [...new Set(allCues.value.filter(hasFile).map((c) => c.file))]
     try {
       const missing = await checkMissing(paths)
       if ([...missing].join() !== [...missingFiles.value].join()) missingFiles.value = missing
@@ -898,7 +898,7 @@ export const useShowStore = defineStore('show', () => {
       /* ignore */
     }
   }
-  watch(() => allCues.value.filter(isMediaCue).map((c) => c.file).join('|'), refreshMissingFiles)
+  watch(() => allCues.value.filter(hasFile).map((c) => c.file).join('|'), refreshMissingFiles)
   setInterval(refreshMissingFiles, 30000)
 
   // ---------- undo / redo ----------
@@ -940,7 +940,7 @@ export const useShowStore = defineStore('show', () => {
     const dir = path && isTauri ? dirname(path) : ''
     for (const l of copy.lists)
       tree.walk(l.cues, (c) => {
-        if (!isMediaCue(c)) return
+        if (!hasFile(c)) return
         const moved = replace?.get(c.file)
         if (moved) c.file = moved
         const rel = dir && isLocalPath(c.file) ? relativeTo(dir, c.file) : null
@@ -955,7 +955,7 @@ export const useShowStore = defineStore('show', () => {
    * (same relative place) are picked up from there
    */
   async function relocateMedia(showPath: string | null) {
-    const media = allCues.value.filter(isMediaCue)
+    const media = allCues.value.filter(hasFile)
     const withRel = media.filter((c) => c.fileRel)
     const wasClean = !dirty.value
     const candidates =
@@ -1079,7 +1079,7 @@ export const useShowStore = defineStore('show', () => {
   function relinkFiles(map: Map<string, string>): number {
     let n = 0
     for (const c of allCues.value)
-      if (isMediaCue(c)) {
+      if (hasFile(c)) {
         const to = map.get(c.file)
         if (to && to !== c.file) {
           c.file = to

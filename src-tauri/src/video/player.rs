@@ -1833,4 +1833,47 @@ mod obs_tests {
     assert!(b > 200 && g < 60 && r < 60 && a == 255, "centre pixel {:?}", (b, g, r, a));
     assert!(events.lock().unwrap().iter().any(|e| matches!(e, FromOutput::Ready { .. })));
   }
+
+  /// a still picture on a real output (OBS shared frames: no window needed), and a file
+  /// that is no picture reported as an error
+  #[test]
+  #[ignore]
+  fn shows_a_still_picture() {
+    // 2 × 2 pixels, 24-bit BMP, all red (rows padded to 4 bytes)
+    let mut bmp = Vec::new();
+    let pixels: Vec<u8> = [0u8, 0, 255, 0, 0, 255, 0, 0].repeat(2);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(54 + pixels.len() as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0, 0, 0, 0]);
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&2i32.to_le_bytes());
+    bmp.extend_from_slice(&2i32.to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 24]);
+    bmp.extend_from_slice(&pixels);
+    let file = std::env::temp_dir().join("cuerider-still.bmp");
+    std::fs::write(&file, &bmp).unwrap();
+    let bad = std::env::temp_dir().join("cuerider-not-a-picture.png");
+    std::fs::write(&bad, b"nothing").unwrap();
+
+    let id = format!("still-test-{}", std::process::id());
+    obs_share::publish_index(&[(id.clone(), "Test".into())]);
+    let events: Arc<Mutex<Vec<FromOutput>>> = Arc::default();
+    let ev = events.clone();
+    let tx = start(Kind::Obs { width: 640, height: 360, fps: 30 }, id.clone(), "Test".into(), Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(|_| None)).expect("obs bus");
+    thread::sleep(Duration::from_millis(300));
+    let msg = |iid: &str, f: &std::path::Path| format!(r#"{{"t":"image","target":"{id}","iid":"{iid}","file":{},"fit":"fill","fadeIn":0,"opacity":1}}"#, serde_json::to_string(&f.to_string_lossy()).unwrap());
+    tx.send(Msg::Post(serde_json::from_str(&msg("p1", &file)).unwrap())).unwrap();
+    tx.send(Msg::Post(serde_json::from_str(&msg("p2", &bad)).unwrap())).unwrap();
+    thread::sleep(Duration::from_millis(800));
+    let (_, _, px) = read_like_obs(&id).expect("frame");
+    let mid = ((180 * 640 + 320) * 4) as usize;
+    let (b, g, r, a) = (px[mid], px[mid + 1], px[mid + 2], px[mid + 3]);
+    assert!(r > 200 && g < 60 && b < 60 && a == 255, "centre pixel {:?}", (b, g, r, a));
+    let ev = events.lock().unwrap();
+    assert!(ev.iter().any(|e| matches!(e, FromOutput::Error { iid, .. } if iid == "p2")), "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, FromOutput::Error { iid, .. } if iid == "p1")), "{ev:?}");
+  }
 }

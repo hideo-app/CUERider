@@ -166,6 +166,83 @@ pub fn describe(m: &Module) -> Vec<Value> {
   out
 }
 
+// ---------------------------------------------------------------- presets (.vstpreset)
+
+/// where VST3 presets are kept: the user's, then the shared (factory) ones
+fn preset_dirs() -> Vec<(PathBuf, bool)> {
+  let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+  let mut v = Vec::new();
+  if let Some(p) = env("USERPROFILE") {
+    v.push((p.join("Documents").join("VST3 Presets"), false));
+  }
+  if let Some(p) = env("APPDATA") {
+    v.push((p.join("VST3 Presets"), false));
+  }
+  if let Some(p) = env("PROGRAMDATA") {
+    v.push((p.join("VST3 Presets"), true));
+  }
+  v
+}
+
+/// a .vstpreset: its class id (hex) and its chunks ("Comp" component state, "Cont"
+/// controller state)
+pub fn read_vstpreset(data: &[u8]) -> Option<(String, Vec<u8>, Vec<u8>)> {
+  if data.get(..4)? != b"VST3" {
+    return None;
+  }
+  let cid = std::str::from_utf8(data.get(8..40)?).ok()?.to_ascii_uppercase();
+  let at = i64::from_le_bytes(data.get(40..48)?.try_into().ok()?) as usize;
+  if data.get(at..at + 4)? != b"List" {
+    return None;
+  }
+  let n = i32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?).max(0) as usize;
+  let (mut comp, mut cont) = (Vec::new(), Vec::new());
+  for i in 0..n.min(64) {
+    let e = at + 8 + i * 20;
+    let id = data.get(e..e + 4)?;
+    let off = i64::from_le_bytes(data.get(e + 4..e + 12)?.try_into().ok()?) as usize;
+    let size = i64::from_le_bytes(data.get(e + 12..e + 20)?.try_into().ok()?) as usize;
+    let body = data.get(off..off.checked_add(size)?)?.to_vec();
+    match id {
+      b"Comp" => comp = body,
+      b"Cont" => cont = body,
+      _ => {}
+    }
+  }
+  Some((cid, comp, cont))
+}
+
+fn collect_presets(dir: &Path, cid: &str, factory: bool, out: &mut Vec<Value>, depth: usize) {
+  if depth > 6 {
+    return;
+  }
+  let Ok(rd) = std::fs::read_dir(dir) else { return };
+  for e in rd.flatten() {
+    let p = e.path();
+    if p.is_dir() {
+      collect_presets(&p, cid, factory, out, depth + 1);
+    } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vstpreset")) {
+      // only the header is needed to know whose it is
+      let mut head = [0u8; 40];
+      let ok = std::fs::File::open(&p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok();
+      if ok && &head[..4] == b"VST3" && head[8..40].eq_ignore_ascii_case(cid.as_bytes()) {
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(json!({"name": name, "kind": 1, "location": p.to_string_lossy(), "loadKey": null, "factory": factory}));
+      }
+    }
+  }
+}
+
+/// the presets of class `cid` (hex) on this computer
+pub fn list_presets(cid: &str) -> Value {
+  let mut out = Vec::new();
+  for (d, factory) in preset_dirs() {
+    collect_presets(&d, cid, factory, &mut out, 0);
+  }
+  out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+  json!({"presets": out, "error": ""})
+}
+
 // ---------------------------------------------------------------- host objects
 
 /// IHostApplication: the context plugins are initialised with (it also makes messages)
@@ -898,6 +975,21 @@ impl Vst {
     true
   }
 
+  /// a .vstpreset file of this class: its states into the plugin
+  pub fn load_preset(&self, path: &str, cid: &str) -> bool {
+    let Ok(data) = std::fs::read(path) else { return false };
+    let Some((id, comp, cont)) = read_vstpreset(&data) else { return false };
+    if !id.eq_ignore_ascii_case(cid) || comp.is_empty() {
+      return false;
+    }
+    let mut blob = b"VST3".to_vec();
+    blob.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+    blob.extend_from_slice(&comp);
+    blob.extend_from_slice(&(cont.len() as u32).to_le_bytes());
+    blob.extend_from_slice(&cont);
+    self.load_state(blob)
+  }
+
   /// a value set from CueRider: the controller now (main thread); the processor gets it with
   /// the next block (the caller queues it)
   pub fn set_controller(&self, id: u32, value: f64) -> f64 {
@@ -1012,6 +1104,11 @@ impl Vst {
         view.setFrame(std::ptr::null_mut());
         return None;
       }
+      // some views know their size only once attached
+      let mut after: ViewRect = std::mem::zeroed();
+      if view.getSize(&mut after) == kResultOk && after.right - after.left > 0 && after.bottom - after.top > 0 {
+        r = after;
+      }
       let resizable = view.canResize() == kResultTrue;
       *self.view.borrow_mut() = Some(view);
       Some(((r.right - r.left).max(100) as u32, (r.bottom - r.top).max(50) as u32, resizable))
@@ -1093,6 +1190,28 @@ mod tests {
   }
 
   #[test]
+  fn reads_a_vstpreset() {
+    // header, two chunks, chunk list
+    let cid = "54545356356474616472206E6F766100";
+    let mut d = b"VST3".to_vec();
+    d.extend_from_slice(&1i32.to_le_bytes());
+    d.extend_from_slice(cid.as_bytes());
+    let list_at = 48 + 3 + 2;
+    d.extend_from_slice(&(list_at as i64).to_le_bytes());
+    d.extend_from_slice(&[1, 2, 3]);
+    d.extend_from_slice(&[9, 9]);
+    d.extend_from_slice(b"List");
+    d.extend_from_slice(&2i32.to_le_bytes());
+    for (id, off, size) in [(b"Comp", 48i64, 3i64), (b"Cont", 51, 2)] {
+      d.extend_from_slice(id);
+      d.extend_from_slice(&off.to_le_bytes());
+      d.extend_from_slice(&size.to_le_bytes());
+    }
+    assert_eq!(read_vstpreset(&d), Some((cid.to_string(), vec![1, 2, 3], vec![9, 9])));
+    assert_eq!(read_vstpreset(b"nope"), None);
+  }
+
+  #[test]
   fn values_in_steps_or_normalised() {
     let s = Shared { steps: Mutex::new(HashMap::from([(7, 4)])), edits: Mutex::new(Vec::new()) };
     assert_eq!(s.plain(7, 0.5), 2.0);
@@ -1121,7 +1240,58 @@ mod tests {
     }
     eprintln!("latency {} params {}", host.latency(), host.params_info().len());
     let st = host.save_state().expect("state");
-    assert!(host.load_state(st));
+    assert!(host.load_state(st.clone()));
+    // the same state as a .vstpreset file, loaded back
+    let n = |at: usize| u32::from_le_bytes(st[at..at + 4].try_into().unwrap()) as usize;
+    let comp = st[8..8 + n(4)].to_vec();
+    let mut f = b"VST3".to_vec();
+    f.extend_from_slice(&1i32.to_le_bytes());
+    f.extend_from_slice(id.as_bytes());
+    let list = 48 + comp.len();
+    f.extend_from_slice(&(list as i64).to_le_bytes());
+    f.extend_from_slice(&comp);
+    f.extend_from_slice(b"List");
+    f.extend_from_slice(&1i32.to_le_bytes());
+    f.extend_from_slice(b"Comp");
+    f.extend_from_slice(&48i64.to_le_bytes());
+    f.extend_from_slice(&(comp.len() as i64).to_le_bytes());
+    let file = std::env::temp_dir().join("cuerider-test.vstpreset");
+    std::fs::write(&file, f).unwrap();
+    assert!(host.vst.as_ref().unwrap().load_preset(file.to_str().unwrap(), &id));
+    assert!(!host.vst.as_ref().unwrap().load_preset(file.to_str().unwrap(), "00000000000000000000000000000000"));
     host.deactivate();
+  }
+
+  /// a real plugin's window, attached to a real window (`CUERIDER_VST3`, needs a desktop)
+  #[test]
+  #[ignore]
+  fn an_installed_plugin_opens_its_window() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Ok(path) = std::env::var("CUERIDER_VST3") else { return };
+    let m = load_module(&path).expect("module");
+    let id = describe(&m)[0]["id"].as_str().unwrap().to_string();
+    let host = crate::plugin::Plug::create(&path, &id, "test").expect("plugin");
+    let v = host.vst.as_ref().unwrap();
+    unsafe {
+      let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("VST3 test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 400, 300, None, None, None, None).expect("window");
+      let (w, h, resizable) = v.open_view(hwnd.0, 1.0).expect("the plugin's view");
+      eprintln!("view {w}×{h}, resizable {resizable}");
+      assert!(w >= 100 && h >= 50);
+      let t = std::time::Instant::now();
+      let mut msg = MSG::default();
+      while t.elapsed() < std::time::Duration::from_millis(800) {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+          let _ = TranslateMessage(&msg);
+          DispatchMessageW(&msg);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+      }
+      v.view_resized(w, h);
+      // the plugin's own child window is there
+      assert!(FindWindowExW(Some(hwnd), None, None, None).is_ok_and(|c| !c.0.is_null()), "no child window");
+      v.close_view();
+      let _ = DestroyWindow(hwnd);
+    }
   }
 }

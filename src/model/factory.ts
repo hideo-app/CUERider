@@ -60,7 +60,7 @@ export function defaultSettings(): ShowSettings {
     videoHardwareDecode: true,
     videoBus: 'auto',
     osc: { enabled: false, port: 53000, passcode: '' },
-    midi: { enabled: false, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
+    midi: { enabled: false, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi(), msc: { enabled: false, device: 1 } },
     timecode: { enabled: false, source: 'mtc', midiInputId: '', ltcInput: '', ltcChannel: 0, fps: 25 },
   }
 }

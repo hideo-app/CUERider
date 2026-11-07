@@ -100,19 +100,26 @@ fn messages(packet: OscPacket, out: &mut Vec<OscMessage>) {
   }
 }
 
-fn emit_packet<R: Runtime>(app: &AppHandle<R>, conn: &str, data: &[u8]) {
+/// what a packet holds: its OSC messages, or (UDP only) a plain text
+fn incoming(conn: &str, data: &[u8]) -> Vec<OscIn> {
   if let Ok((_, packet)) = decoder::decode_udp(data) {
     let mut msgs = Vec::new();
     messages(packet, &mut msgs);
-    for m in msgs {
-      let _ = app.emit("osc-in", OscIn { conn: conn.to_string(), address: m.addr, args: to_json(&m.args), text: None });
-    }
-  } else if conn.starts_with("udp:") && !data.is_empty() && data[0] != b'/' && data[0] != b'#' {
+    return msgs.into_iter().map(|m| OscIn { conn: conn.to_string(), address: m.addr, args: to_json(&m.args), text: None }).collect();
+  }
+  if conn.starts_with("udp:") && !data.is_empty() && data[0] != b'/' && data[0] != b'#' {
     // plain text over UDP (a string from a console, a script, another playout)
     let text = String::from_utf8_lossy(data).trim_end_matches(['\0', '\r', '\n']).to_string();
     if !text.is_empty() {
-      let _ = app.emit("osc-in", OscIn { conn: conn.to_string(), address: String::new(), args: Vec::new(), text: Some(text) });
+      return vec![OscIn { conn: conn.to_string(), address: String::new(), args: Vec::new(), text: Some(text) }];
     }
+  }
+  Vec::new()
+}
+
+fn emit_packet<R: Runtime>(app: &AppHandle<R>, conn: &str, data: &[u8]) {
+  for m in incoming(conn, data) {
+    let _ = app.emit("osc-in", m);
   }
 }
 
@@ -359,5 +366,29 @@ fn content_type(body: &str) -> &'static str {
     "application/json"
   } else {
     "text/plain; charset=utf-8"
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// what a console or a script sends, through a real UDP socket
+  #[test]
+  fn reads_osc_and_plain_text_from_the_network() {
+    let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = rx.local_addr().unwrap();
+    tx.send_to(&encode("/cuerider/jingle", vec![OscType::Int(1), OscType::String("on".into())]).unwrap(), to).unwrap();
+    tx.send_to(b"GR START\r\n", to).unwrap();
+    let mut buf = [0u8; 1500];
+    let (n, from) = rx.recv_from(&mut buf).unwrap();
+    let a = incoming(&format!("udp:{from}"), &buf[..n]);
+    assert_eq!((a[0].address.as_str(), a[0].args.clone(), a[0].text.clone()), ("/cuerider/jingle", vec![serde_json::json!(1), serde_json::json!("on")], None));
+    let (n, from) = rx.recv_from(&mut buf).unwrap();
+    let b = incoming(&format!("udp:{from}"), &buf[..n]);
+    assert_eq!(b[0].text.as_deref(), Some("GR START"));
+    // over TCP a stray text is not taken
+    assert!(incoming("tcp:1", b"GR START").is_empty());
   }
 }

@@ -521,7 +521,9 @@ impl FxHost {
   /// comes back as an event and is kept in the show)
   pub fn load_preset(&self, owner: &str, slot: &str, run: &[FxSpec], preset: &Value) -> Result<(), String> {
     let (seg, sub) = self.instance(owner, slot, run)?;
-    self.0.send(&json!({"op": "loadPreset", "seg": seg, "sub": sub, "kind": preset["kind"], "location": preset["location"], "loadKey": preset["loadKey"]}))
+    // a VST3 preset file says whose it is: the host checks it against the class
+    let plugin_id = run.iter().find(|s| s.id == slot).and_then(|s| s.clap.as_ref()).map(|c| c.plugin_id.clone()).unwrap_or_default();
+    self.0.send(&json!({"op": "loadPreset", "seg": seg, "sub": sub, "kind": preset["kind"], "location": preset["location"], "loadKey": preset["loadKey"], "pluginId": plugin_id}))
   }
 
   /// the plugin's own presets (each library asked in a host process of its own)

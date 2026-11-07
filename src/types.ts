@@ -765,6 +765,15 @@ export interface MidiSettings {
   go: MidiTrigger
   stop: MidiTrigger
   pause: MidiTrigger
+  /** MIDI Show Control in: GO / STOP / RESUME / LOAD / ALL_OFF / RESET / GO_OFF, a Q number
+   * = the cue with that number */
+  msc?: MscIn
+}
+
+export interface MscIn {
+  enabled: boolean
+  /** this workspace's device ID (0–111); 127 = take every device's messages */
+  device: number
 }
 
 /** "Preview" / audition output (headphones): previews play here instead of on air */
@@ -864,6 +873,14 @@ export function mediaEnd(c: MediaCue, fileDur = c.fileDuration): number {
 /** length of one pass in real seconds (trimmed, at the cue's rate) */
 export function mediaLength(c: MediaCue): number {
   return Math.max(0, mediaEnd(c) - c.startAt) / (c.rate || 1)
+}
+
+/** a cue that plays a file of the computer's: media, or a MIDI cue on a .mid */
+export type FileCue = MediaCue | MidiOutCue
+
+/** media cues and MIDI-file cues: what Relink, Collect media and the missing-file check see */
+export function hasFile(c: Cue): c is FileCue {
+  return isMediaCue(c) || (c.type === 'midi' && c.kind === 'file')
 }
 
 export function isVisualCue(c: Cue): c is VisualCue {

@@ -6,7 +6,7 @@ import { useShowStore } from '../../stores/show'
 import { confirmDialog, findFilesIn, pickFolder, pickMediaFiles } from '../../platform'
 import { missingFiles as checkMissing } from '../../engine/waveform'
 import { basename, dirname, resolveFrom, sharedTail } from '../../model/paths'
-import { isMediaCue } from '../../types'
+import { hasFile } from '../../types'
 import { t } from '../../i18n'
 import Modal from './Modal.vue'
 
@@ -16,7 +16,7 @@ const show = useShowStore()
 /** missing path → how many cues use it (fixed while the dialog is open) */
 const rows = (() => {
   const count = new Map<string, number>()
-  for (const c of show.allCues) if (isMediaCue(c) && show.missingFiles.has(c.file)) count.set(c.file, (count.get(c.file) ?? 0) + 1)
+  for (const c of show.allCues) if (hasFile(c) && show.missingFiles.has(c.file)) count.set(c.file, (count.get(c.file) ?? 0) + 1)
   return [...count].map(([path, cues]) => ({ path, name: basename(path), cues })).sort((a, b) => a.path.localeCompare(b.path))
 })()
 

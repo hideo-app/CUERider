@@ -53,6 +53,8 @@ async function openBackups() {
   }
 }
 const s = computed(() => show.show.settings)
+/** a workspace with a passcode, in Show mode: its settings can be looked at, not changed */
+const locked = computed(() => show.hasPasscode && !show.canEdit)
 
 // ---------- workspace passcode ----------
 const newPasscode = ref('')
@@ -426,6 +428,8 @@ function onToggle(sec: Section, e: Event) {
       </label>
     </template>
 
+    <p v-if="locked" class="locked warn small" role="status">{{ t('passcode.settingsLocked') }}</p>
+    <fieldset class="settings-lock" :disabled="locked">
     <div class="settings">
       <details :open="openSections.has('general')" @toggle="onToggle('general', $event)">
         <summary>{{ t('settings.general') }}</summary>
@@ -853,6 +857,12 @@ function onToggle(sec: Section, e: Event) {
                 </select>
                 <button class="small-btn" :disabled="!midiState.supported" @click="testMidiOut">{{ t('midiOut.test') }}</button>
               </div>
+              <div v-if="s.midi.enabled && s.midi.msc" class="row">
+                <label class="check"><input type="checkbox" v-model="s.midi.msc.enabled" /> {{ t('settings.mscIn') }}</label>
+                <span class="muted small">{{ t('midiOut.mscDevice') }}</span>
+                <input type="number" min="0" max="127" v-model.number="s.midi.msc.device" style="width: 64px" :aria-label="t('midiOut.mscDevice')" />
+              </div>
+              <span v-if="s.midi.enabled && s.midi.msc?.enabled" class="muted small">{{ t('settings.mscInHint') }}</span>
               <div v-if="s.midi.enabled" class="midi-ws">
                 <template v-for="k in (['go', 'stop', 'pause'] as const)" :key="k">
                   <span>{{ t(`settings.midi.${k}`) }}</span>
@@ -934,6 +944,7 @@ function onToggle(sec: Section, e: Event) {
         {{ t('settings.footerSaved') }}
       </p>
     </div>
+    </fieldset>
     <template #actions>
       <button class="primary" @click="emit('close')">{{ t('common.close') }}</button>
     </template>
@@ -945,6 +956,15 @@ function onToggle(sec: Section, e: Event) {
 </template>
 
 <style scoped>
+.settings-lock {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.locked {
+  margin: 0 0 8px;
+}
 .lang {
   display: flex;
   align-items: center;

@@ -336,4 +336,35 @@ pub mod tests {
       assert_eq!(out.last().unwrap().fps, if rate.drop() { 29.97 } else { rate.0 }, "{rate:?} {speed}");
     }
   }
+
+  #[test]
+  fn ltc_on_an_input_channel_is_read_through_the_tap() {
+    // an input of two channels at 44.1 kHz, LTC (30 fps) on the second, music-ish noise on the first
+    let rate = 44100;
+    let tap = crate::audio::live::Tap::local(rate, 2);
+    let lr = LtcRate(30.0);
+    let mut e = LtcEncoder::new(lr, 10 * 3600 * 30, rate);
+    let mut d = LtcDecoder::new(rate);
+    let (mut pos, mut buf, mut out) = (tap.written(), Vec::new(), Vec::new());
+    let mut mono = vec![0f32; 441];
+    for block in 0..100 {
+      e.fill(&mut mono);
+      let frames: Vec<f32> = mono.iter().enumerate().flat_map(|(i, x)| [((block * 441 + i) as f32 * 0.37).sin() * 0.8, *x * 0.3]).collect();
+      tap.write(&frames);
+      // the reader, as the LTC thread does it: every few blocks, what arrived
+      if block % 3 == 2 {
+        buf.clear();
+        pos = tap.read_channel(pos, 1, &mut buf);
+        d.push(&buf, &mut out);
+      }
+    }
+    // a second of signal: about 30 frames, in order, at 30 fps from 10:00:00:00
+    assert!(out.len() >= 25, "{}", out.len());
+    let last = out.last().unwrap();
+    assert_eq!((last.h, last.m, last.s), (10, 0, 0));
+    assert_eq!(last.fps, 30.0);
+    for w in out.windows(2) {
+      assert_eq!(w[1].f, w[0].f + 1, "{out:?}");
+    }
+  }
 }

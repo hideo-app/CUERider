@@ -125,6 +125,22 @@ export function mscBytes(m: MscMessage): number[] {
   return [0xf0, 0x7f, clamp7(m.device), 0x02, clamp7(m.format), clamp7(m.command), ...data, 0xf7]
 }
 
+/** an incoming MSC message (F0 7F <device> 02 <format> <command> <data> F7), or null */
+export function parseMsc(b: ArrayLike<number>): MscMessage | null {
+  if (b.length < 7 || b[0] !== 0xf0 || b[1] !== 0x7f || b[3] !== 0x02 || b[b.length - 1] !== 0xf7) return null
+  const parts: string[] = ['']
+  for (let i = 6; i < b.length - 1; i++) {
+    if (b[i] === 0) parts.push('')
+    else parts[parts.length - 1] += String.fromCharCode(b[i])
+  }
+  return { device: b[2], format: b[4], command: b[5], q: parts[0] ?? '', list: parts[1] ?? '', path: parts[2] ?? '' }
+}
+
+/** a message for this device: its ID, the all-call (127) or a workspace that takes all */
+export function mscForUs(m: MscMessage, device: number): boolean {
+  return device === 127 || m.device === 127 || m.device === device
+}
+
 /** "F0 7E 7F 06 01 F7" → bytes; null when not a whole SysEx (F0 … F7, data below 0x80) */
 export function parseSysex(hex: string): number[] | null {
   const parts = hex.trim().split(/[\s,]+/).filter(Boolean)
@@ -246,10 +262,52 @@ export function startMidi(show: ReturnType<typeof useShowStore>, transport: Retu
   if (!midiState.supported) return
   const settings = () => show.show.settings.midi
 
+  /** MIDI Show Control in (QLab): what the command asks for, on the cue whose number is Q */
+  function onMsc(m: MscMessage) {
+    const cue = m.q ? show.allCues.find((c) => c.number === m.q) : undefined
+    if (m.q && !cue) return
+    switch (m.command) {
+      case 0x01: // GO
+      case 0x04: // TIMED_GO (its time is not used)
+        if (cue) transport.triggerCue(cue)
+        else transport.go()
+        break
+      case 0x02: // STOP: a pause, as in QLab
+        if (cue) transport.runtime.pauseCue(cue.id)
+        else transport.pauseAll()
+        break
+      case 0x03: // RESUME
+        if (cue) transport.runtime.resumeCue(cue.id)
+        else transport.resumeAll()
+        break
+      case 0x05: // LOAD: the playhead on the cue
+        if (cue) {
+          const l = show.listOfCue(cue.id)
+          if (l) show.setPlayhead(cue.id, l)
+        }
+        break
+      case 0x08: // ALL_OFF
+        transport.panic()
+        break
+      case 0x0a: // RESET
+        transport.resetWorkspace()
+        break
+      case 0x0b: // GO_OFF: the cue stops (with the panic fade)
+        if (cue) transport.runtime.stopCue(cue.id, show.show.settings.panicFade)
+        break
+    }
+  }
+
   function onMessage(ev: MIDIMessageEvent, inputId: string) {
     if (!ev.data) return
     if (ev.data[0] >= 0xf0) {
       for (const l of systemListeners) l(ev.data, ev.timeStamp, inputId)
+      const s = settings()
+      const m = s.enabled && s.msc?.enabled && (!s.inputId || s.inputId === inputId) ? parseMsc(ev.data) : null
+      if (m && mscForUs(m, s.msc!.device)) {
+        midiState.last = describeMidiCue({ kind: 'msc', msc: m } as MidiOutCue)
+        onMsc(m)
+      }
       return
     }
     const m = parseMidi(ev.data)

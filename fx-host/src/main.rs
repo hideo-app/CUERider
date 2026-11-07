@@ -107,8 +107,8 @@ fn main() {
   if let Some(i) = args.iter().position(|a| a == "--presets") {
     let path = args.get(i + 1).cloned().unwrap_or_default();
     let id = args.get(i + 2).cloned().unwrap_or_default();
-    // VST3 presets live in the plugin's own window
-    let v = if vst3::is_vst3(&path) { json!({"presets": [], "error": ""}) } else { match plugin::load_library(&path) {
+    // VST3: the .vstpreset files of that class
+    let v = if vst3::is_vst3(&path) { vst3::list_presets(&id) } else { match plugin::load_library(&path) {
       Ok(lib) => presets::list(&lib, &id),
       Err(e) => json!({"presets": [], "error": e}),
     } };
@@ -311,8 +311,13 @@ fn commands() {
       "loadPreset" => {
         let kind = v["kind"].as_u64().unwrap_or(0) as u32;
         let (loc, key) = (v["location"].as_str().map(str::to_string), v["loadKey"].as_str().map(str::to_string));
+        let class = v["pluginId"].as_str().unwrap_or("").to_string();
         with_plug(seg, sub, |p| {
-          if p.vst.is_none() && unsafe { presets::load(p.plugin, kind, loc.as_deref(), key.as_deref()) } {
+          let ok = match &p.vst {
+            Some(x) => loc.as_deref().is_some_and(|l| x.load_preset(l, &class)),
+            None => unsafe { presets::load(p.plugin, kind, loc.as_deref(), key.as_deref()) },
+          };
+          if ok {
             ready(seg, sub, p);
           } else {
             out(json!({"ev": "error", "seg": seg, "sub": sub, "msg": "the plugin did not load the preset"}));

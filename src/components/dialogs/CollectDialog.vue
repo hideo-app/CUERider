@@ -4,14 +4,14 @@ import { computed, ref } from 'vue'
 import { useShowStore } from '../../stores/show'
 import { copyMedia, openFolder, pickFolder, writeShowAt } from '../../platform'
 import { basename, isLocalPath, resolveFrom, uniqueName } from '../../model/paths'
-import { isMediaCue } from '../../types'
+import { hasFile } from '../../types'
 import { t } from '../../i18n'
 import Modal from './Modal.vue'
 
 const emit = defineEmits<{ close: [] }>()
 const show = useShowStore()
 
-const files = [...new Set(show.allCues.filter(isMediaCue).map((c) => c.file).filter(isLocalPath))]
+const files = [...new Set(show.allCues.filter(hasFile).map((c) => c.file).filter(Boolean).filter(isLocalPath))]
 const missing = files.filter((f) => show.missingFiles.has(f))
 const toCopy = files.filter((f) => !show.missingFiles.has(f))
 
