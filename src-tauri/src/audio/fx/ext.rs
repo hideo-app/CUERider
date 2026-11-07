@@ -596,6 +596,9 @@ impl FxHost {
     for dir in clap_dirs(extra) {
       collect_clap(&dir, &mut files, 0);
     }
+    for dir in vst3_dirs(extra) {
+      collect_vst3(&dir, &mut files, 0);
+    }
     files.sort();
     files.dedup();
     let mut found = HashMap::new();
@@ -653,6 +656,35 @@ fn clap_dirs(extra: &[String]) -> Vec<PathBuf> {
   }
   v.extend(extra.iter().filter(|s| !s.is_empty()).map(PathBuf::from));
   v
+}
+
+/// VST3's standard folders, then the user's (the same extra folders as CLAP)
+fn vst3_dirs(extra: &[String]) -> Vec<PathBuf> {
+  let mut v = Vec::new();
+  if let Some(p) = std::env::var_os("COMMONPROGRAMFILES") {
+    v.push(PathBuf::from(p).join("VST3"));
+  }
+  if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+    v.push(PathBuf::from(p).join("Programs").join("Common").join("VST3"));
+  }
+  v.extend(extra.iter().filter(|s| !s.is_empty()).map(PathBuf::from));
+  v
+}
+
+/// `.vst3` modules: a bundle folder (taken whole, not looked into) or a single file
+fn collect_vst3(dir: &std::path::Path, out: &mut Vec<PathBuf>, depth: usize) {
+  if depth > 6 {
+    return;
+  }
+  let Ok(rd) = std::fs::read_dir(dir) else { return };
+  for e in rd.flatten() {
+    let p = e.path();
+    if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vst3")) {
+      out.push(p);
+    } else if p.is_dir() {
+      collect_vst3(&p, out, depth + 1);
+    }
+  }
 }
 
 fn collect_clap(dir: &std::path::Path, out: &mut Vec<PathBuf>, depth: usize) {

@@ -3,14 +3,15 @@ import { hotkeyLabel } from '../utils/keyLabels'
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { AlarmClock, ArrowDown, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
+import { AlarmClock, ArrowDown, Network, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel, type InlineField } from '../stores/show'
 import { instanceProgress, useTransportStore } from '../stores/transport'
 import type { Cue } from '../types'
-import { hasTarget, isGroupCue, isMediaCue, mediaLength } from '../types'
+import { hasTarget, isGroupCue, isMediaCue } from '../types'
 import { formatTime, parseTime } from '../utils/format'
 import CueTypeIcon from './CueTypeIcon.vue'
-import { canHold, describeMidi } from '../engine/midi'
+import { cueEndless, cueLength } from '../model/length'
+import { canHold, describeMidiCue } from '../engine/midi'
 import { currentLoudness } from '../model/loudness'
 import { t, type MessageKey } from '../i18n'
 
@@ -43,33 +44,18 @@ const contTitle = (m: Cue['continueMode']) => (m === 'none' ? '' : t(m === 'auto
 
 const inst = computed(() => transport.runningByRef.get(props.cue.id))
 
-const duration = computed(() => {
-  const c = props.cue
-  if (isMediaCue(c)) {
-    const once = mediaLength(c)
-    return c.playCount > 1 ? once * c.playCount : once
-  }
-  if (c.type === 'fade' || c.type === 'wait' || c.type === 'text') return c.duration
-  if (c.type === 'midi' && c.hold && canHold(c.kind)) return c.duration
-  if (c.type === 'timecode' || c.type === 'mic') return c.duration
-  if (c.type === 'stop') return c.fadeTime
-  return 0
-})
-
-const infinite = computed(() => {
-  const c = props.cue
-  return (isMediaCue(c) && (c.playCount === 0 || c.slices.some((s) => s.playCount < 0) || c.firstSlicePlayCount < 0)) || (c.type === 'text' && c.duration === 0) || (c.type === 'midi' && c.hold && canHold(c.kind) && c.duration === 0) || ((c.type === 'timecode' || c.type === 'mic') && c.duration === 0)
-})
+const duration = computed(() => cueLength(props.cue))
+const infinite = computed(() => cueEndless(props.cue))
 
 /** File / Target column: text plus an optional leading icon */
 const target = computed<{ text: string; icon?: Component; warn?: boolean }>(() => {
   const c = props.cue
   if (isMediaCue(c)) return c.fileName ? { text: c.fileName } : { text: t('list.noFile'), icon: TriangleAlert, warn: true }
   if (c.type === 'text') return { text: c.text.split('\n')[0] }
-  if (c.type === 'midi') return { text: describeMidi(c) + (c.hold && canHold(c.kind) ? ` · ${t('midiOut.held')}` : '') }
+  if (c.type === 'midi') return { text: describeMidiCue(c) + (c.hold && canHold(c.kind) ? ` · ${t('midiOut.held')}` : '') }
   if (c.type === 'mic') return c.input && show.inputName(c.input) ? { text: show.inputName(c.input) } : { text: t('mic.noInput'), icon: TriangleAlert, warn: true }
   if (c.type === 'timecode') return { text: `${c.mode.toUpperCase()} ${c.start} · ${c.fps === 29.97 ? '29.97 DF' : c.fps}` }
-  if (c.type === 'network') return { text: c.protocol === 'osc' ? `${c.host}:${c.port} ${c.address} ${c.args}` : `${c.method} ${c.url}` }
+  if (c.type === 'network') return { text: c.protocol === 'osc' ? `${c.host}:${c.port} ${c.address} ${c.args}` : c.protocol === 'udp' ? `${c.host}:${c.port} "${c.text}"` : `${c.method} ${c.url}` }
   if (isGroupCue(c)) return { text: t(`group.mode.${c.mode}` as MessageKey) }
   if (hasTarget(c)) {
     const id = show.targetOf(c)
@@ -259,6 +245,7 @@ function toggleCollapse() {
       <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')"><AlarmClock :size="12" /> {{ cue.triggers.wallClock.time }}</span>
       <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI"><Piano :size="12" /></span>
       <span v-if="cue.triggers.timecode.enabled" class="badge mono" :title="t('trig.timecode')"><Clock :size="12" /> {{ cue.triggers.timecode.time }}</span>
+      <span v-if="cue.triggers.network.enabled && cue.triggers.network.address" class="badge" :title="t('trig.network') + ': ' + cue.triggers.network.address"><Network :size="12" /></span>
       <span v-if="cue.notes" class="badge" :title="cue.notes"><Info :size="12" /></span>
       </span>
     </td>

@@ -50,6 +50,20 @@ export function cueMatrix(c: Pick<MediaCueFields, 'fileChannels' | 'matrix'>, ou
   return c.matrix.length ? resizeMatrix(c.matrix, rows, clampCount(outputs)) : defaultMatrix(rows, outputs)
 }
 
+/**
+ * output `c` set to `v` dB: the outputs in its gang (same letter, QLab) move by as much,
+ * each kept in -60…+12
+ */
+export function gangLevels(levels: number[], gangs: string[] | undefined, c: number, v: number): number[] {
+  const out = [...levels]
+  const delta = v - (out[c] ?? 0)
+  const g = gangs?.[c]?.trim()
+  out[c] = v
+  if (!g || !delta) return out
+  for (let i = 0; i < out.length; i++) if (i !== c && gangs?.[i]?.trim() === g) out[i] = Math.max(MATRIX_FLOOR, Math.min(12, (out[i] ?? 0) + delta))
+  return out
+}
+
 /** level of cue output `o` in dB */
 export function outLevel(c: Pick<MediaCueFields, 'outLevels'>, o: number): number {
   return c.outLevels[o] ?? 0

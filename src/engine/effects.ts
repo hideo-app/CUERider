@@ -38,6 +38,8 @@ export interface ClapPlugin {
   version: string
   description: string
   features: string[]
+  /** 'vst3' for a VST3 module; missing = CLAP */
+  format?: 'clap' | 'vst3'
 }
 
 export interface FxEvent {

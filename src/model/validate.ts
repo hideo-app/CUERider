@@ -20,6 +20,8 @@ export interface Issue {
     | 'warn.emptyGroup'
     | 'warn.badSlices'
     | 'warn.networkIncomplete'
+    | 'warn.midiNoFile'
+    | 'warn.sysexBad'
     | 'warn.noInput'
     | 'warn.clapWeb'
   params?: Record<string, string | number>
@@ -70,7 +72,9 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
   // plays in the Web Audio one (its built-in effects do, its plugins pass it dry)
   if (isMediaCue(c) && c.effects?.some((s) => s.kind === 'clap') && (/^(https?|blob):/i.test(c.file) || (c.preservePitch && (c.rate || 1) !== 1)))
     out.push({ key: 'warn.clapWeb' })
-  if (c.type === 'network' && (c.protocol === 'osc' ? !c.host || !c.address : !/^https?:\/\/.+/.test(c.url))) out.push({ key: 'warn.networkIncomplete' })
+  if (c.type === 'midi' && c.kind === 'file' && !c.file) out.push({ key: 'warn.midiNoFile' })
+  if (c.type === 'midi' && c.kind === 'sysex' && !/^\s*f0[\s,]/i.test(c.sysex + ' ')) out.push({ key: 'warn.sysexBad' })
+  if (c.type === 'network' && (c.protocol === 'osc' ? !c.host || !c.address : c.protocol === 'udp' ? !c.host || !c.text : !/^https?:\/\/.+/.test(c.url))) out.push({ key: 'warn.networkIncomplete' })
   return out
 }
 

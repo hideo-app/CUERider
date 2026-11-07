@@ -16,6 +16,7 @@ export function defaultTriggers(): Triggers {
     midi: defaultMidi(),
     wallClock: { enabled: false, time: '12:00:00', days: [] },
     timecode: { enabled: false, time: '01:00:00:00' },
+    network: { enabled: false, kind: 'osc', address: '', args: '' },
     duck: { enabled: false, amount: 12, fadeTime: 0.5 },
   }
 }
@@ -60,7 +61,7 @@ export function defaultSettings(): ShowSettings {
     videoBus: 'auto',
     osc: { enabled: false, port: 53000, passcode: '' },
     midi: { enabled: false, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
-    timecode: { enabled: false, midiInputId: '', fps: 25 },
+    timecode: { enabled: false, source: 'mtc', midiInputId: '', ltcInput: '', ltcChannel: 0, fps: 25 },
   }
 }
 
@@ -177,9 +178,24 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
     case 'memo':
       return { ...base, type }
     case 'network':
-      return { ...base, type, protocol: 'osc', host: '127.0.0.1', port: 53000, address: '/go', args: '', url: 'http://', method: 'GET', body: '' }
+      return { ...base, type, protocol: 'osc', host: '127.0.0.1', port: 53000, address: '/go', args: '', text: '', textEnd: '', url: 'http://', method: 'GET', body: '' }
     case 'midi':
-      return { ...base, type, outputId: '', kind: 'noteOn', channel: 1, data1: 60, data2: 127, hold: false, duration: 0 }
+      return {
+        ...base,
+        type,
+        outputId: '',
+        kind: 'noteOn',
+        channel: 1,
+        data1: 60,
+        data2: 127,
+        hold: false,
+        duration: 0,
+        msc: { device: 127, format: 0x10, command: 0x01, q: '1', list: '', path: '' },
+        sysex: 'F0 7D 00 F7',
+        file: '',
+        fileName: '',
+        fileDuration: 0,
+      }
     case 'timecode':
       return { ...base, type, mode: 'mtc', start: '01:00:00:00', fps: 25, duration: 0, outputId: '', bus: 'auto', level: -12 }
     case 'mic':

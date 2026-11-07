@@ -433,6 +433,7 @@ export class NativeVoice implements Handle {
         channels: this.opts.routing?.fileChannels ?? 0,
         effects: this.opts.effects ?? [],
         fxOwner: this.opts.fxOwner ?? '',
+        envelope: this.opts.envelope ?? [],
       })
     } catch (e) {
       this.engine.unregister(this)
@@ -493,6 +494,9 @@ export class NativeVoice implements Handle {
 
   fade(spec: FadeSpec) {
     if (this.finished) return
+    // the engine takes an absolute speed
+    const rate = spec.rate !== undefined ? Math.max(0.03, Math.min(33, spec.relative ? this.rate * spec.rate : spec.rate)) : undefined
+    if (rate !== undefined) this.opts = { ...this.opts, rate }
     this.engine.control(this.id, {
       op: 'fade',
       spec: {
@@ -503,6 +507,8 @@ export class NativeVoice implements Handle {
         level: spec.level ?? null,
         pan: spec.pan ?? null,
         stopWhenDone: spec.stopWhenDone,
+        rate: rate ?? null,
+        ride: !!spec.ride,
       },
       matrix: spec.matrix && this.opts.routing ? fadeGains(this.opts.routing, spec.matrix) : null,
       fx: (spec.fx ?? []).map((f) => ({ slot: f.slot, key: f.param, to: f.value, from: this.fxFrom(f.slot, f.param) })),

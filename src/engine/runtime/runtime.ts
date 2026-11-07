@@ -77,6 +77,8 @@ export interface RuntimeDeps {
   sendMidi?(cue: Cue, phase: 'on' | 'off'): void
   /** Timecode cue: the generator (MTC / LTC), running until stopped or its duration */
   timecode?(cue: TimecodeCue, iid: string): Handle
+  /** a MIDI cue on a MIDI file: its player */
+  midiFile?(cue: Extract<Cue, { type: 'midi' }>, iid: string): Handle
   /** a top-level list cue finished playing (auto-remove) */
   played(cue: Cue): void
   notify(msg: string, cue?: Cue): void
@@ -507,6 +509,7 @@ export class Runtime {
         this.d.sendNetwork(cue)
         return null
       case 'midi': {
+        if (cue.kind === 'file') return this.d.midiFile?.(cue, iid) ?? new TimerHandle(cue.fileDuration)
         this.d.sendMidi?.(cue, 'on')
         if (!cue.hold || (cue.kind !== 'noteOn' && cue.kind !== 'cc')) return null
         // held: running until stopped / its duration, then the "off" goes out

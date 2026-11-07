@@ -4,7 +4,8 @@ import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
 import { VoiceChain } from './voiceChain'
 import type { CueRouting } from '../model/matrix'
-import type { FxSlot } from '../types'
+import type { EnvelopePoint, FxSlot } from '../types'
+import { envelopeDb } from '../model/envelope'
 
 export interface VoiceOptions {
   url: string
@@ -31,6 +32,8 @@ export interface VoiceOptions {
   /** effects (desktop audio engine) and whose they are ("cue:<id>") */
   effects?: FxSlot[]
   fxOwner?: string
+  /** level envelope (cue seconds, dB), in time order */
+  envelope?: EnvelopePoint[]
 }
 
 /**
@@ -164,6 +167,7 @@ export class MediaVoice implements Handle {
   tick() {
     if (this.finished || this._paused) return
     this.stepRateFade()
+    if (this.opts.envelope?.length) this.chain.setEnvelope(envelopeDb(this.opts.envelope, this.elapsed))
     const pass = this.plan.pass
     if (!pass) return
     const pos = this.el.currentTime
@@ -215,9 +219,14 @@ export class MediaVoice implements Handle {
 
   fade(spec: FadeSpec) {
     if (this.finished) return
-    this.manualFade = true
-    this.endFading = false
-    this.chain.fadeLevelPan(spec)
+    if (spec.ride) {
+      // the end fade stays: during it a ridden level is left out
+      this.chain.fadeLevelPan(this.endFading ? { ...spec, level: undefined } : spec)
+    } else {
+      this.manualFade = true
+      this.endFading = false
+      this.chain.fadeLevelPan(spec)
+    }
     if (spec.rate !== undefined) {
       const to = Math.max(0.03, Math.min(33, spec.relative ? this.rate * spec.rate : spec.rate))
       this.rateFade = { from: this.rate, to, start: performance.now(), dur: Math.max(0.01, spec.duration) }

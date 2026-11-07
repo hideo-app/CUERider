@@ -289,6 +289,17 @@ export interface TimecodeTrigger {
   time: string
 }
 
+/** a message from the network that starts the cue (QLab network trigger) */
+export interface NetworkTrigger {
+  enabled: boolean
+  /** 'osc': an OSC address (and arguments); 'udp': a plain text datagram */
+  kind: 'osc' | 'udp'
+  /** OSC address, or the UDP text */
+  address: string
+  /** OSC arguments to match, as typed ("1 hello"); empty = any */
+  args: string
+}
+
 export interface Triggers {
   hotkey: string
   /** releasing the hotkey counts as a second trigger (hold-to-play) */
@@ -297,6 +308,7 @@ export interface Triggers {
   midi: MidiTrigger
   wallClock: WallClockTrigger
   timecode: TimecodeTrigger
+  network: NetworkTrigger
   duck: DuckSettings
 }
 
@@ -332,6 +344,12 @@ export interface Slice {
   time: number
   /** 0 = skip, -1 = infinite, n = play n times */
   playCount: number
+}
+
+/** a point of a level envelope: `t` seconds into the cue, `db` added there */
+export interface EnvelopePoint {
+  t: number
+  db: number
 }
 
 export interface MediaCueFields {
@@ -378,6 +396,14 @@ export interface MediaCueFields {
   matrix: Crosspoints
   /** level of each cue output in dB (missing = 0) */
   outLevels: number[]
+  /** gang of each cue output's level ('' = none): same letter, they move together */
+  outGangs?: string[]
+  /**
+   * level envelope: dB added at points of the cue's play time (seconds from its start, as
+   * heard: loops count), straight lines between them, flat before the first and after the
+   * last; empty / missing = none
+   */
+  envelope?: EnvelopePoint[]
   /** effects on the file's channels, before the fader */
   effects?: FxSlot[]
   /** -1 left … 0 centre … 1 right (cues with two outputs) */
@@ -574,7 +600,7 @@ export interface MemoCue extends CueBase {
   type: 'memo'
 }
 
-export type NetworkProtocol = 'osc' | 'http'
+export type NetworkProtocol = 'osc' | 'udp' | 'http'
 
 export interface NetworkCue extends CueBase {
   type: 'network'
@@ -585,13 +611,33 @@ export interface NetworkCue extends CueBase {
   address: string
   /** OSC arguments, space separated: numbers become floats/ints, others strings */
   args: string
+  /** UDP: the text sent */
+  text: string
+  /** UDP: what ends the text ('' = nothing) */
+  textEnd: '' | 'cr' | 'lf' | 'crlf'
   url: string
   method: 'GET' | 'POST' | 'PUT'
   body: string
 }
 
-/** MIDI message sent by a MIDI cue */
-export type MidiOutKind = 'noteOn' | 'noteOff' | 'cc' | 'pc'
+/** MIDI message sent by a MIDI cue: a channel message, MIDI Show Control, raw SysEx, or a
+ * Standard MIDI File played to the output */
+export type MidiOutKind = 'noteOn' | 'noteOff' | 'cc' | 'pc' | 'msc' | 'sysex' | 'file'
+
+/** MIDI Show Control (MSC) message */
+export interface MscMessage {
+  /** 0–111 a device, 112–126 a group, 127 everyone */
+  device: number
+  /** command format: 0x01 lighting, 0x10 sound, 0x7f all types… */
+  format: number
+  /** 0x01 GO, 0x02 STOP, 0x03 RESUME, 0x04 TIMED_GO, 0x05 LOAD, 0x06 SET, 0x07 FIRE,
+   * 0x08 ALL_OFF, 0x09 RESTORE, 0x0a RESET, 0x0b GO_OFF */
+  command: number
+  /** Q number, Q list, Q path (ASCII digits and dots; '' = left out) */
+  q: string
+  list: string
+  path: string
+}
 
 export interface MidiOutCue extends CueBase {
   type: 'midi'
@@ -611,6 +657,15 @@ export interface MidiOutCue extends CueBase {
   hold: boolean
   /** with hold: seconds, 0 = until stopped */
   duration: number
+  /** kind 'msc' */
+  msc: MscMessage
+  /** kind 'sysex': the bytes in hex, "F0 7E 7F 06 01 F7" */
+  sysex: string
+  /** kind 'file': the .mid file and its length (seconds) */
+  file: string
+  fileName: string
+  fileDuration: number
+  fileRel?: string
 }
 
 export type TransportCue = StartCue | StopCue | PauseCue | LoadCue | ResetCue | DevampCue | GotoCue | TargetChangeCue | ArmCue | DisarmCue
@@ -648,6 +703,7 @@ export interface MicCue extends CueBase {
   /** input channel (row) × cue output (column), dB; empty = default */
   matrix: Crosspoints
   outLevels: number[]
+  outGangs?: string[]
   /** -1…1 (two outputs) */
   pan: number
   fadeIn: number
@@ -688,8 +744,13 @@ export interface OscSettings {
 /** timecode in (MIDI Time Code): cues with a timecode trigger fire as it runs over them */
 export interface TimecodeSettings {
   enabled: boolean
+  /** 'mtc': MIDI Time Code from a MIDI input; 'ltc': LTC on an audio input's channel */
+  source: 'mtc' | 'ltc'
   /** MIDI input listened to; '' = all */
   midiInputId: string
+  /** LTC: the audio input (settings.inputs) and which of its channels (0-based) */
+  ltcInput: string
+  ltcChannel: number
   /** rate of the trigger times (an incoming MTC also says its own) */
   fps: TimecodeRate
 }
@@ -715,6 +776,11 @@ export interface AuditionSettings {
 }
 
 export interface ShowSettings {
+  /** new cues of a type start from its template (QLab); see model/templates */
+  templates?: Partial<Record<CueType, Partial<Cue>>>
+  /** SHA-256 of the workspace passcode ('' / missing = none): leaving Show mode asks for it,
+   * and the show opens in Show mode */
+  passcodeHash?: string
   /** buses on one device wait for the slowest one's effects (default on) */
   alignBuses?: boolean
   /** effect presets saved in the show (by effect kind / plugin id) */

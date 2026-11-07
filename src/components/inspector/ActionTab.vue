@@ -15,10 +15,20 @@ import MicCueEditor from './MicCueEditor.vue'
 import MatrixEditor from '../MatrixEditor.vue'
 import FadeFxEditor from './FadeFxEditor.vue'
 import FadeGeometryEditor from './FadeGeometryEditor.vue'
+import GroupTimeline from './GroupTimeline.vue'
 import { busOf } from '../../stores/transport'
+import { OSC_PRESETS } from '../../engine/oscControl'
 import { isBusId, patchOf, QUEUE_BUS, type Crosspoints } from '../../types'
 
 import { cueChannels, cueMatrix, resizeMatrix } from '../../model/matrix'
+
+/** a ready-made OSC command into the Network cue (its address and arguments) */
+function applyOscPreset(c: Cue, index: string) {
+  const p = OSC_PRESETS[Number(index)]
+  if (!p || c.type !== 'network') return
+  c.address = p.address
+  c.args = p.args
+}
 
 const props = defineProps<{ cue: Cue }>()
 const show = useShowStore()
@@ -146,6 +156,10 @@ function setFromTarget() {
             <TimeInput v-model="cue.crossfadeTime" />
           </template>
         </div>
+      </template>
+      <template v-if="cue.mode === 'timeline' && cue.children.length">
+        <h4>{{ t('group.timeline') }}</h4>
+        <GroupTimeline :cue="cue" />
       </template>
       <p class="muted small">{{ t('group.children', { n: cue.children.length }) }}</p>
     </template>
@@ -295,9 +309,15 @@ function setFromTarget() {
         <label>{{ t('net.protocol') }}</label>
         <select v-model="cue.protocol">
           <option value="osc">OSC (UDP)</option>
+          <option value="udp">{{ t('net.udp') }}</option>
           <option value="http">HTTP</option>
         </select>
         <template v-if="cue.protocol === 'osc'">
+          <label>{{ t('net.preset') }}</label>
+          <select value="" @change="applyOscPreset(cue, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''">
+            <option value="" disabled>{{ t('net.presetPick') }}</option>
+            <option v-for="(p, i) in OSC_PRESETS" :key="p.address + i" :value="i">{{ t(p.key as MessageKey) }} — {{ p.address }} {{ p.args }}</option>
+          </select>
           <label>{{ t('net.host') }}</label>
           <div class="inline">
             <input v-model.trim="cue.host" style="width: 150px" />
@@ -308,6 +328,23 @@ function setFromTarget() {
           <input class="mono" v-model.trim="cue.address" placeholder="/cue/1/start" />
           <label>{{ t('net.args') }}</label>
           <input class="mono" v-model="cue.args" placeholder='1 0.5 "text"' />
+        </template>
+        <template v-else-if="cue.protocol === 'udp'">
+          <label>{{ t('net.host') }}</label>
+          <div class="inline">
+            <input v-model.trim="cue.host" style="width: 150px" />
+            <span class="muted">:</span>
+            <input type="number" min="1" max="65535" v-model.number="cue.port" style="width: 80px" />
+          </div>
+          <label>{{ t('net.text') }}</label>
+          <input class="mono" v-model="cue.text" placeholder="GO" spellcheck="false" />
+          <label>{{ t('net.textEnd') }}</label>
+          <select v-model="cue.textEnd" style="width: 150px">
+            <option value="">{{ t('net.endNone') }}</option>
+            <option value="cr">CR</option>
+            <option value="lf">LF</option>
+            <option value="crlf">CR LF</option>
+          </select>
         </template>
         <template v-else>
           <label>{{ t('net.method') }}</label>

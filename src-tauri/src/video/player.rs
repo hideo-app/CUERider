@@ -20,7 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::decode::{Cmd, Decoder, Frame, Item};
 use super::geometry::{place, GeoRamps, Geometry};
-use super::gpu::{Gpu, Rect, Source, VideoTex};
+use super::gpu::{Gpu, ImageTex, Rect, Source, VideoTex};
+use super::image::{self, Picture};
 use super::text::{parse_color, TextImage, TextRenderer, TextSpec};
 use super::ndi;
 use super::obs_share;
@@ -577,10 +578,48 @@ struct TextLayer {
   /// window size the image was made for
   made_for: (u32, u32),
   remove_at: Option<Instant>,
+  /// a still picture instead of a text
+  still: Option<Still>,
+}
+
+/// a picture file on the output: decoded on its own thread, then a texture
+struct Still {
+  fit: Fit,
+  rx: Option<Receiver<Result<Picture, String>>>,
+  tex: Option<ImageTex>,
 }
 
 impl TextLayer {
+  fn text(iid: String, z: u64, text: String, style: TextStyle, opacity: Ramp, geo: GeoRamps) -> TextLayer {
+    TextLayer { iid, z, text, style, opacity, geo, image: None, made_for: (0, 0), remove_at: None, still: None }
+  }
+
+  fn draw_still(&self, gpu: &Gpu, now: Instant) {
+    let Some(tex) = self.still.as_ref().and_then(|s| s.tex.as_ref()) else { return };
+    let (w, h) = (gpu.w as f32, gpu.h as f32);
+    let (dw, dh) = (tex.w as f32, tex.h as f32);
+    let (rect, uv) = match self.still.as_ref().map_or(Fit::Contain, |s| s.fit) {
+      Fit::Fill => (Rect { x: 0.0, y: 0.0, w, h }, [0.0, 0.0, 1.0, 1.0]),
+      Fit::Contain => {
+        let s = (w / dw).min(h / dh);
+        let (rw, rh) = (dw * s, dh * s);
+        (Rect { x: (w - rw) / 2.0, y: (h - rh) / 2.0, w: rw, h: rh }, [0.0, 0.0, 1.0, 1.0])
+      }
+      Fit::Cover => {
+        let s = (w / dw).max(h / dh);
+        let (fu, fv) = ((w / s / dw).min(1.0), (h / s / dh).min(1.0));
+        let (mu, mv) = ((1.0 - fu) / 2.0, (1.0 - fv) / 2.0);
+        (Rect { x: 0.0, y: 0.0, w, h }, [mu, mv, 1.0 - mu, 1.0 - mv])
+      }
+    };
+    let (rect, uv, rot, pivot) = place(rect, uv, &self.geo.at(now), w, h);
+    gpu.draw_turned(Source::Image(tex), rect, uv, self.opacity.value(now) as f32, rot, pivot);
+  }
+
   fn draw(&mut self, gpu: &Gpu, texts: &TextRenderer, now: Instant) {
+    if self.still.is_some() {
+      return self.draw_still(gpu, now);
+    }
     let (w, h) = (gpu.w as f32, gpu.h as f32);
     if self.image.is_none() || self.made_for != (gpu.w, gpu.h) {
       let st = &self.style;
@@ -1337,7 +1376,22 @@ impl Player {
         self.texts.retain(|t| t.iid != iid);
         let z = self.next_z();
         let opacity = Ramp { from: 0.0, to: opacity.clamp(0.0, 1.0), start: now, secs: fade_in.max(0.0), shape: Shape::Smooth };
-        self.texts.push(TextLayer { iid, z, text, style, opacity, geo: GeoRamps::new(geometry, true), image: None, made_for: (0, 0), remove_at: None });
+        self.texts.push(TextLayer::text(iid, z, text, style, opacity, GeoRamps::new(geometry, true)));
+      }
+      ToOutput::Image { iid, file, fit, fade_in, opacity, geometry } => {
+        if !self.visible() {
+          return;
+        }
+        self.texts.retain(|t| t.iid != iid);
+        let z = self.next_z();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+          let _ = tx.send(image::load(&file));
+        });
+        let opacity = Ramp { from: 0.0, to: opacity.clamp(0.0, 1.0), start: now, secs: fade_in.max(0.0), shape: Shape::Smooth };
+        let mut layer = TextLayer::text(iid, z, String::new(), TextStyle::default(), opacity, GeoRamps::new(geometry, false));
+        layer.still = Some(Still { fit, rx: Some(rx), tex: None });
+        self.texts.push(layer);
       }
       ToOutput::Clear => {
         for t in &mut self.texts {
@@ -1360,7 +1414,7 @@ impl Player {
           position: "center".into(),
           ..Default::default()
         };
-        let layer = TextLayer { iid: String::new(), z: u64::MAX, text: format!("{text}\n{name}"), style, opacity: Ramp::fixed(1.0), geo: GeoRamps::new(Geometry::default(), true), image: None, made_for: (0, 0), remove_at: None };
+        let layer = TextLayer::text(String::new(), u64::MAX, format!("{text}\n{name}"), style, Ramp::fixed(1.0), GeoRamps::new(Geometry::default(), true));
         self.ident = Some((now + Duration::from_millis(2500), layer));
       }
       ToOutput::Other => {}
@@ -1418,7 +1472,31 @@ impl Player {
         i += 1;
       }
     }
+    // pictures decoded meanwhile: into textures (or the error to the UI)
+    let mut failed = Vec::new();
+    for t in &mut self.texts {
+      let Some(s) = t.still.as_mut() else { continue };
+      let Some(rx) = s.rx.as_ref() else { continue };
+      match rx.try_recv() {
+        Ok(Ok(p)) => {
+          s.rx = None;
+          match gpu.picture_texture(p.w, p.h, &p.data) {
+            Ok(tex) => s.tex = Some(tex),
+            Err(e) => failed.push((t.iid.clone(), e.message())),
+          }
+        }
+        Ok(Err(e)) => {
+          s.rx = None;
+          failed.push((t.iid.clone(), e));
+        }
+        Err(TryRecvError::Disconnected) => s.rx = None,
+        Err(TryRecvError::Empty) => {}
+      }
+    }
     self.gpu = Some(gpu);
+    for (iid, message) in failed {
+      (self.emit)(FromOutput::Error { target: self.target(), iid, message });
+    }
     self.texts.retain(|t| t.remove_at.is_none_or(|r| now < r));
     if self.ident.as_ref().is_some_and(|(until, _)| now >= *until) {
       self.ident = None;
@@ -1589,6 +1667,7 @@ mod tests {
       start_latency_us: AtomicU64::new(0),
       splices: AtomicU32::new(0),
       seeks: AtomicU32::new(0),
+      left: AtomicU64::new((-1.0f64).to_bits()),
     });
     let v = voice.clone();
     let events: Arc<Mutex<Vec<FromOutput>>> = Arc::default();

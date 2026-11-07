@@ -61,3 +61,12 @@ describe('timecode', () => {
     expect(dueTimecodeCues(null, 100, cues, 25)).toEqual([])
   })
 })
+
+import { ltcFrames } from './timecodeIn'
+
+describe('LTC in', () => {
+  it('turns an engine frame into a frame count at its rate', () => {
+    expect(ltcFrames({ h: 1, m: 0, s: 0, f: 5, fps: 25 })).toEqual({ frames: 25 * 3600 + 5, fps: 25 })
+    expect(ltcFrames({ h: 0, m: 1, s: 0, f: 2, fps: 29.97 })).toEqual({ frames: 1800, fps: 29.97 })
+  })
+})

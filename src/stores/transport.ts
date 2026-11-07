@@ -18,9 +18,12 @@ import { BUFFER_MAX_SECONDS, preloadBuffer } from '../engine/bufferVoice'
 import { GroupHandle, Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
 import { isSkipped, locate, playheadAfterGo, walk } from '../model/tree'
 import { useShowStore } from './show'
-import { TextProxy } from '../engine/textProxy'
+import { ImageProxy, TextProxy } from '../engine/textProxy'
+import { cleanEnvelope } from '../model/envelope'
+import { isImageFile } from '../utils/format'
 import { sendNetworkCue } from '../engine/oscControl'
 import { midiCueBytes, midiOutput, sendMidiBytes } from '../engine/midi'
+import { MidiFileHandle } from '../engine/midiFilePlayer'
 import { LtcGenerator, MtcGenerator, TimecodeHandle } from '../engine/timecodeOut'
 import { t, type MessageKey } from '../i18n'
 
@@ -150,6 +153,7 @@ export const useTransportStore = defineStore('transport', () => {
       routing: routingFor(cue, bus),
       effects: cue.effects ?? [],
       fxOwner: `cue:${cue.id}`,
+      envelope: cleanEnvelope(cue.envelope),
     }
   }
 
@@ -274,6 +278,14 @@ export const useTransportStore = defineStore('transport', () => {
         case 'video': {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
           const route = videoRoute(cue, showStore.listOfCue(cue.id), settings.value)
+          // a still picture: shown like a title (no sound, no media clock)
+          if (isImageFile(cue.file)) {
+            if (!outputEnabled(settings.value, route.target)) return new TimerHandle(cue.endAt > 0 ? cue.endAt : Infinity)
+            const ip = new ImageProxy(iid, { ...cue, target: route.target }, o.fadeIn)
+            ip.onNotice = (m) => notify(cueMsg(cue, m), 'info')
+            ip.onError = (m) => notify(cueMsg(cue, m))
+            return ip
+          }
           const { url: _url, ...opts } = voiceOpts(cue, o, route.bus)
           const soundOn = busEnabled(settings.value, route.bus)
           // video bus off: no picture; the sound (if its bus is on) or the timing only
@@ -323,6 +335,14 @@ export const useTransportStore = defineStore('transport', () => {
       )
     },
     timecode: (cue, iid) => timecodeHandle(cue, iid),
+    midiFile: (cue) => {
+      const h = new MidiFileHandle(
+        () => fetch(mediaUrl(cue.file)).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(t('err.midiFile'))))),
+        () => midiOutput(cue.outputId || settings.value.midi.outputId),
+        cue.fileDuration,
+      )
+      return h
+    },
     played: (cue) => {
       if (settings.value.autoRemovePlayed && showStore.listOfCue(cue.id)?.kind === 'list') showStore.removeCue(cue.id)
     },
@@ -649,6 +669,16 @@ export const useTransportStore = defineStore('transport', () => {
         break
       }
       case 'text': {
+        if (cue.type === 'video' && isImageFile(cue.file)) {
+          if (cue.endAt > 0 && elapsed >= cue.endAt + cue.fadeOut) return false
+          const target = videoRoute(cue, showStore.listOfCue(cue.id), settings.value).target
+          const ip = new ImageProxy(s.iid, { ...cue, target }, 0, elapsed)
+          ip.onNotice = (m) => notify(cueMsg(cue, m), 'info')
+          ip.adopt(s.opacity ?? cue.opacity, outputs[target]?.has(s.iid) ?? false, s.paused, s.geometry)
+          if (outputs[target]?.has(s.iid)) keepItems.add(s.iid)
+          handle = ip
+          break
+        }
         if (cue.type !== 'text' || (cue.duration > 0 && elapsed >= cue.duration + cue.fadeOut)) return false
         const onOutput = outputs[cue.target]?.has(s.iid) ?? false
         const tp = new TextProxy(s.iid, cue, 0, elapsed)

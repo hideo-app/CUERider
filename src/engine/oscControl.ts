@@ -8,6 +8,7 @@ import type { Cue, CueList } from '../types'
 import { CART_BUS, QUEUE_BUS, isBusId, isGroupCue, patchOf } from '../types'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
+import { netState, networkMatches, parseOscArgs } from './netTrigger'
 import { colorName, getCueProp, setCueProp, stepArgs, type Arg, type LiveChange, type PropContext } from './oscProps'
 
 type ShowStore = ReturnType<typeof useShowStore>
@@ -17,6 +18,8 @@ interface OscIn {
   conn: string
   address: string
   args: (string | number | boolean | null)[]
+  /** a plain UDP datagram (not OSC): its text */
+  text?: string
 }
 
 export const WORKSPACE_ID = 'cuerider-workspace'
@@ -92,7 +95,7 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
     if (live.geometry) transport.cueGeometryChanged(c)
     const { geometry: _g, ...values } = live
     if (!Object.keys(values).length || !transport.runtime.isRunning(c.id)) return
-    transport.runtime.fadeCue(c.id, { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ...values })
+    transport.runtime.fadeCue(c.id, { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ride: true, ...values })
   }
 
   /**
@@ -175,7 +178,19 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
     return false
   }
 
+  /** cues whose network trigger this message is: they start (no connect / passcode, as in QLab) */
+  function networkTriggers(m: OscIn): boolean {
+    const hits = show.allCues.filter((c) => networkMatches(c.triggers.network, m))
+    for (const c of hits) transport.triggerCue(c)
+    return hits.length > 0
+  }
+
   function handle(m: OscIn) {
+    // a trigger's address is the user's: it is not also read as a command
+    // what the inspector's "Learn" offers (the app's own polling left out)
+    if (m.text !== undefined || !/^\/(thump|updates|alwaysReply|connect|disconnect|version|workspaces|cueLists|selectedCues|runningCues|runningOrPausedCues|playheadId)|\/(valuesForKeys|isRunning|isPaused|isLoaded|actionElapsed|duration)$/.test(m.address.replace(/^\/workspace\/[^/]+/, '')))
+      netState.last = { address: m.address, args: m.args, text: m.text }
+    if (networkTriggers(m) || m.text !== undefined) return
     let addr = m.address
     // strip /workspace/{id}
     const ws = addr.match(/^\/workspace\/[^/]+(\/.*)$/)
@@ -363,17 +378,26 @@ export async function oscStatus(): Promise<{ running: boolean; port: number; tcp
   }
 }
 
-/** Network cue: OSC args "1 2.5 hello" → [1, 2.5, "hello"] */
-export function parseOscArgs(s: string): (string | number)[] {
-  const out: (string | number)[] = []
-  const re = /"([^"]*)"|(\S+)/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(s))) {
-    if (m[1] !== undefined) out.push(m[1])
-    else out.push(/^-?\d+$/.test(m[2]) ? parseInt(m[2], 10) : /^-?\d*\.\d+$/.test(m[2]) ? parseFloat(m[2]) : m[2])
-  }
-  return out
-}
+export { parseOscArgs }
+
+const TEXT_END = { '': '', cr: '\r', lf: '\n', crlf: '\r\n' } as const
+
+/** ready-made OSC commands for the Network cue (QLab's dictionary, which CueRider answers too) */
+export const OSC_PRESETS: { address: string; args: string; key: string }[] = [
+  { address: '/go', args: '', key: 'netp.go' },
+  { address: '/stop', args: '', key: 'netp.stop' },
+  { address: '/panic', args: '', key: 'netp.panic' },
+  { address: '/pause', args: '', key: 'netp.pause' },
+  { address: '/resume', args: '', key: 'netp.resume' },
+  { address: '/playhead/next', args: '', key: 'netp.next' },
+  { address: '/playhead/previous', args: '', key: 'netp.previous' },
+  { address: '/cue/1/start', args: '', key: 'netp.cueStart' },
+  { address: '/cue/1/stop', args: '', key: 'netp.cueStop' },
+  { address: '/cue/1/pause', args: '', key: 'netp.cuePause' },
+  { address: '/cue/1/level', args: '-6', key: 'netp.cueLevel' },
+  { address: '/cue/1/level/+', args: '3', key: 'netp.cueLevelUp' },
+  { address: '/playhead/1', args: '', key: 'netp.playhead' },
+]
 
 export async function sendNetworkCue(c: Extract<Cue, { type: 'network' }>): Promise<void> {
   if (!isTauri) {
@@ -384,6 +408,7 @@ export async function sendNetworkCue(c: Extract<Cue, { type: 'network' }>): Prom
     throw new Error('OSC requires the desktop app')
   }
   if (c.protocol === 'osc') await invoke('net_osc', { host: c.host, port: c.port, address: c.address, args: parseOscArgs(c.args) })
+  else if (c.protocol === 'udp') await invoke('net_udp', { host: c.host, port: c.port, text: c.text + TEXT_END[c.textEnd ?? ''] })
   else {
     const status = await invoke<number>('net_http', { method: c.method, url: c.url, body: c.body })
     if (status >= 400) throw new Error(`HTTP ${status}`)

@@ -97,6 +97,8 @@ function resetMatrix() {
           :corner="t('matrix.corner')"
           @update:model-value="setMatrix"
           @update:levels="setLevels"
+          :gangs="cue.outGangs ?? []"
+          @update:gangs="cue.outGangs = $event"
         />
         <button v-if="!isDefaultRouting(cue)" type="button" class="reset" @click="resetMatrix">{{ t('matrix.reset') }}</button>
       </div>

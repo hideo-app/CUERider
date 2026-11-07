@@ -30,7 +30,8 @@ use tower_http::services::ServeFile;
 pub const DEFAULT_PORT: u16 = 7531;
 
 const MEDIA_EXT: &[&str] = &[
-  "mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm", "mp4", "m4v", "mov", "mkv", "ogv",
+  "mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm", "mp4", "m4v", "mov", "mkv", "ogv", "png", "jpg",
+  "jpeg", "gif", "bmp", "tif", "tiff", "webp",
 ];
 
 pub struct ObsServer {

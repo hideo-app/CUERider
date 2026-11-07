@@ -23,6 +23,8 @@ use crate::audio::AudioEngine;
 mod decode;
 #[cfg(windows)]
 mod gpu;
+/// still pictures (WIC)
+mod image;
 pub(crate) mod geometry;
 #[cfg(windows)]
 mod mp4;
@@ -162,6 +164,18 @@ pub enum ToOutput {
     iid: String,
     text: String,
     style: TextStyle,
+    #[serde(default)]
+    fade_in: f64,
+    #[serde(default = "one_f")]
+    opacity: f64,
+    #[serde(default)]
+    geometry: geometry::Geometry,
+  },
+  /// a still picture (a Video cue on an image file): shown until stopped
+  Image {
+    iid: String,
+    file: String,
+    fit: Fit,
     #[serde(default)]
     fade_in: f64,
     #[serde(default = "one_f")]

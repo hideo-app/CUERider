@@ -3,7 +3,7 @@
  * optional workspace GO / Stop all / Pause all from MIDI; "learn" captures the next message.
  */
 import { reactive, watch } from 'vue'
-import type { MidiKind, MidiOutCue, MidiTrigger } from '../types'
+import type { MidiKind, MidiOutCue, MidiTrigger, MscMessage } from '../types'
 import { t } from '../i18n'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
@@ -76,23 +76,89 @@ export function midiMatches(t: MidiTrigger, m: MidiMessage): boolean {
 }
 
 const clamp7 = (n: number) => Math.max(0, Math.min(127, Math.round(n) || 0))
-const status = (kind: MidiOutCue['kind'], channel: number) =>
+const status = (kind: MidiKind, channel: number) =>
   ({ noteOff: 0x80, noteOn: 0x90, cc: 0xb0, pc: 0xc0 })[kind] | (Math.max(1, Math.min(16, Math.round(channel) || 1)) - 1)
 
+/** MSC commands, by number */
+export const MSC_COMMANDS: [number, string][] = [
+  [0x01, 'GO'],
+  [0x02, 'STOP'],
+  [0x03, 'RESUME'],
+  [0x04, 'TIMED_GO'],
+  [0x05, 'LOAD'],
+  [0x06, 'SET'],
+  [0x07, 'FIRE'],
+  [0x08, 'ALL_OFF'],
+  [0x09, 'RESTORE'],
+  [0x0a, 'RESET'],
+  [0x0b, 'GO_OFF'],
+]
+
+/** MSC command formats most used, by number */
+export const MSC_FORMATS: [number, string][] = [
+  [0x01, 'Lighting'],
+  [0x02, 'Moving lights'],
+  [0x10, 'Sound'],
+  [0x11, 'Music'],
+  [0x20, 'Machinery'],
+  [0x30, 'Video'],
+  [0x40, 'Projection'],
+  [0x41, 'Film'],
+  [0x50, 'Pyro'],
+  [0x60, 'Production'],
+  [0x7f, 'All types'],
+]
+
+/** an MSC string: digits and dots only (as the standard allows) */
+const mscText = (s: string) => Array.from(s.replace(/[^0-9.]/g, '')).map((ch) => ch.charCodeAt(0))
+
+/** F0 7F <device> 02 <format> <command> [Q number [00 Q list [00 Q path]]] F7 */
+export function mscBytes(m: MscMessage): number[] {
+  const parts = [m.q, m.list, m.path].map((p) => p.trim())
+  // trailing empty parts are left out; one in the middle is sent empty
+  while (parts.length && !parts[parts.length - 1]) parts.pop()
+  const data: number[] = []
+  parts.forEach((p, i) => {
+    if (i) data.push(0)
+    data.push(...mscText(p))
+  })
+  return [0xf0, 0x7f, clamp7(m.device), 0x02, clamp7(m.format), clamp7(m.command), ...data, 0xf7]
+}
+
+/** "F0 7E 7F 06 01 F7" → bytes; null when not a whole SysEx (F0 … F7, data below 0x80) */
+export function parseSysex(hex: string): number[] | null {
+  const parts = hex.trim().split(/[\s,]+/).filter(Boolean)
+  if (!parts.length || parts.some((p) => !/^(0x)?[0-9a-f]{1,2}$/i.test(p))) return null
+  const b = parts.map((p) => parseInt(p.replace(/^0x/i, ''), 16))
+  if (b[0] !== 0xf0 || b[b.length - 1] !== 0xf7 || b.length < 3 || b.slice(1, -1).some((x) => x > 0x7f)) return null
+  return b
+}
+
 /** bytes of a MIDI cue's message; `off` = the message that undoes a held Note On / CC */
-export function midiCueBytes(c: Pick<MidiOutCue, 'kind' | 'channel' | 'data1' | 'data2'>, off = false): number[] {
+export function midiCueBytes(c: Pick<MidiOutCue, 'kind' | 'channel' | 'data1' | 'data2'> & Partial<Pick<MidiOutCue, 'msc' | 'sysex'>>, off = false): number[] {
+  if (c.kind === 'file') return []
+  if (c.kind === 'msc') return off || !c.msc ? [] : mscBytes(c.msc)
+  if (c.kind === 'sysex') return off ? [] : (parseSysex(c.sysex ?? '') ?? [])
   if (off) {
     if (c.kind === 'noteOn') return [status('noteOff', c.channel), clamp7(c.data1), 0]
     if (c.kind === 'cc') return [status('cc', c.channel), clamp7(c.data1), 0]
     return []
   }
   if (c.kind === 'pc') return [status('pc', c.channel), clamp7(c.data1)]
-  return [status(c.kind, c.channel), clamp7(c.data1), clamp7(c.data2)]
+  return [status(c.kind as MidiKind, c.channel), clamp7(c.data1), clamp7(c.data2)]
 }
 
 /** only Note On and CC have an "off" to send when a held cue stops */
 export function canHold(kind: MidiOutCue['kind']): boolean {
   return kind === 'noteOn' || kind === 'cc'
+}
+
+/** what a MIDI cue sends, in a few words (cue list) */
+export function describeMidiCue(c: MidiOutCue): string {
+  if (c.kind === 'msc') return `MSC ${MSC_COMMANDS.find(([n]) => n === c.msc.command)?.[1] ?? c.msc.command} ${c.msc.q}${c.msc.list ? ' / ' + c.msc.list : ''} → ${c.msc.device === 127 ? 'all' : c.msc.device}`
+  if (c.kind === 'sysex') return `SysEx ${c.sysex}`
+  if (c.kind === 'file') return `MIDI file ${c.fileName}`
+  return describeMidi(c as MidiMessage)
 }
 
 export function describeMidi(m: MidiMessage): string {

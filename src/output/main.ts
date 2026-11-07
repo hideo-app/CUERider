@@ -9,7 +9,7 @@
 import { MediaVoice } from '../engine/mediaVoice'
 import type { SinkContext } from '../engine/audioEngine'
 import { VIDEO_CHANNEL, type BusOutputs, type FromOutput, type ToOutput, type VideoAudio } from '../engine/videoBridge'
-import type { BusId, TextStyle, VideoTarget } from '../types'
+import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
 import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
 import { ensurePlatformReady, mediaUrl } from '../platform'
@@ -81,6 +81,9 @@ function handle(m: ToOutput) {
     }
     case 'text':
       showText(m.iid, m.text, m.style, m.fadeIn, m.opacity, geometryOf(m.geometry))
+      break
+    case 'image':
+      showImage(m.iid, m.file, m.fit, m.fadeIn, m.opacity, geometryOf(m.geometry))
       break
     case 'devamp': {
       const iid = m.iid
@@ -224,10 +227,11 @@ function zOf(g: Geometry): string {
 function pictureBox(el: HTMLElement): { x: number; y: number; w: number; h: number } {
   const W = el.clientWidth || innerWidth
   const H = el.clientHeight || innerHeight
-  if (el instanceof HTMLVideoElement && el.style.objectFit === 'contain' && el.videoWidth && el.videoHeight) {
-    const s = Math.min(W / el.videoWidth, H / el.videoHeight)
-    const w = el.videoWidth * s
-    const h = el.videoHeight * s
+  const [iw, ih] = el instanceof HTMLVideoElement ? [el.videoWidth, el.videoHeight] : el instanceof HTMLImageElement ? [el.naturalWidth, el.naturalHeight] : [0, 0]
+  if (el.style.objectFit === 'contain' && iw && ih) {
+    const s = Math.min(W / iw, H / ih)
+    const w = iw * s
+    const h = ih * s
     return { x: (W - w) / 2, y: (H - h) / 2, w, h }
   }
   return { x: 0, y: 0, w: W, h: H }
@@ -245,7 +249,7 @@ addEventListener('resize', () => {
 })
 
 // ---------- text layers (titles / lower thirds) ----------
-const texts = new Map<string, HTMLDivElement>()
+const texts = new Map<string, HTMLElement>()
 const textGeo = new Map<string, Geometry>()
 
 function setOpacity(el: HTMLElement, value: number, seconds: number, curve: Curve = SMOOTH) {
@@ -280,6 +284,28 @@ function showText(iid: string, text: string, st: TextStyle, fadeIn: number, opac
   // its size is known now (the crop is a part of it)
   placeAt(box, geo)
   setOpacity(box, opacity, fadeIn)
+}
+
+/** a still picture (a Video cue on an image): kept with the titles, it has no clock */
+function showImage(iid: string, file: string, fit: VideoFit, fadeIn: number, opacity: number, geo: Geometry) {
+  hideText(iid, 0)
+  const img = document.createElement('img')
+  img.className = 'layer'
+  img.style.objectFit = fit
+  img.style.zIndex = zOf(geo)
+  img.style.opacity = '0'
+  img.draggable = false
+  textGeo.set(iid, geo)
+  // its size is known once loaded (contain: the crop is a part of the picture)
+  img.onload = () => {
+    if (texts.get(iid) === img) placeAt(img, textGeo.get(iid) ?? geo)
+  }
+  img.onerror = () => post({ t: 'error', target, iid, message: t('output.imageError') })
+  img.src = resolveUrl(file)
+  stage.appendChild(img)
+  texts.set(iid, img)
+  placeAt(img, geo)
+  setOpacity(img, opacity, fadeIn)
 }
 
 function hideText(iid: string, fade: number) {

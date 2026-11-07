@@ -118,6 +118,124 @@ impl LtcEncoder {
   }
 }
 
+/// a frame read from an LTC signal: its label and the rate it runs at
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct LtcFrame {
+  pub h: u8,
+  pub m: u8,
+  pub s: u8,
+  pub f: u8,
+  /// 24, 25, 29.97 (drop-frame flag set) or 30
+  pub fps: f64,
+}
+
+const SYNC: u16 = 0b1011_1111_1111_1100;
+
+/// Reads LTC from audio samples, whatever its speed: the bit length is learnt from the
+/// signal (zeros are one long gap between edges, ones two short ones), frames are taken
+/// at each sync word. Forward only (a signal played backwards gives nothing).
+pub struct LtcDecoder {
+  sample_rate: f64,
+  /// samples per bit, learnt
+  period: f64,
+  /// samples since the last edge
+  since: f64,
+  high: bool,
+  /// a first half-bit gap waits for its second (a one)
+  half: bool,
+  /// the last 80 bits, the oldest in bit 0
+  bits: u128,
+  /// bits since the last sync (a frame needs all 80)
+  count: u32,
+  /// the highest frame label read: once a second has gone by, it says the rate whatever
+  /// the speed (23 → 24 fps, 24 → 25, 29 → 30)
+  top: u8,
+}
+
+impl LtcDecoder {
+  pub fn new(sample_rate: u32) -> LtcDecoder {
+    let sample_rate = sample_rate.max(8000) as f64;
+    LtcDecoder { sample_rate, period: sample_rate / (25.0 * 80.0), since: 0.0, high: false, half: false, bits: 0, count: 0, top: 0 }
+  }
+
+  /// the samples of one channel; the frames whose sync word ended in them
+  pub fn push(&mut self, samples: &[f32], out: &mut Vec<LtcFrame>) {
+    // a little hysteresis: noise around zero is no edge
+    const THRESHOLD: f32 = 0.02;
+    // from 10 fps at half speed to 60 fps at double: anything else is not LTC
+    let (min, max) = (self.sample_rate / (60.0 * 80.0), self.sample_rate / (10.0 * 80.0));
+    for &x in samples {
+      self.since += 1.0;
+      let edge = if self.high { x < -THRESHOLD } else { x > THRESHOLD };
+      if !edge {
+        // silence or a stuck signal: start over
+        if self.since > max * 4.0 {
+          self.half = false;
+          self.count = 0;
+          self.top = 0;
+        }
+        continue;
+      }
+      self.high = !self.high;
+      let gap = self.since;
+      self.since = 0.0;
+      if gap < min * 0.4 || gap > max * 1.5 {
+        self.half = false;
+        continue;
+      }
+      if gap < self.period * 0.75 {
+        // half a bit: two of them are a one
+        self.period = (self.period * 0.95 + gap * 2.0 * 0.05).clamp(min, max);
+        if self.half {
+          self.half = false;
+          self.bit(true, out);
+        } else {
+          self.half = true;
+        }
+      } else {
+        self.period = (self.period * 0.95 + gap * 0.05).clamp(min, max);
+        self.half = false;
+        self.bit(false, out);
+      }
+    }
+  }
+
+  fn bit(&mut self, one: bool, out: &mut Vec<LtcFrame>) {
+    self.bits = (self.bits >> 1) | ((one as u128) << 79);
+    self.count = self.count.saturating_add(1);
+    if self.count < 80 || (self.bits >> 64) as u16 != SYNC {
+      return;
+    }
+    self.count = 0;
+    let b = self.bits;
+    let num = |at: u32, n: u32| ((b >> at) & ((1u128 << n) - 1)) as u8;
+    let (f, s, m, h) = (num(0, 4) + 10 * num(8, 2), num(16, 4) + 10 * num(24, 3), num(32, 4) + 10 * num(40, 3), num(48, 4) + 10 * num(56, 2));
+    if f > 29 || s > 59 || m > 59 || h > 23 {
+      return;
+    }
+    let drop = (b >> 10) & 1 == 1;
+    self.top = self.top.max(f);
+    // the labels say the rate once a second has gone by; until then, the speed the bits come at
+    let real = self.sample_rate / (self.period * 80.0);
+    let fps = if drop {
+      29.97
+    } else if self.top >= 23 {
+      match self.top {
+        23 => 24.0,
+        24 => 25.0,
+        _ => 30.0,
+      }
+    } else if real < 24.5 {
+      24.0
+    } else if real < 27.5 {
+      25.0
+    } else {
+      30.0
+    };
+    out.push(LtcFrame { h, m, s, f, fps });
+  }
+}
+
 #[cfg(test)]
 pub mod tests {
   use super::*;
@@ -187,6 +305,35 @@ pub mod tests {
       let first = frame_label(start, rate);
       assert_eq!(frames[0], first, "{rate:?}");
       assert_eq!(frames[1], frame_label(start + 1, rate), "{rate:?}");
+    }
+  }
+
+  #[test]
+  fn a_decoder_reads_the_frames_at_any_rate_and_speed() {
+    for (rate, sr, speed) in [(LtcRate(25.0), 48000, 1.0), (LtcRate(30.0), 44100, 1.0), (LtcRate(29.97), 48000, 1.0), (LtcRate(24.0), 48000, 1.0), (LtcRate(25.0), 48000, 1.1)] {
+      let start = 3600 * rate.nominal() + 5;
+      // a faster signal: the same frames made at a lower sample rate, read at `sr`
+      let mut e = LtcEncoder::new(rate, start, (sr as f64 / speed) as u32);
+      let mut s = vec![0f32; sr as usize];
+      e.fill(&mut s);
+      // at half level, with a little noise
+      for (i, x) in s.iter_mut().enumerate() {
+        *x = *x * 0.5 + if i % 7 == 0 { 0.01 } else { -0.005 };
+      }
+      let mut d = LtcDecoder::new(sr);
+      let mut out = Vec::new();
+      for chunk in s.chunks(441) {
+        d.push(chunk, &mut out);
+      }
+      assert!(out.len() >= 15, "{rate:?} {speed}: {} frames", out.len());
+      // the first frames go by while it learns the bit length; then each one in order
+      let first = out[3];
+      let at = |fr: &LtcFrame| (fr.h as u64, fr.m as u64, fr.s as u64, fr.f as u64);
+      let n = (0..start + 100).find(|k| frame_label(*k, rate) == at(&first)).expect("a frame of the signal");
+      for (k, fr) in out[3..].iter().enumerate() {
+        assert_eq!(at(fr), frame_label(n + k as u64, rate), "{rate:?} {speed}");
+      }
+      assert_eq!(out.last().unwrap().fps, if rate.drop() { 29.97 } else { rate.0 }, "{rate:?} {speed}");
     }
   }
 }

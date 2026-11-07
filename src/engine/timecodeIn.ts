@@ -1,13 +1,30 @@
 /**
- * Timecode in: MIDI Time Code from a MIDI input. Cues with a timecode trigger fire when
+ * Timecode in: MIDI Time Code from a MIDI input, or LTC read by the audio engine from a
+ * channel of an audio input (desktop app). Cues with a timecode trigger fire when
  * the incoming timecode runs over their time; a locate or a jump fires nothing (the cues
  * it skips stay where they are), as in QLab.
  */
 import { reactive, watch } from 'vue'
+import { isTauri, tauriInvoke } from '../platform'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
 import { onSystemMessage } from './midi'
-import { dueTimecodeCues, formatTc, framesToTc, MtcDecoder, nominal, tcTextFrames, type TcFps } from './timecode'
+import { dueTimecodeCues, formatTc, framesToTc, MtcDecoder, nominal, tcTextFrames, tcToFrames, type TcFps } from './timecode'
+
+/** a frame the engine read from LTC */
+export interface LtcIn {
+  h: number
+  m: number
+  s: number
+  f: number
+  fps: number
+}
+
+/** the LTC frame as a frame count at its rate */
+export function ltcFrames(l: LtcIn): { frames: number; fps: TcFps } {
+  const fps = ([24, 25, 29.97, 30] as const).find((r) => Math.abs(r - l.fps) < 0.01) ?? 25
+  return { frames: tcToFrames({ h: l.h, m: l.m, s: l.s, f: l.f }, fps), fps }
+}
 
 /** what the top bar shows */
 export const timecodeState = reactive({
@@ -60,8 +77,26 @@ export function startTimecode(show: ReturnType<typeof useShowStore>, transport: 
     prev = frames
   }
 
+  // LTC frames from the engine (only while it reads an input for us)
+  if (isTauri)
+    void import('@tauri-apps/api/event').then(({ listen }) =>
+      listen<LtcIn>('ltc-in', (ev) => {
+        const s = show.show.settings.timecode
+        if (!s.enabled || s.source !== 'ltc') return
+        const { frames, fps } = ltcFrames(ev.payload)
+        heard(frames, fps, false)
+      }),
+    )
+
   function listen() {
     off?.()
+    const s = show.show.settings.timecode
+    if (s.source === 'ltc') {
+      // the engine reads the input; stopped when it changes or is turned off
+      void tauriInvoke('ltc_listen', { input: s.ltcInput, channel: s.ltcChannel }).catch(() => {})
+      off = () => void tauriInvoke('ltc_listen', { input: '', channel: 0 }).catch(() => {})
+      return
+    }
     off = onSystemMessage((data, _time, inputId) => {
       const s = show.show.settings.timecode
       if (!s.enabled || (s.midiInputId && s.midiInputId !== inputId)) return
@@ -71,7 +106,10 @@ export function startTimecode(show: ReturnType<typeof useShowStore>, transport: 
   }
 
   watch(
-    () => show.show.settings.timecode.enabled,
+    () => {
+      const s = show.show.settings.timecode
+      return s.enabled ? `${s.source}|${s.ltcInput}|${s.ltcChannel}` : ''
+    },
     (on) => {
       if (on) listen()
       else {

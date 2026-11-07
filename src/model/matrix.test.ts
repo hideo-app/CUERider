@@ -72,3 +72,13 @@ describe('patch routing', () => {
     ])
   })
 })
+
+import { gangLevels } from './matrix'
+
+describe('gangs', () => {
+  it('move the levels of a gang together, each in range', () => {
+    expect(gangLevels([0, -3, -58, 0], ['A', 'A', 'A', ''], 0, -6)).toEqual([-6, -9, -60, 0])
+    expect(gangLevels([0, 0], ['', ''], 1, 4)).toEqual([0, 4])
+    expect(gangLevels([0, 0], undefined, 0, 2)).toEqual([2, 0])
+  })
+})

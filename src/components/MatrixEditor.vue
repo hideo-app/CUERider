@@ -7,6 +7,7 @@
  */
 import { ref } from 'vue'
 import type { Crosspoints } from '../types'
+import { gangLevels } from '../model/matrix'
 import { t } from '../i18n'
 
 const props = defineProps<{
@@ -15,11 +16,13 @@ const props = defineProps<{
   colLabels: string[]
   /** level of each column (dB); shown as the first row when given */
   levels?: number[]
+  /** gang of each column level ('' = none): levels with the same letter move together */
+  gangs?: string[]
   /** what the corner cell says (rows ↓ / columns →) */
   corner?: string
   disabled?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [m: Crosspoints]; 'update:levels': [l: number[]] }>()
+const emit = defineEmits<{ 'update:modelValue': [m: Crosspoints]; 'update:levels': [l: number[]]; 'update:gangs': [g: string[]] }>()
 
 const MIN = -60
 const MAX = 12
@@ -39,8 +42,12 @@ function setCell(r: number, c: number, v: number | null) {
 }
 function setLevel(c: number, v: number) {
   const l = props.colLabels.map((_, ci) => level(ci))
-  l[c] = clamp(Math.max(MIN, v))
-  emit('update:levels', l)
+  emit('update:levels', gangLevels(l, props.gangs, c, clamp(Math.max(MIN, v))))
+}
+function setGang(c: number, g: string) {
+  const out = props.colLabels.map((_, ci) => props.gangs?.[ci] ?? '')
+  out[c] = g.trim().slice(0, 2).toUpperCase()
+  emit('update:gangs', out)
 }
 
 // r = -1: the level row
@@ -135,6 +142,20 @@ function label(r: number, c: number): string {
             </button>
           </td>
         </tr>
+        <tr v-if="levels && gangs" class="gangs">
+          <th scope="row" class="small" :title="t('matrix.gangHint')">{{ t('matrix.gang') }}</th>
+          <td v-for="(cl, c) in colLabels" :key="c">
+            <input
+              class="gang mono"
+              :value="gangs[c] ?? ''"
+              :disabled="disabled"
+              maxlength="2"
+              :aria-label="t('matrix.gangOf', { out: cl })"
+              :title="t('matrix.gangHint')"
+              @change="setGang(c, ($event.target as HTMLInputElement).value)"
+            />
+          </td>
+        </tr>
         <tr v-for="(rl, r) in rowLabels" :key="r">
           <th scope="row" class="mono small">{{ rl }}</th>
           <td v-for="(_, c) in colLabels" :key="c">
@@ -214,6 +235,13 @@ td {
 }
 .levels .cell {
   border-style: dashed;
+}
+.gang {
+  width: 38px;
+  height: 20px;
+  padding: 0;
+  text-align: center;
+  font-size: 11px;
 }
 .disabled .cell {
   opacity: 0.5;

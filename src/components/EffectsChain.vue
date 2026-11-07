@@ -326,8 +326,8 @@ onBeforeUnmount(() => {
         <optgroup :label="t('fx.builtin')">
           <option v-for="k in BUILTIN" :key="k" :value="k">{{ t(`fx.kind.${k}` as MessageKey) }}</option>
         </optgroup>
-        <optgroup v-for="[vendor, ps] in vendors" :key="vendor" :label="`CLAP · ${vendor}`">
-          <option v-for="p in ps" :key="p.path + p.id" :value="'clap:' + fx.plugins.indexOf(p)">{{ p.name }}</option>
+        <optgroup v-for="[vendor, ps] in vendors" :key="vendor" :label="vendor">
+          <option v-for="p in ps" :key="p.path + p.id" :value="'clap:' + fx.plugins.indexOf(p)">{{ p.name }} ({{ p.format === 'vst3' ? 'VST3' : 'CLAP' }})</option>
         </optgroup>
       </select>
       <span v-if="fx.scanning" class="muted small">{{ t('fx.scanning') }}</span>

@@ -78,6 +78,8 @@ export function cueRowMenu(cue: Cue): MenuEntry[] {
     edit && { label: t('clip.paste'), icon: ClipboardPaste, shortcut: k('Ctrl+V'), disabled: !show.clipboard.length, action: () => show.paste() },
     edit && { label: t('ctx.pasteProps'), shortcut: k('Ctrl+Shift+V'), disabled: !show.clipboard.length, action: () => (dialogRequest.value = 'pasteProps') },
     edit && { label: t('list.duplicate'), icon: CopyPlus, shortcut: k('Ctrl+D'), action: () => show.duplicateSelected() },
+    edit && one && { label: t('tpl.make', { type: cueTypeLabel(one.type) }), action: () => show.setTemplate(one) },
+    edit && one && !!show.show.settings.templates?.[one.type] && { label: t('tpl.clear', { type: cueTypeLabel(one.type) }), action: () => show.clearTemplate(one.type) },
     edit && 'sep',
     edit && { label: t('ctx.group'), icon: Group, shortcut: k('Ctrl+0'), action: () => void show.newCueOfType('group') },
     edit && hasGroup && { label: t('list.ungroup'), icon: Ungroup, action: () => show.ungroupSelected() },

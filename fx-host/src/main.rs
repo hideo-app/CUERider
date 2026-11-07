@@ -16,6 +16,7 @@
 mod plugin;
 mod presets;
 mod shm;
+mod vst3;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
@@ -89,9 +90,16 @@ fn main() {
   let args: Vec<String> = std::env::args().collect();
   if let Some(i) = args.iter().position(|a| a == "--scan") {
     let path = args.get(i + 1).cloned().unwrap_or_default();
-    let v = match plugin::load_library(&path) {
-      Ok(lib) => json!({"plugins": plugin::describe(&lib), "error": ""}),
-      Err(e) => json!({"plugins": [], "error": e}),
+    let v = if vst3::is_vst3(&path) {
+      match vst3::load_module(&path) {
+        Ok(m) => json!({"plugins": vst3::describe(&m), "error": ""}),
+        Err(e) => json!({"plugins": [], "error": e}),
+      }
+    } else {
+      match plugin::load_library(&path) {
+        Ok(lib) => json!({"plugins": plugin::describe(&lib), "error": ""}),
+        Err(e) => json!({"plugins": [], "error": e}),
+      }
     };
     println!("{v}");
     return;
@@ -99,10 +107,11 @@ fn main() {
   if let Some(i) = args.iter().position(|a| a == "--presets") {
     let path = args.get(i + 1).cloned().unwrap_or_default();
     let id = args.get(i + 2).cloned().unwrap_or_default();
-    let v = match plugin::load_library(&path) {
+    // VST3 presets live in the plugin's own window
+    let v = if vst3::is_vst3(&path) { json!({"presets": [], "error": ""}) } else { match plugin::load_library(&path) {
       Ok(lib) => presets::list(&lib, &id),
       Err(e) => json!({"presets": [], "error": e}),
-    };
+    } };
     println!("{v}");
     return;
   }
@@ -303,7 +312,7 @@ fn commands() {
         let kind = v["kind"].as_u64().unwrap_or(0) as u32;
         let (loc, key) = (v["location"].as_str().map(str::to_string), v["loadKey"].as_str().map(str::to_string));
         with_plug(seg, sub, |p| {
-          if unsafe { presets::load(p.plugin, kind, loc.as_deref(), key.as_deref()) } {
+          if p.vst.is_none() && unsafe { presets::load(p.plugin, kind, loc.as_deref(), key.as_deref()) } {
             ready(seg, sub, p);
           } else {
             out(json!({"ev": "error", "seg": seg, "sub": sub, "msg": "the plugin did not load the preset"}));
@@ -529,6 +538,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
       if let Some((seg, sub)) = MAIN.with(|m| m.borrow().windows.get(&(hwnd.0 as isize)).copied()) {
         let (mut w, mut h) = ((lp.0 & 0xffff) as u32, ((lp.0 >> 16) & 0xffff) as u32);
         with_plug(seg, sub, |p| {
+          if let Some(v) = &p.vst {
+            v.view_resized(w, h);
+            return;
+          }
           let g = &*p.gui;
           if g.can_resize.is_some_and(|c| c(p.plugin)) {
             if let Some(adj) = g.adjust_size {
@@ -568,6 +581,9 @@ fn open_gui(seg: u64, sub: usize) {
   }
   let Some(s) = seg_of(seg) else { return };
   let Some(Some(p)) = s.plugs.get(sub) else { return };
+  if let Some(v) = &p.vst {
+    return open_vst_gui(seg, sub, p, v);
+  }
   if p.gui.is_null() {
     out(json!({"ev": "error", "seg": seg, "sub": sub, "msg": "this plugin has no window"}));
     return;
@@ -636,6 +652,37 @@ fn open_gui(seg: u64, sub: usize) {
   }
 }
 
+/// a VST3 plugin's view in a window of ours
+fn open_vst_gui(seg: u64, sub: usize, p: &Plug, v: &vst3::Vst) {
+  unsafe {
+    let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default();
+    let title = if p.title.is_empty() { p.name.clone() } else { p.title.clone() };
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    let Ok(hwnd) = CreateWindowExW(WS_EX_APPWINDOW, CLASS, &HSTRING::from(title), style, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, None, None, Some(inst.into()), None) else {
+      return;
+    };
+    let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+    let Some((w, h, resizable)) = v.open_view(hwnd.0, dpi.max(96) as f32 / 96.0) else {
+      let _ = DestroyWindow(hwnd);
+      out(json!({"ev": "error", "seg": seg, "sub": sub, "msg": "the plugin's window could not be opened"}));
+      return;
+    };
+    // a view that resizes: a window that does
+    let style = if resizable { WS_OVERLAPPEDWINDOW } else { style };
+    let _ = SetWindowLongW(hwnd, GWL_STYLE, style.0 as i32);
+    MAIN.with(|m| {
+      let mut m = m.borrow_mut();
+      m.windows.insert(hwnd.0 as isize, (seg, sub));
+      m.open.insert((seg, sub), Some(hwnd));
+    });
+    let (ow, oh) = outer_size(w, h, style);
+    let _ = SetWindowPos(hwnd, None, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    let _ = SetForegroundWindow(hwnd);
+    out(json!({"ev": "opened", "seg": seg, "sub": sub}));
+  }
+}
+
 fn resize_window(seg: u64, sub: usize, w: u32, h: u32) {
   if let Some(Some(hwnd)) = MAIN.with(|m| m.borrow().open.get(&(seg, sub)).copied()) {
     unsafe {
@@ -650,6 +697,10 @@ fn resize_window(seg: u64, sub: usize, w: u32, h: u32) {
 fn close_gui(seg: u64, sub: usize, destroyed: bool) {
   let Some(w) = MAIN.with(|m| m.borrow_mut().open.remove(&(seg, sub))) else { return };
   with_plug(seg, sub, |p| unsafe {
+    if let Some(v) = &p.vst {
+      v.close_view();
+      return;
+    }
     let g = &*p.gui;
     if !destroyed {
       if let Some(hide) = g.hide {

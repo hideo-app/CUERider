@@ -23,6 +23,7 @@ import SettingsDialog from './components/SettingsDialog.vue'
 import RenumberDialog from './components/dialogs/RenumberDialog.vue'
 import WarningsDialog from './components/dialogs/WarningsDialog.vue'
 import LoadToTimeDialog from './components/dialogs/LoadToTimeDialog.vue'
+import PasscodeDialog from './components/dialogs/PasscodeDialog.vue'
 import PastePropertiesDialog from './components/dialogs/PastePropertiesDialog.vue'
 import SearchPalette from './components/dialogs/SearchPalette.vue'
 import RelinkDialog from './components/dialogs/RelinkDialog.vue'
@@ -219,7 +220,7 @@ function handleHotkey(hk: string, repeat = false): boolean {
       show.setMode('show')
       return true
     case 'Ctrl+Shift+BracketLeft':
-      show.setMode('edit')
+      show.requestEdit()
       return true
   }
   return false
@@ -428,7 +429,7 @@ onBeforeUnmount(() => {
     </section>
     <footer class="footer">
       <div class="mode">
-        <button :class="{ on: show.canEdit }" @click="show.setMode('edit')" :title="t('mode.editTitle', { key: keyLabel('BracketLeft') })"><Pencil :size="14" /> {{ t('mode.edit') }}</button>
+        <button :class="{ on: show.canEdit }" @click="show.requestEdit()" :title="t('mode.editTitle', { key: keyLabel('BracketLeft') })"><Pencil :size="14" /> {{ t('mode.edit') }}</button>
         <button :class="{ on: !show.canEdit }" @click="show.setMode('show')" :title="t('mode.showTitle', { key: keyLabel('BracketRight') })"><MonitorPlay :size="14" /> {{ t('mode.show') }}</button>
       </div>
       <template v-if="show.canEdit">
@@ -451,6 +452,7 @@ onBeforeUnmount(() => {
     <RenumberDialog v-if="dialog === 'renumber'" @close="dialog = null" />
     <WarningsDialog v-if="dialog === 'warnings'" @close="dialog = null" @relink="dialog = 'relink'" />
     <LoadToTimeDialog v-if="dialog === 'loadTime'" @close="dialog = null" />
+    <PasscodeDialog v-if="show.passcodePrompt" @close="show.passcodePrompt = false" />
     <PastePropertiesDialog v-if="dialog === 'pasteProps'" @close="dialog = null" />
     <SearchPalette v-if="dialog === 'search'" @close="dialog = null" />
     <RelinkDialog v-if="dialog === 'relink'" @close="dialog = null" />

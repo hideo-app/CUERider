@@ -48,6 +48,9 @@ struct OscIn {
   conn: String,
   address: String,
   args: Vec<Value>,
+  /// a UDP datagram that is not OSC: its text (network triggers on plain strings)
+  #[serde(skip_serializing_if = "Option::is_none")]
+  text: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -102,7 +105,13 @@ fn emit_packet<R: Runtime>(app: &AppHandle<R>, conn: &str, data: &[u8]) {
     let mut msgs = Vec::new();
     messages(packet, &mut msgs);
     for m in msgs {
-      let _ = app.emit("osc-in", OscIn { conn: conn.to_string(), address: m.addr, args: to_json(&m.args) });
+      let _ = app.emit("osc-in", OscIn { conn: conn.to_string(), address: m.addr, args: to_json(&m.args), text: None });
+    }
+  } else if conn.starts_with("udp:") && !data.is_empty() && data[0] != b'/' && data[0] != b'#' {
+    // plain text over UDP (a string from a console, a script, another playout)
+    let text = String::from_utf8_lossy(data).trim_end_matches(['\0', '\r', '\n']).to_string();
+    if !text.is_empty() {
+      let _ = app.emit("osc-in", OscIn { conn: conn.to_string(), address: String::new(), args: Vec::new(), text: Some(text) });
     }
   }
 }
@@ -315,6 +324,14 @@ pub async fn net_osc(host: String, port: u16, address: String, args: Vec<Value>)
   let bytes = encode(&address, from_json(&args)).ok_or("invalid OSC message")?;
   let sock = UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
   sock.send_to(&bytes, (host.as_str(), port)).await.map_err(|e| e.to_string())?;
+  Ok(())
+}
+
+/// Network cue: a plain text datagram (consoles, routers, other playouts)
+#[tauri::command]
+pub async fn net_udp(host: String, port: u16, text: String) -> Result<(), String> {
+  let sock = UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
+  sock.send_to(text.as_bytes(), (host.as_str(), port)).await.map_err(|e| e.to_string())?;
   Ok(())
 }
 

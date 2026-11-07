@@ -44,13 +44,22 @@ export function baseName(path: string): string {
 }
 
 const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv']
+/** still pictures: a Video cue shows them until stopped (or for its duration) */
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tif', 'tiff', 'webp']
+const extOf = (name: string) => decodeURIComponent(name.split(/[?#]/)[0]).split('.').pop()?.toLowerCase() ?? ''
+
+/** a file for a Video cue: a video or a still picture */
 export function isVideoFile(name: string): boolean {
-  const ext = name.split('.').pop()?.toLowerCase() ?? ''
-  return VIDEO_EXT.includes(ext)
+  const ext = extOf(name)
+  return VIDEO_EXT.includes(ext) || IMAGE_EXT.includes(ext)
+}
+
+export function isImageFile(name: string): boolean {
+  return IMAGE_EXT.includes(extOf(name))
 }
 
 export const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'webm']
-export const VIDEO_EXTENSIONS = VIDEO_EXT
+export const VIDEO_EXTENSIONS = [...VIDEO_EXT, ...IMAGE_EXT]
 
 /** normalize a KeyboardEvent to a hotkey string like "Ctrl+Shift+A", "F1", "1", "Numpad5" */
 export function eventToHotkey(e: KeyboardEvent): string {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { ChevronRight, Plus, Star, Trash2, X } from 'lucide-vue-next'
-import { useShowStore } from '../stores/show'
+import { useShowStore, cueTypeLabel } from '../stores/show'
+import type { CueType } from '../types'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
 import { videoBridge } from '../engine/videoBridge'
@@ -52,6 +53,13 @@ async function openBackups() {
   }
 }
 const s = computed(() => show.show.settings)
+
+// ---------- workspace passcode ----------
+const newPasscode = ref('')
+async function applyPasscode(code: string) {
+  await show.setPasscode(code)
+  newPasscode.value = ''
+}
 const supportsSink = audioEngine().supportsDeviceSelection
 
 // ---------- native engine: device, output channels, block size, measured latency ----------
@@ -435,6 +443,27 @@ function onToggle(sec: Section, e: Event) {
                 </template>
               </div>
               <span class="muted small">{{ t('settings.transitionHint') }}</span>
+            </div>
+          </div>
+          <div class="field wide">
+            <label>{{ t('passcode.setting') }}</label>
+            <div class="col">
+              <div class="row">
+                <input v-model="newPasscode" type="password" autocomplete="new-password" :placeholder="show.hasPasscode ? t('passcode.change') : t('passcode.new')" :disabled="!show.canEdit" />
+                <button :disabled="!show.canEdit || !newPasscode" @click="applyPasscode(newPasscode)">{{ t('passcode.set') }}</button>
+                <button v-if="show.hasPasscode" :disabled="!show.canEdit" @click="applyPasscode('')">{{ t('passcode.remove') }}</button>
+              </div>
+              <span class="muted small">{{ show.hasPasscode ? t('passcode.on') : t('passcode.settingHint') }}</span>
+            </div>
+          </div>
+          <div class="field wide" v-if="Object.keys(s.templates ?? {}).length">
+            <label>{{ t('tpl.title') }}</label>
+            <div class="col">
+              <div class="row" v-for="type in Object.keys(s.templates ?? {}) as CueType[]" :key="type">
+                <span>{{ cueTypeLabel(type) }}</span>
+                <button class="small-btn" :disabled="!show.canEdit" @click="show.clearTemplate(type)">{{ t('passcode.remove') }}</button>
+              </div>
+              <span class="muted small">{{ t('tpl.hint') }}</span>
             </div>
           </div>
           <div class="field">
@@ -846,11 +875,24 @@ function onToggle(sec: Section, e: Event) {
             <label>{{ t('settings.timecode') }}</label>
             <div class="col">
               <div class="row">
-                <label class="check"><input type="checkbox" v-model="s.timecode.enabled" :disabled="!midiState.supported" /> {{ t('settings.timecodeEnable') }}</label>
-                <select v-model="s.timecode.midiInputId" :disabled="!s.timecode.enabled" :aria-label="t('settings.timecodeInput')">
+                <label class="check"><input type="checkbox" v-model="s.timecode.enabled" :disabled="s.timecode.source === 'mtc' && !midiState.supported" /> {{ t('settings.timecodeEnable') }}</label>
+                <select v-model="s.timecode.source" :aria-label="t('settings.timecodeSource')">
+                  <option value="mtc">MTC (MIDI)</option>
+                  <option value="ltc" :disabled="!isTauri">{{ t('settings.timecodeLtc') }}</option>
+                </select>
+                <select v-if="s.timecode.source === 'mtc'" v-model="s.timecode.midiInputId" :disabled="!s.timecode.enabled" :aria-label="t('settings.timecodeInput')">
                   <option value="">{{ t('settings.midiAllInputs') }}</option>
                   <option v-for="i in midiState.inputs" :key="i.id" :value="i.id">{{ i.name }}</option>
                 </select>
+                <template v-else>
+                  <select v-model="s.timecode.ltcInput" :aria-label="t('settings.timecodeLtcInput')">
+                    <option value="" disabled>{{ t('settings.timecodeLtcPick') }}</option>
+                    <option v-for="i in s.inputs" :key="i.id" :value="i.id">{{ show.inputName(i.id) }}</option>
+                  </select>
+                  <select v-model.number="s.timecode.ltcChannel" :aria-label="t('settings.timecodeLtcChannel')">
+                    <option v-for="(c, k) in s.inputs.find((i) => i.id === s.timecode.ltcInput)?.channels ?? [0]" :key="k" :value="k">{{ t('input.ch', { n: c + 1 }) }}</option>
+                  </select>
+                </template>
                 <select v-model.number="s.timecode.fps" :title="t('settings.timecodeRate')" :aria-label="t('settings.timecodeRate')">
                   <option v-for="r in TC_RATES" :key="r" :value="r">{{ r === 29.97 ? t('tc.rateDf') : `${r} fps` }}</option>
                 </select>
@@ -859,7 +901,7 @@ function onToggle(sec: Section, e: Event) {
                 <template v-if="s.timecode.enabled && timecodeState.text">
                   <span class="mono">{{ timecodeState.text }}</span> · {{ timecodeState.running ? t('settings.timecodeRunning') : t('settings.timecodeStopped') }}
                 </template>
-                <template v-else-if="s.timecode.enabled">{{ t('settings.timecodeWaiting') }}</template>
+                <template v-else-if="s.timecode.enabled">{{ s.timecode.source === 'ltc' ? t('settings.timecodeWaitingLtc') : t('settings.timecodeWaiting') }}</template>
                 <template v-else>{{ t('settings.timecodeHint') }}</template>
               </span>
             </div>

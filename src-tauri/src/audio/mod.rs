@@ -913,6 +913,9 @@ pub struct PlayReq {
   /// playback rate (changes pitch)
   #[serde(default = "one")]
   pub speed: f64,
+  /// level envelope (cue seconds, dB), sorted
+  #[serde(default)]
+  pub envelope: Vec<mixer::EnvPoint>,
   /// crosspoints file channel → cue output (linear); none = the default matrix
   #[serde(default)]
   pub matrix: Option<MatrixSpec>,
@@ -1455,6 +1458,12 @@ impl AudioEngine {
       matrix: r.matrix.as_ref().map(|m| m.to_mat()),
       no_duck: false,
       fx: chain,
+      envelope: {
+        let mut e = r.envelope.clone();
+        e.retain(|p| p.t.is_finite() && p.db.is_finite());
+        e.sort_by(|a, b| a.t.total_cmp(&b.t));
+        e.into_boxed_slice()
+      },
     };
     let (voice, shared) = Voice::new(init, source, rate);
     self.max_id.fetch_max(r.id, Ordering::Relaxed);
@@ -1536,6 +1545,7 @@ impl AudioEngine {
       matrix: r.matrix.as_ref().map(|m| m.to_mat()),
       no_duck: false,
       fx: chain,
+      envelope: Box::new([]),
     };
     let (voice, shared) = Voice::new(init, source, rate);
     self.max_id.fetch_max(r.id, Ordering::Relaxed);
@@ -1568,6 +1578,7 @@ impl AudioEngine {
       matrix: Some(first_only.to_mat()),
       no_duck: true,
       fx: None,
+      envelope: Box::new([]),
     };
     let (voice, shared) = Voice::new(init, source, rate);
     self.max_id.fetch_max(r.id, Ordering::Relaxed);
@@ -1612,7 +1623,7 @@ impl AudioEngine {
           path: e.path.clone(),
           state: if e.shared.state.load(Ordering::Acquire) == ST_PAUSED { "paused" } else { "playing" },
           elapsed: e.shared.elapsed(),
-          duration: total.map_or(0.0, |t| t / e.speed),
+          duration: e.shared.left().map_or_else(|| total.map_or(0.0, |t| t / e.speed), |l| e.shared.elapsed() + l),
         }
       })
       .collect();
@@ -1673,6 +1684,10 @@ impl AudioEngine {
       Op::Pause => Cmd::Pause(id),
       Op::Resume => Cmd::Resume(id),
       Op::Fade { spec, matrix, fx } => {
+        // a new speed: seeks and lengths work with it from now on
+        if let Some(r) = spec.rate.filter(|r| *r > 0.0) {
+          v.speed = r.clamp(0.03, 33.0);
+        }
         // the effect parameters travel apart, as numbers the chain knows
         let rate = slot.rate();
         let fades: Vec<mixer::FxFadeRt> = v
@@ -1765,7 +1780,7 @@ impl AudioEngine {
             },
             elapsed: e.shared.elapsed(),
             level_db: e.shared.level_db(),
-            duration: total.map_or(0.0, |t| t / e.speed),
+            duration: e.shared.left().map_or_else(|| total.map_or(0.0, |t| t / e.speed), |l| e.shared.elapsed() + l),
             infinite: opened && total.is_none(),
             splices,
             seeks: e.shared.seeks.load(Ordering::Acquire),
@@ -1874,6 +1889,55 @@ pub fn audio_play_input(req: InputReq, engine: EngineState<'_>) -> Result<(), St
 #[tauri::command]
 pub fn audio_inputs_status(engine: EngineState<'_>) -> Vec<inputs::InputStatus> {
   engine.inputs_status()
+}
+
+/// LTC in: the reader running now (one at a time), stopped by setting its flag
+static LTC_IN: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// LTC in: reads channel `channel` (of those the input takes) of an audio input for
+/// timecode and sends each frame to the UI as `ltc-in`; an empty `input` stops it
+#[tauri::command]
+pub fn ltc_listen(input: String, channel: u32, app: AppHandle, engine: EngineState<'_>) {
+  if let Some(old) = LTC_IN.lock().unwrap().take() {
+    old.store(true, Ordering::Release);
+  }
+  if input.is_empty() {
+    return;
+  }
+  let stop = Arc::new(AtomicBool::new(false));
+  *LTC_IN.lock().unwrap() = Some(stop.clone());
+  let inputs = engine.inputs.clone();
+  let _ = thread::Builder::new().name("cuerider-ltc-in".into()).spawn(move || {
+    let mut decoder: Option<(u32, ltc::LtcDecoder)> = None;
+    let mut pos = 0u64;
+    let mut buf = Vec::new();
+    let mut frames = Vec::new();
+    while !stop.load(Ordering::Acquire) {
+      thread::sleep(Duration::from_millis(10));
+      let Some((tap, pick)) = inputs.lock().unwrap().get(&input) else {
+        decoder = None;
+        continue;
+      };
+      let Some(&ch) = pick.get(channel as usize) else { continue };
+      if !tap.live() {
+        continue;
+      }
+      let rate = tap.header().rate;
+      if decoder.as_ref().is_none_or(|(r, _)| *r != rate) {
+        // a new device (or rate): from what arrives from now on
+        decoder = Some((rate, ltc::LtcDecoder::new(rate)));
+        pos = tap.written();
+        continue;
+      }
+      buf.clear();
+      pos = tap.read_channel(pos, ch, &mut buf);
+      frames.clear();
+      decoder.as_mut().unwrap().1.push(&buf, &mut frames);
+      for f in &frames {
+        let _ = app.emit("ltc-in", f);
+      }
+    }
+  });
 }
 
 /// Mic cues whose plugins are started ahead (standby, carts)
@@ -2053,6 +2117,7 @@ mod tests {
         tag: "i1".into(),
         effects: vec![],
         fx_owner: String::new(),
+        envelope: vec![],
       })
       .unwrap();
     thread::sleep(Duration::from_millis(800));
@@ -2220,6 +2285,7 @@ mod tests {
       tag: String::new(),
       effects: vec![],
       fx_owner: String::new(),
+      envelope: vec![],
     };
     engine.play(req(1, plain)).unwrap();
 

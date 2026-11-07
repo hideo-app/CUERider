@@ -518,6 +518,13 @@ impl Gpu {
     }
   }
 
+  /// a picture's premultiplied BGRA pixels into a texture of its size
+  pub fn picture_texture(&self, w: u32, h: u32, data: &[u8]) -> windows::core::Result<ImageTex> {
+    let (tex, srv) = self.texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0))?;
+    unsafe { self.ctx.UpdateSubresource(&tex, 0, None, data.as_ptr() as _, w * 4, 0) };
+    Ok(ImageTex { tex, srv, w, h })
+  }
+
   /// a BGRA texture other code can draw into (text, via Direct2D)
   pub fn image_texture(&self, w: u32, h: u32) -> windows::core::Result<ImageTex> {
     let (tex, srv) = self.texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;

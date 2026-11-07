@@ -1,5 +1,7 @@
-//! One CLAP plugin instance: loading, the host side of its extensions, processing a block,
-//! state, parameters.
+//! One plugin instance: loading, the host side of its extensions, processing a block,
+//! state, parameters. CLAP here; a VST3 plugin is a `Plug` too, its work done by
+//! `crate::vst3::Vst` (the `vst` field).
+
 //!
 //! Threads, as CLAP wants them: everything but processing on the main thread (which runs
 //! the message loop); `start_processing` / `process` / `stop_processing` on the audio
@@ -405,9 +407,12 @@ pub const RUN_ACTIVE: u8 = 1;
 pub const RUN_PROCESSING: u8 = 2;
 
 pub struct Plug {
+  /// the CLAP plugin (null for a VST3 one)
   pub plugin: *const clap_plugin,
   pub host: Box<HostCtx>,
-  _lib: Arc<Library>,
+  _lib: Option<Arc<Library>>,
+  /// a VST3 plugin (None for a CLAP one)
+  pub vst: Option<Box<crate::vst3::Vst>>,
   params: *const clap_plugin_params,
   state: *const clap_plugin_state,
   pub gui: *const clap_plugin_gui,
@@ -428,9 +433,8 @@ unsafe impl Send for Plug {}
 unsafe impl Sync for Plug {}
 
 impl Plug {
-  /// makes and initialises the plugin `id` of the library at `path` (main thread)
-  pub fn create(path: &str, id: &str, title: &str) -> Result<Box<Plug>, String> {
-    let lib = open_library(path)?;
+  /// the host context a plugin talks to (its flags read by the main thread)
+  fn new_host() -> Box<HostCtx> {
     let mut host = Box::new(HostCtx {
       host: clap_host {
         clap_version: CLAP_VERSION,
@@ -455,6 +459,36 @@ impl Plug {
       param_out: Mutex::new(Vec::with_capacity(256)),
     });
     host.host.host_data = &*host as *const HostCtx as *mut c_void;
+    host
+  }
+
+  /// makes and initialises the plugin `id` of the library at `path` (main thread): a CLAP
+  /// file, or a VST3 module (its class id in hex)
+  pub fn create(path: &str, id: &str, title: &str) -> Result<Box<Plug>, String> {
+    let host = Self::new_host();
+    if crate::vst3::is_vst3(path) {
+      let v = crate::vst3::Vst::create(path, id, &*host as *const HostCtx)?;
+      let name = v.name.clone();
+      return Ok(Box::new(Plug {
+        plugin: std::ptr::null(),
+        host,
+        _lib: None,
+        vst: Some(Box::new(v)),
+        params: std::ptr::null(),
+        state: std::ptr::null(),
+        gui: std::ptr::null(),
+        latency: std::ptr::null(),
+        in_ports: Vec::new(),
+        out_ports: Vec::new(),
+        run: AtomicU8::new(RUN_INACTIVE),
+        want_stop: AtomicBool::new(false),
+        bypass: AtomicBool::new(false),
+        pending: Mutex::new(Vec::new()),
+        title: title.to_string(),
+        name,
+      }));
+    }
+    let lib = open_library(path)?;
     let cid = CString::new(id).map_err(|e| e.to_string())?;
     unsafe {
       let f = &*lib.factory;
@@ -495,7 +529,8 @@ impl Plug {
       Ok(Box::new(Plug {
         plugin,
         host,
-        _lib: lib,
+        _lib: Some(lib),
+        vst: None,
         params: ext(plugin, CLAP_EXT_PARAMS),
         state: ext(plugin, CLAP_EXT_STATE),
         gui: ext(plugin, CLAP_EXT_GUI),
@@ -513,6 +548,13 @@ impl Plug {
   }
 
   pub fn activate(&self, rate: u32) -> bool {
+    if let Some(v) = &self.vst {
+      let ok = v.activate(rate);
+      if ok {
+        self.run.store(RUN_ACTIVE, Ordering::Release);
+      }
+      return ok;
+    }
     unsafe {
       let ok = (*self.plugin).activate.is_some_and(|a| a(self.plugin, rate as f64, 1, MAX_BLOCK as u32));
       if ok {
@@ -532,25 +574,35 @@ impl Plug {
     while self.run.load(Ordering::Acquire) == RUN_PROCESSING && t.elapsed() < std::time::Duration::from_millis(300) {
       std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    unsafe {
-      if let Some(d) = (*self.plugin).deactivate {
-        d(self.plugin);
-      }
+    match &self.vst {
+      Some(v) => v.deactivate(),
+      None => unsafe {
+        if let Some(d) = (*self.plugin).deactivate {
+          d(self.plugin);
+        }
+      },
     }
     self.run.store(RUN_INACTIVE, Ordering::Release);
     self.want_stop.store(false, Ordering::Release);
   }
 
   pub fn latency(&self) -> u32 {
+    if let Some(v) = &self.vst {
+      return v.latency();
+    }
     unsafe { if self.latency.is_null() { 0 } else { (*self.latency).get.map_or(0, |g| g(self.plugin)) } }
   }
 
   pub fn has_gui(&self) -> bool {
-    !self.gui.is_null()
+    self.vst.as_ref().map_or(!self.gui.is_null(), |v| v.has_gui())
   }
 
   /// the parameters (id, name, module, range, default, value, flags)
   pub fn params_info(&self) -> Vec<Value> {
+    if let Some(v) = &self.vst {
+      v.rescan();
+      return v.params_info();
+    }
     let mut out = Vec::new();
     if self.params.is_null() {
       return out;
@@ -581,6 +633,9 @@ impl Plug {
 
   /// the value shown for a parameter value
   pub fn value_text(&self, id: u32, value: f64) -> Option<String> {
+    if let Some(v) = &self.vst {
+      return v.value_text(id, value);
+    }
     if self.params.is_null() {
       return None;
     }
@@ -596,6 +651,9 @@ impl Plug {
   }
 
   pub fn save_state(&self) -> Option<Vec<u8>> {
+    if let Some(v) = &self.vst {
+      return v.save_state();
+    }
     if self.state.is_null() {
       return None;
     }
@@ -605,6 +663,9 @@ impl Plug {
   }
 
   pub fn load_state(&self, data: Vec<u8>) -> bool {
+    if let Some(v) = &self.vst {
+      return v.load_state(data);
+    }
     if self.state.is_null() {
       return false;
     }
@@ -615,6 +676,15 @@ impl Plug {
 
   /// parameter changes while not processing (main thread): through `flush`
   pub fn flush(&self, changes: &[(u32, f64)]) -> Vec<(u32, f64)> {
+    if let Some(v) = &self.vst {
+      // the controller now; the processor with its first block
+      let mut p = self.pending.lock().unwrap();
+      for (id, x) in changes {
+        v.set_controller(*id, *x);
+        p.push((*id, *x));
+      }
+      return Vec::new();
+    }
     if self.params.is_null() {
       return Vec::new();
     }
@@ -632,6 +702,11 @@ impl Plug {
 
   /// a parameter change, now (not processing) or with the next block
   pub fn set_param(&self, id: u32, value: f64) -> Vec<(u32, f64)> {
+    if let Some(v) = &self.vst {
+      v.set_controller(id, value);
+      self.pending.lock().unwrap().push((id, value));
+      return Vec::new();
+    }
     if self.run.load(Ordering::Acquire) == RUN_INACTIVE {
       self.flush(&[(id, value)])
     } else {
@@ -641,6 +716,9 @@ impl Plug {
   }
 
   pub fn on_main_thread(&self) {
+    if self.vst.is_some() {
+      return;
+    }
     unsafe {
       if let Some(f) = (*self.plugin).on_main_thread {
         f(self.plugin);
@@ -652,6 +730,34 @@ impl Plug {
   pub fn process(&self, work: &mut Work, ch: usize, n: usize) {
     let run = self.run.load(Ordering::Acquire);
     if run == RUN_INACTIVE {
+      return;
+    }
+    if let Some(v) = &self.vst {
+      if self.want_stop.load(Ordering::Acquire) {
+        if run == RUN_PROCESSING {
+          v.stop_processing();
+          self.run.store(RUN_ACTIVE, Ordering::Release);
+        }
+        return;
+      }
+      if run == RUN_ACTIVE {
+        if !v.start_processing() {
+          return;
+        }
+        self.run.store(RUN_PROCESSING, Ordering::Release);
+      }
+      if n == 0 {
+        return;
+      }
+      let mut pend = std::mem::take(&mut work.pend);
+      if let Ok(mut p) = self.pending.try_lock() {
+        let room = pend.capacity() - pend.len();
+        let k = p.len().min(room);
+        pend.extend(p.drain(..k));
+      }
+      v.process(work, ch, n, &mut pend, &self.host);
+      pend.clear();
+      work.pend = pend;
       return;
     }
     unsafe {
@@ -745,6 +851,9 @@ impl Plug {
 impl Drop for Plug {
   fn drop(&mut self) {
     self.deactivate();
+    if self.vst.is_some() {
+      return;
+    }
     unsafe {
       if let Some(d) = (*self.plugin).destroy {
         d(self.plugin);
@@ -762,11 +871,13 @@ pub struct Work {
   pub ins: InEvents,
   pub outs: OutEvents,
   pub steady: i64,
+  /// a VST3 plugin's values for its next block
+  pub pend: Vec<(u32, f64)>,
 }
 
 impl Work {
   pub fn new() -> Work {
     let bufs = || (0..MAXC).map(|_| vec![0f32; MAX_BLOCK]).collect::<Vec<_>>();
-    Work { a: bufs(), b: bufs(), spare: bufs(), silence: vec![0f32; MAX_BLOCK], ins: InEvents { list: Vec::with_capacity(512) }, outs: OutEvents { list: Vec::with_capacity(512) }, steady: 0 }
+    Work { a: bufs(), b: bufs(), spare: bufs(), silence: vec![0f32; MAX_BLOCK], ins: InEvents { list: Vec::with_capacity(512) }, outs: OutEvents { list: Vec::with_capacity(512) }, steady: 0, pend: Vec::with_capacity(512) }
   }
 }

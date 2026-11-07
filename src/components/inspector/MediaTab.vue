@@ -7,7 +7,7 @@ import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { isWebTarget } from '../../types'
 import { TRANSITION_MODES, transitionLabel, useTransportStore } from '../../stores/transport'
-import { formatDb, formatTime } from '../../utils/format'
+import { formatDb, formatTime, isImageFile } from '../../utils/format'
 import { pickMediaFiles } from '../../platform'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
@@ -15,6 +15,7 @@ import Waveform from '../Waveform.vue'
 import LoudnessControl from './LoudnessControl.vue'
 import MatrixEditor from '../MatrixEditor.vue'
 import GeometryEditor from './GeometryEditor.vue'
+import EnvelopeEditor from './EnvelopeEditor.vue'
 import { busOf } from '../../stores/transport'
 import { patchOf, type Crosspoints } from '../../types'
 import { cueChannels, cueMatrix, isDefaultRouting } from '../../model/matrix'
@@ -34,6 +35,8 @@ watch(
 const effectiveTransition = computed(() => (props.cue.transition !== 'default' ? props.cue.transition : show.show.settings.transition))
 const fileEnd = computed(() => mediaEnd(props.cue))
 const effectiveLength = computed(() => mediaLength(props.cue))
+/** a Video cue on a still picture: no sound, no clock; `endAt` = how long it shows */
+const still = computed(() => props.cue.type === 'video' && isImageFile(props.cue.file))
 const infinite = computed({
   get: () => props.cue.playCount === 0,
   set: (v: boolean) => (props.cue.playCount = v ? 0 : 1),
@@ -101,6 +104,15 @@ function sortSlices() {
         <div class="file-name" :title="cue.file">{{ cue.fileName || t('insp.noFile') }}</div>
         <button @click="replaceFile">{{ t('common.choose') }}</button>
       </div>
+      <div v-if="still" class="insp-grid">
+        <label>{{ t('insp.stillDuration') }}</label>
+        <div class="inline"><TimeInput v-model="cue.endAt" /><span class="muted small">{{ t('insp.stillDurationHint') }}</span></div>
+        <label>Fade in</label>
+        <TimeInput v-model="cue.fadeIn" />
+        <label>Fade out</label>
+        <TimeInput v-model="cue.fadeOut" />
+      </div>
+      <template v-else>
       <div class="muted small" v-if="cue.fileDuration">
         {{ t('insp.fileDuration') }} <span class="mono">{{ formatTime(cue.fileDuration) }}</span> · {{ t('insp.inUse') }}
         <span class="mono">{{ formatTime(effectiveLength) }}</span>
@@ -158,6 +170,10 @@ function sortSlices() {
         <button @click="addSlice" :disabled="!cue.fileDuration"><Plus :size="14" /> {{ t('insp.addSlice') }}</button>
         <span class="muted small">{{ t('insp.slicePlaysHint') }}</span>
       </div>
+
+      <h4>{{ t('env.title') }}</h4>
+      <EnvelopeEditor :cue="cue" />
+      </template>
     </template>
 
     <template v-else>
@@ -180,15 +196,17 @@ function sortSlices() {
             <input type="range" min="0" max="1" step="0.01" v-model.number="cue.opacity" />
             <span class="val">{{ Math.round(cue.opacity * 100) }}%</span>
           </div>
-          <label></label>
-          <label class="check"><input type="checkbox" v-model="cue.holdLastFrame" /> {{ t('insp.holdLastFrame') }}</label>
+          <template v-if="!still">
+            <label></label>
+            <label class="check"><input type="checkbox" v-model="cue.holdLastFrame" /> {{ t('insp.holdLastFrame') }}</label>
+          </template>
           <label>{{ t('geo.title') }}</label>
           <GeometryEditor :target="cue" crop @change="transport.cueGeometryChanged(cue)" />
         </div>
-        <h4>{{ t('insp.sectionAudio') }}</h4>
+        <h4 v-if="!still">{{ t('insp.sectionAudio') }}</h4>
       </template>
       <!-- the sound: where it goes, then how loud and where in the stereo image -->
-      <div class="insp-grid">
+      <div v-if="!still" class="insp-grid">
         <label>{{ t('insp.output') }}</label>
         <div class="out-col">
           <BusSelect
@@ -227,6 +245,8 @@ function sortSlices() {
               :corner="t('matrix.corner')"
               @update:model-value="setMatrix"
               @update:levels="setLevels"
+              :gangs="cue.outGangs ?? []"
+              @update:gangs="cue.outGangs = $event"
             />
             <div class="matrix-foot">
               <span class="muted small">{{ t('matrix.cueHint', { patch: show.patchName(patch.id), n: outputs }) }}</span>

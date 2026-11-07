@@ -37,6 +37,7 @@ export type ToOutput =
   | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
   | ({ t: 'text'; text: string; style: TextStyle; fadeIn: number; opacity: number; geometry?: Geometry } & Targeted)
+  | ({ t: 'image'; file: string; fit: VideoFit; fadeIn: number; opacity: number; geometry?: Geometry } & Targeted)
   | ({ t: 'stop'; fade: number } & Targeted)
   | ({ t: 'pause' } & Targeted)
   | ({ t: 'resume' } & Targeted)
@@ -82,6 +83,8 @@ export interface LinkedOutput {
   readonly target: VideoTarget
   remoteLost(): void
   remoteReady(playing: Set<string>): void
+  /** the output could not show it (a picture that does not load) */
+  remoteError?(message: string): void
 }
 
 /**
@@ -233,9 +236,12 @@ class VideoBridge {
       case 'sliceEnd':
         this.proxy(m)?.remoteSliceEnd()
         break
-      case 'error':
-        this.proxy(m)?.remoteError(m.message)
+      case 'error': {
+        const p = this.proxy(m)
+        if (p) p.remoteError(m.message)
+        else this.linked.get(m.iid)?.remoteError?.(m.message)
         break
+      }
     }
   }
 

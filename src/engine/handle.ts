@@ -50,6 +50,9 @@ export interface FadeSpec {
   /** picture position, scale, rotation, crop (relative: added, scale multiplied) */
   geometry?: GeoFade
   stopWhenDone: boolean
+  /** a value ridden from outside (OSC), not a Fade cue: the cue's own fade-out at the end
+   * still happens (a level that comes during it is left out) */
+  ride?: boolean
 }
 
 

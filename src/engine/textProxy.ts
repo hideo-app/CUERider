@@ -5,12 +5,15 @@
 import type { FadeSpec, Handle } from './handle'
 import { Timer } from './handle'
 import { videoBridge, type LinkedOutput } from './videoBridge'
-import type { TextCue } from '../types'
+import type { TextCue, VideoCue } from '../types'
 import { fadeGeometry, geometryOf, setAll, type Geometry } from '../model/geometry'
+
+/** what a still shows for: a Text cue, or a Video cue on a picture (its `endAt` = how long) */
+type StillCue = Pick<TextCue, 'target' | 'duration' | 'fadeOut' | 'opacity' | 'geometry'> & Partial<Pick<TextCue, 'text' | 'style'>>
 
 export class TextProxy implements Handle, LinkedOutput {
   readonly iid: string
-  private readonly cue: TextCue
+  protected readonly cue: StillCue
   private readonly fadeIn: number
   private timer: Timer
   private finished = false
@@ -22,9 +25,10 @@ export class TextProxy implements Handle, LinkedOutput {
   onEnded?: () => void
   /** non-fatal information for the operator (e.g. OBS not connected yet) */
   onNotice?: (msg: string) => void
+  onError?: (msg: string) => void
 
   /** `already`: seconds it has been on (taken over after a page reload) */
-  constructor(iid: string, cue: TextCue, fadeIn: number, already = 0) {
+  constructor(iid: string, cue: StillCue, fadeIn: number, already = 0) {
     this.iid = iid
     this.cue = JSON.parse(JSON.stringify(cue))
     this.fadeIn = fadeIn
@@ -72,7 +76,7 @@ export class TextProxy implements Handle, LinkedOutput {
     return this.timer.paused
   }
 
-  private send(m: Record<string, unknown> & { t: string }) {
+  protected send(m: Record<string, unknown> & { t: string }) {
     videoBridge().post({ ...m, target: this.cue.target, iid: this.iid } as never)
   }
 
@@ -88,11 +92,23 @@ export class TextProxy implements Handle, LinkedOutput {
     else this.onNotice?.(b.waitingMessage(this.cue.target))
   }
 
-  private show(fadeIn: number) {
+  protected show(fadeIn: number) {
     this.send({ t: 'text', text: this.cue.text, style: this.cue.style, fadeIn, opacity: this.opacity, ...(this.geometry ? { geometry: this.geometry } : {}) })
   }
 
+  protected get shownOpacity() {
+    return this.opacity
+  }
+  protected get shownGeometry() {
+    return this.geometry
+  }
+
   remoteLost() {}
+
+  remoteError(message: string) {
+    this.onError?.(message)
+    this.stop(0)
+  }
 
   remoteReady(playing: Set<string>) {
     if (this.started && !this.finished && !playing.has(this.iid)) this.show(0)
@@ -138,5 +154,22 @@ export class TextProxy implements Handle, LinkedOutput {
     this.finished = true
     videoBridge().unlink(this.iid)
     this.onEnded?.()
+  }
+}
+
+/** a Video cue on a still picture: shown like a title, for `endAt` seconds (0 = until stopped) */
+export class ImageProxy extends TextProxy {
+  private readonly file: string
+  private readonly fit: VideoCue['fit']
+
+  constructor(iid: string, cue: VideoCue, fadeIn: number, already = 0) {
+    super(iid, { target: cue.target, duration: cue.endAt > 0 ? cue.endAt : 0, fadeOut: cue.fadeOut, opacity: cue.opacity, geometry: cue.geometry }, fadeIn, already)
+    this.file = cue.file
+    this.fit = cue.fit
+  }
+
+  protected show(fadeIn: number) {
+    const g = this.shownGeometry
+    this.send({ t: 'image', file: this.file, fit: this.fit, fadeIn, opacity: this.shownOpacity, ...(g ? { geometry: g } : {}) })
   }
 }

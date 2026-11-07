@@ -138,6 +138,28 @@ impl Tap {
     p
   }
 
+  /// channel `ch`'s samples from frame `from` to the last written (at most a ring's worth:
+  /// a reader that fell further behind skips ahead); returns where to read next time
+  pub fn read_channel(&self, from: u64, ch: usize, out: &mut Vec<f32>) -> u64 {
+    let h = self.header();
+    if h.magic != TAP_MAGIC || h.capacity == 0 || ch >= h.channels as usize {
+      return from;
+    }
+    let (chs, cap) = (h.channels as usize, h.capacity as u64);
+    let written = h.written.load(Ordering::Acquire);
+    let start = from.max(written.saturating_sub(cap - 1)).min(written);
+    let data = self.data() as *const f32;
+    for k in start..written {
+      out.push(unsafe { *data.add(((k % cap) as usize) * chs + ch) });
+    }
+    written
+  }
+
+  /// frames written so far
+  pub fn written(&self) -> u64 {
+    self.header().written.load(Ordering::Acquire)
+  }
+
   /// appends interleaved frames (`channels` wide); the single writer only (local taps)
   pub fn write(&self, samples: &[f32]) {
     let Mem::Local(_) = &self.mem else { return };

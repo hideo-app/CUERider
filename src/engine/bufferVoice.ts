@@ -7,6 +7,7 @@
 import type { FxSlot } from '../types'
 import type { FadeSpec, Handle } from './handle'
 import { dbToGain } from '../utils/format'
+import { envelopeDb } from '../model/envelope'
 import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
 import { VoiceChain } from './voiceChain'
@@ -148,20 +149,22 @@ export class BufferVoice implements Handle {
     this.schedule(next, next.start, last.endWhen, before)
   }
 
-  private armEndFade() {
+  /** `from`: the level the fade starts at (default: the present one), not before `after` */
+  private armEndFade(from?: number, after = 0) {
     const fo = this.opts.fadeOut
     if (fo <= 0 || this.manualFade || this.endFading) return
     this.endFading = true
-    const at = Math.max(this.ctx.currentTime, this.endWhen - fo)
+    const at = Math.max(this.ctx.currentTime, after, this.endWhen - fo)
     const g = this.chain.level.gain
     g.cancelScheduledValues(at)
-    g.setValueAtTime(g.value, at)
+    g.setValueAtTime(from ?? g.value, at)
     g.linearRampToValueAtTime(0, this.endWhen)
   }
 
   tick() {
     if (this.finished || this._paused) return
     const now = this.ctx.currentTime
+    if (this.opts.envelope?.length) this.chain.setEnvelope(envelopeDb(this.opts.envelope, this.elapsed))
     // drop finished passes, keep the current one
     while (this.queue.length > 1 && this.queue[0].endWhen <= now) this.queue.shift()
     if (this.devampCb && now >= this.devampAt) {
@@ -207,6 +210,16 @@ export class BufferVoice implements Handle {
 
   fade(spec: FadeSpec) {
     if (this.finished) return
+    if (spec.ride) {
+      // the end fade stays: once in it a ridden level is left out; before it, it is planned again
+      const inEnd = this.endFading && this.ctx.currentTime >= this.endWhen - this.opts.fadeOut
+      this.chain.fadeLevelPan(inEnd ? { ...spec, level: undefined } : spec)
+      if (this.endFading && !inEnd && spec.level !== undefined) {
+        this.endFading = false
+        this.armEndFade(dbToGain(spec.relative ? Math.min(12, this.chain.levelDb + spec.level) : spec.level), this.ctx.currentTime + spec.duration)
+      }
+      return
+    }
     this.manualFade = true
     this.chain.fadeLevelPan(spec)
     if (spec.stopWhenDone) this.chain.scheduleFinish(spec.duration, () => this.finish())

@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
 import { busIds, CART_BUS, FIXED_BUSES, hasTarget, isBusId, isGroupCue, isMediaCue, isWebTarget, MAX_BUSES, QUEUE_BUS, WINDOW_TARGET, type OutputKind } from '../types'
-import { baseName, isVideoFile, uid } from '../utils/format'
+import { baseName, isImageFile, isVideoFile, uid } from '../utils/format'
 import {
   askSaveChanges,
   confirmDialog,
@@ -32,6 +32,7 @@ import { parseCues, pasteProperties, preparePaste, serializeCues, topLevelSelect
 import { missingFiles as checkMissing } from '../engine/waveform'
 import { basename, dirname, isLocalPath, relativeTo, resolveFrom } from '../model/paths'
 import { loudnessKey, normalizedTrim } from '../model/loudness'
+import { applyTemplate, makeTemplate, passcodeHash } from '../model/templates'
 
 /** how often a timestamped copy of a changed show goes to the backup folder */
 const SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000
@@ -433,7 +434,50 @@ export const useShowStore = defineStore('show', () => {
     const s = show.value.settings
     if (cue.type === 'video' || cue.type === 'text') cue.target = s.videoTarget
     if (cue.type === 'video') cue.bus = s.videoBus === 'embed' && !isWebTarget(s.videoTarget, s) ? 'auto' : s.videoBus
-    return cue
+    // the type's template, if the show has one
+    return applyTemplate(cue, s.templates?.[cue.type])
+  }
+
+  // ---------- templates ----------
+  /** `c` becomes the template of its type (new cues of that type start from it) */
+  function setTemplate(c: Cue) {
+    if (!canEdit.value) return
+    const s = show.value.settings
+    s.templates = { ...(s.templates ?? {}), [c.type]: makeTemplate(c) }
+    lastInfo.value = t('tpl.set', { type: cueTypeLabel(c.type) })
+  }
+
+  function clearTemplate(type: CueType) {
+    if (!canEdit.value || !show.value.settings.templates?.[type]) return
+    const { [type]: _gone, ...rest } = show.value.settings.templates
+    show.value.settings.templates = rest
+    lastInfo.value = t('tpl.cleared', { type: cueTypeLabel(type) })
+  }
+
+  // ---------- workspace passcode ----------
+  /** the passcode dialog is open (asked to leave Show mode) */
+  const passcodePrompt = ref(false)
+  const hasPasscode = computed(() => !!show.value.settings.passcodeHash)
+
+  /** Edit mode, or the passcode dialog first */
+  function requestEdit() {
+    if (canEdit.value) return
+    if (hasPasscode.value) passcodePrompt.value = true
+    else setMode('edit')
+  }
+
+  /** the passcode typed: right = Edit mode */
+  async function unlock(code: string): Promise<boolean> {
+    if ((await passcodeHash(code)) !== show.value.settings.passcodeHash) return false
+    passcodePrompt.value = false
+    setMode('edit')
+    return true
+  }
+
+  /** sets ('' = removes) the passcode; Edit mode only */
+  async function setPasscode(code: string) {
+    if (!canEdit.value) return
+    show.value.settings.passcodeHash = code ? await passcodeHash(code) : ''
   }
 
   /** new audio/video cue for a picked file; the duration is probed in the background */
@@ -443,6 +487,8 @@ export const useShowStore = defineStore('show', () => {
     cue.file = f.file
     cue.fileName = f.name
     cue.name = baseName(f.name)
+    // a still picture: no length, no sound
+    if (isImageFile(f.name)) return cue
     probeDuration(mediaUrl(f.file), type === 'video').then((d) => {
       const c = cueById(cue.id)
       if (c && isMediaCue(c)) c.fileDuration = d
@@ -507,6 +553,10 @@ export const useShowStore = defineStore('show', () => {
     cue.fileName = f.name
     if (!cue.name || cue.name === cueTypeLabel(cue.type)) cue.name = baseName(f.name)
     cue.fileChannels = 0
+    if (isImageFile(f.name)) {
+      cue.fileDuration = 0
+      return
+    }
     probeChannels(cue)
     cue.fileDuration = await probeDuration(mediaUrl(f.file), cue.type === 'video')
   }
@@ -943,7 +993,7 @@ export const useShowStore = defineStore('show', () => {
   /** results of this session by file|start|end: cues sharing a file are measured once */
   const loudnessCache = new Map<string, { lufs: number | null; peak: number | null }>()
 
-  const canMeasure = (c: MediaCue) => isTauri && isLocalPath(c.file) && !missingFiles.value.has(c.file)
+  const canMeasure = (c: MediaCue) => isTauri && isLocalPath(c.file) && !missingFiles.value.has(c.file) && !isImageFile(c.file)
 
   /** measures the cues (desktop); `force` measures again even if up to date */
   function analyzeLoudness(list: MediaCue[], force = false) {
@@ -1050,6 +1100,8 @@ export const useShowStore = defineStore('show', () => {
     }
     show.value = data
     filePath.value = path
+    // a show with a passcode opens locked
+    if (data.settings.passcodeHash) setMode('show')
     for (const l of data.lists) fixPlayhead(l)
     selectedIds.value = activeList.value.playheadId ? [activeList.value.playheadId] : []
     resetRuntimeOverrides()
@@ -1313,6 +1365,13 @@ export const useShowStore = defineStore('show', () => {
     movePlayheadSequence,
     fixPlayhead,
     setMode,
+    setTemplate,
+    clearTemplate,
+    passcodePrompt,
+    hasPasscode,
+    requestEdit,
+    unlock,
+    setPasscode,
     resetRuntimeOverrides,
     undo,
     redo,

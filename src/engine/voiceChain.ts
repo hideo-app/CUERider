@@ -28,6 +28,8 @@ export class VoiceChain {
   readonly level: GainNode
   readonly duckNode: GainNode
   readonly trimNode: GainNode
+  /** the cue's trim (the envelope multiplies it) */
+  private trimGain = 1
   /** chain input (a mono source is heard on both sides before the matrix) */
   readonly input: GainNode
   readonly panner: StereoPannerNode
@@ -63,11 +65,19 @@ export class VoiceChain {
     this.level = ctx.createGain()
     this.duckNode = ctx.createGain()
     this.trimNode = ctx.createGain()
-    this.trimNode.gain.value = dbToGain(opts.trimDb ?? 0)
+    this.trimGain = dbToGain(opts.trimDb ?? 0)
+    this.trimNode.gain.value = this.trimGain
     this.panner = ctx.createStereoPanner()
     this.panner.pan.value = Math.max(-1, Math.min(1, opts.pan || 0))
     this.merger.connect(this.panner)
     this.panner.connect(this.level).connect(this.duckNode).connect(this.trimNode).connect(destination)
+  }
+
+  /** the level envelope's dB now (on the trim stage: fades and ducking are not touched) */
+  setEnvelope(db: number) {
+    const g = this.trimGain * dbToGain(db)
+    if (Math.abs(this.trimNode.gain.value - g) < 1e-4) return
+    this.trimNode.gain.setTargetAtTime(g, this.ctx.currentTime, 0.02)
   }
 
   get levelDb(): number {

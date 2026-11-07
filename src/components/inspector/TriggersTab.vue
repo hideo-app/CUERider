@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Cue, SecondTrigger } from '../../types'
 import { Piano } from 'lucide-vue-next'
+import { describeNet, learnedTrigger, netState } from '../../engine/netTrigger'
 import { t, type MessageKey } from '../../i18n'
 import HotkeyInput from '../HotkeyInput.vue'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../../engine/midi'
@@ -24,6 +25,11 @@ function commitTc(e: Event) {
 /** "Learn": the timecode being heard now */
 function learnTc() {
   if (timecodeState.text) props.cue.triggers.timecode.time = timecodeState.text.replace(';', ':')
+}
+
+/** "Learn": the last message that came in */
+function learnNet() {
+  if (netState.last) Object.assign(props.cue.triggers.network, learnedTrigger(netState.last))
 }
 
 async function learn() {
@@ -146,6 +152,31 @@ function toggleDay(days: number[], d: number) {
         <label></label>
         <span v-if="!show.show.settings.timecode.enabled" class="warn small">{{ t('trig.timecodeOff') }}</span>
         <span v-else class="muted small">{{ t('trig.timecodeHint') }}</span>
+      </template>
+    </div>
+
+    <h4>{{ t('trig.network') }}</h4>
+    <div class="insp-grid">
+      <label></label>
+      <label class="check"><input type="checkbox" v-model="cue.triggers.network.enabled" /> {{ t('trig.networkEnable') }}</label>
+      <template v-if="cue.triggers.network.enabled">
+        <label>{{ t('trig.networkKind') }}</label>
+        <div class="inline">
+          <select v-model="cue.triggers.network.kind" style="width: 130px">
+            <option value="osc">OSC</option>
+            <option value="udp">{{ t('trig.networkUdp') }}</option>
+          </select>
+          <button :disabled="!netState.last" :title="netState.last ? describeNet(netState.last) : t('trig.networkLearnNone')" @click="learnNet">{{ t('trig.learn') }}</button>
+        </div>
+        <label>{{ cue.triggers.network.kind === 'osc' ? t('trig.networkAddress') : t('trig.networkText') }}</label>
+        <input class="mono" v-model.trim="cue.triggers.network.address" :placeholder="cue.triggers.network.kind === 'osc' ? '/cuerider/jingle' : 'JINGLE'" spellcheck="false" />
+        <template v-if="cue.triggers.network.kind === 'osc'">
+          <label>{{ t('trig.networkArgs') }}</label>
+          <input class="mono" v-model="cue.triggers.network.args" :placeholder="t('trig.any')" spellcheck="false" />
+        </template>
+        <label></label>
+        <span v-if="!show.show.settings.osc.enabled" class="warn small">{{ t('trig.networkOff') }}</span>
+        <span v-else class="muted small">{{ t('trig.networkHint', { port: show.show.settings.osc.port }) }}</span>
       </template>
     </div>
 

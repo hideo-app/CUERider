@@ -48,9 +48,15 @@ pub struct VoiceShared {
   pub splices: AtomicU32,
   /// seeks taken in: reports from before the latest one are stale for the UI
   pub seeks: AtomicU32,
+  /// cue seconds still to play at the present speed (f64 bits; negative = not known)
+  pub left: AtomicU64,
 }
 
 impl VoiceShared {
+  /// cue seconds still to play, if known
+  pub fn left(&self) -> Option<f64> {
+    Some(f64::from_bits(self.left.load(Ordering::Relaxed))).filter(|l| *l >= 0.0)
+  }
   pub fn elapsed(&self) -> f64 {
     f64::from_bits(self.elapsed.load(Ordering::Relaxed))
   }
@@ -70,6 +76,12 @@ pub struct FadeSpec {
   pub level: Option<f32>,
   pub pan: Option<f32>,
   pub stop_when_done: bool,
+  /// playback speed to go to (absolute)
+  #[serde(default)]
+  pub rate: Option<f64>,
+  /// a value ridden from outside (OSC): the cue's own fade-out at the end still happens
+  #[serde(default)]
+  pub ride: bool,
 }
 
 pub enum Cmd {
@@ -154,6 +166,11 @@ pub struct Voice {
   mat_dims: (usize, usize),
   /// playback rate (changes pitch)
   speed: f64,
+  /// a speed change in progress: from, to, frames done, frames in all
+  speed_ramp: Option<(f64, f64, u64, u64)>,
+  /// cue seconds and file seconds at the last speed change (or seek): play time goes on from there
+  play_base: f64,
+  file_base: f64,
   /// file seconds into its first pass where the playing stream started (seek / load to time)
   lead: f64,
   lead_known: bool,
@@ -178,11 +195,37 @@ pub struct Voice {
   ahead_src: u64,
   /// silence still to push through the effects after the stream's end (their tail)
   tail_left: usize,
+  envelope: Box<[EnvPoint]>,
+  /// the envelope's gain at the end of the last block (where the next one starts from)
+  env_last: f32,
 }
 
 const PRIME_NONE: u8 = 0;
 const PRIME_FED: u8 = 1;
 const PRIME_DONE: u8 = 2;
+
+/// a level envelope point: `t` cue seconds (as heard), `db` added there
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct EnvPoint {
+  pub t: f64,
+  pub db: f32,
+}
+
+/// the envelope's gain at `t` (linear in dB between points, flat outside); 1 without points
+pub fn envelope_gain(points: &[EnvPoint], t: f64) -> f32 {
+  let (Some(first), Some(last)) = (points.first(), points.last()) else { return 1.0 };
+  let db = if t <= first.t {
+    first.db
+  } else if t >= last.t {
+    last.db
+  } else {
+    let i = points.partition_point(|p| p.t <= t);
+    let (a, b) = (points[i - 1], points[i]);
+    let k = if b.t > a.t { ((t - a.t) / (b.t - a.t)) as f32 } else { 1.0 };
+    a.db + (b.db - a.db) * k
+  };
+  db_to_gain(db)
+}
 
 pub struct VoiceInit {
   pub id: u32,
@@ -196,6 +239,8 @@ pub struct VoiceInit {
   pub matrix: Option<Box<Mat>>,
   pub no_duck: bool,
   pub fx: Option<Box<Chain>>,
+  /// level envelope, sorted by time (empty = none)
+  pub envelope: Box<[EnvPoint]>,
 }
 
 impl Voice {
@@ -213,6 +258,7 @@ impl Voice {
       start_latency_us: AtomicU64::new(0),
       splices: AtomicU32::new(0),
       seeks: AtomicU32::new(0),
+      left: AtomicU64::new((-1.0f64).to_bits()),
     });
     let custom_mat = init.matrix.is_some();
     let mat = init.matrix.map_or([0.0; MAXC * MAXC], |m| *m);
@@ -235,6 +281,9 @@ impl Voice {
       custom_mat,
       mat_dims: (0, 0),
       speed: if init.speed > 0.0 { init.speed } else { 1.0 },
+      speed_ramp: None,
+      play_base: 0.0,
+      file_base: 0.0,
       lead: 0.0,
       lead_known: false,
       consumed: 0,
@@ -250,6 +299,8 @@ impl Voice {
       prime: PRIME_NONE,
       ahead_src: 0,
       tail_left: 0,
+      env_last: envelope_gain(&init.envelope, 0.0),
+      envelope: init.envelope,
     });
     (v, shared)
   }
@@ -258,6 +309,27 @@ impl Voice {
   fn file_elapsed(&self) -> f64 {
     // what has been heard: the frames read ahead for the effects are not yet
     self.lead + self.consumed.saturating_sub(self.ahead_src) as f64 / self.source.rate as f64
+  }
+
+  /// cue seconds played: at each speed its own share
+  fn play_elapsed(&self) -> f64 {
+    self.play_base + (self.file_elapsed() - self.file_base) / self.speed
+  }
+
+  /// a new playback speed from now on
+  fn set_speed(&mut self, speed: f64) {
+    self.play_base = self.play_elapsed();
+    self.file_base = self.file_elapsed();
+    self.speed = speed.clamp(0.03, 33.0);
+  }
+
+  /// the speed ramp's next step, once a block
+  fn step_speed(&mut self, frames: usize) {
+    let Some((from, to, done, total)) = self.speed_ramp else { return };
+    let done = (done + frames as u64).min(total);
+    let k = if total == 0 { 1.0 } else { done as f64 / total as f64 };
+    self.set_speed(from + (to - from) * k);
+    self.speed_ramp = if done >= total { None } else { Some((from, to, done, total)) };
   }
 
   /// cue seconds left (None: endless loop, or length not known yet)
@@ -282,10 +354,24 @@ impl Voice {
 
   fn fade(&mut self, spec: &FadeSpec, matrix: Option<&Mat>, rate: u32) {
     let frames = (spec.duration.max(0.0) * rate as f64) as u64;
-    if let Some(l) = spec.level {
-      self.manual_fade = true;
+    // a ridden level leaves the end fade alone: in it, nothing to do; before it, it still comes
+    if let Some(l) = spec.level.filter(|_| !(spec.ride && self.end_fading)) {
       let db = if spec.relative { (gain_to_db(self.level.value()) + l).min(12.0) } else { l };
+      if spec.ride {
+        self.volume = db_to_gain(db);
+      } else {
+        self.manual_fade = true;
+      }
       self.level.ramp_to(db_to_gain(db), frames, spec.curve, spec.intensity, true);
+    }
+    if let Some(r) = spec.rate.filter(|r| *r > 0.0) {
+      let to = r.clamp(0.03, 33.0);
+      if frames == 0 {
+        self.set_speed(to);
+        self.speed_ramp = None;
+      } else {
+        self.speed_ramp = Some((self.speed, to, 0, frames));
+      }
     }
     if let Some(p) = spec.pan {
       let to = if spec.relative { self.pan.value() + p } else { p };
@@ -316,7 +402,7 @@ impl Voice {
       self.stop_when_done = true;
       self.level.ramp_to(0.0, (rate / 200) as u64, Curve::Linear, 0.5, true);
     } else {
-      let spec = FadeSpec { duration: fade, curve: Curve::Scurve, intensity: 0.5, relative: false, level: Some(-60.0), pan: None, stop_when_done: true };
+      let spec = FadeSpec { duration: fade, curve: Curve::Scurve, intensity: 0.5, relative: false, level: Some(-60.0), pan: None, stop_when_done: true, rate: None, ride: false };
       self.fade(&spec, None, rate);
     }
   }
@@ -410,7 +496,14 @@ impl Voice {
       fx.process(pre, got, ch);
     }
 
-    self.mix(out, pre, got, ch, outs);
+    // the envelope from where the last block ended to where this one does
+    let env = if self.envelope.is_empty() {
+      (1.0, 1.0)
+    } else {
+      let to = envelope_gain(&self.envelope, self.play_elapsed());
+      (std::mem::replace(&mut self.env_last, to), to)
+    };
+    self.mix(out, pre, got, ch, outs, env);
 
     // out of decoded sound before the end: the decoder fell behind (a gap was heard)
     if ran_out && self.splice.is_none() && !self.source.finished() {
@@ -418,8 +511,11 @@ impl Voice {
     }
     self.source.shared.read.store(self.src_read, Ordering::Relaxed);
     // the position heard: what the bus's own effects still hold back is not yet
-    let heard = self.file_elapsed() / self.speed - bus_lat as f64 / rate as f64;
+    let held = bus_lat as f64 / rate as f64;
+    let heard = self.play_elapsed() - held;
     self.shared.elapsed.store(heard.max(0.0).to_bits(), Ordering::Relaxed);
+    self.shared.left.store(self.remaining().map_or(-1.0, |l| (l + held).max(0.0)).to_bits(), Ordering::Relaxed);
+    self.step_speed(frames);
     self.shared.level_db.store(gain_to_db(self.level.value()).to_bits(), Ordering::Relaxed);
     if ran_out && self.splice.is_none() && self.source.finished() && self.tail_left == 0 {
       return false;
@@ -542,7 +638,7 @@ impl Voice {
   }
 
   /// level, fades, ducking, matrix, pan: `got` frames of `pre` added into the cue's outputs
-  fn mix(&mut self, out: &mut [f32], pre: &[f32], got: usize, ch: usize, outs: usize) {
+  fn mix(&mut self, out: &mut [f32], pre: &[f32], got: usize, ch: usize, outs: usize, env: (f32, f32)) {
     let mut mat = [0f32; MAXC * MAXC];
     let mut done = 0;
     while done < got {
@@ -552,8 +648,9 @@ impl Voice {
       let (p0, p1) = self.pan.advance(n);
       self.mat_fade.advance(n);
       self.mat_now(&mut mat);
-      let g0 = l0 * d0 * self.trim;
-      let g1 = l1 * d1 * self.trim;
+      let at = |k: usize| env.0 + (env.1 - env.0) * (k as f32 / got.max(1) as f32);
+      let g0 = l0 * d0 * self.trim * at(done);
+      let g1 = l1 * d1 * self.trim * at(done + n);
       // on two outputs: StereoPannerNode law on the pair (same as the Web Audio engine)
       let pan = 0.5 * (p0 + p1);
       let panning = outs == 2 && pan != 0.0;
@@ -696,6 +793,9 @@ impl BusMixer {
             // the new position is known now: no report of the old one while the source fills
             v.shared.elapsed.store(elapsed.to_bits(), Ordering::Relaxed);
             v.shared.seeks.fetch_add(1, Ordering::Release);
+            // play time counts on from the new position (file seconds as the seek worked them out)
+            v.play_base = elapsed;
+            v.file_base = elapsed * v.speed;
             // seeking out of the end fade restores the level
             if v.end_fading && !v.manual_fade {
               v.end_fading = false;
@@ -870,7 +970,7 @@ mod tests {
   }
 
   fn init(id: u32) -> VoiceInit {
-    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0, matrix: None, no_duck: false, fx: None }
+    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0, matrix: None, no_duck: false, fx: None, envelope: Box::new([]) }
   }
 
   fn open(p: &str, spec: &PlanSpec) -> Box<Source> {
@@ -991,7 +1091,7 @@ mod tests {
     let p = write_dc(48000, 1.0, &[0.5]);
     let (mut m, mut tx, _trash) = mixer();
     tx.push(Cmd::Add(Voice::new(init(4), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
-    let spec = FadeSpec { duration: 0.1, curve: Curve::Linear, intensity: 0.5, relative: false, level: None, pan: None, stop_when_done: false };
+    let spec = FadeSpec { duration: 0.1, curve: Curve::Linear, intensity: 0.5, relative: false, level: None, pan: None, stop_when_done: false, rate: None, ride: false };
     let to = MatrixSpec { rows: 1, cols: 2, gains: vec![0.0, 1.0] };
     let mut out = vec![0.0f32; 480 * 2];
     m.render(&mut out, 2, 48000, 0);
@@ -1031,6 +1131,75 @@ mod tests {
     let blocks = run(&mut m, 200);
     assert!((24..=28).contains(&blocks), "{blocks}");
     assert!((shared.elapsed() - 0.25).abs() < 0.01, "{}", shared.elapsed());
+  }
+
+  #[test]
+  fn a_speed_change_counts_play_time_from_there() {
+    let p = write_wav(48000, 1.0);
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, shared) = Voice::new(init(5), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    // 0.25 s at normal speed (and the waiting block)
+    run(&mut m, 26);
+    let before = shared.elapsed();
+    let spec = FadeSpec { duration: 0.0, curve: Curve::Linear, intensity: 0.5, relative: false, level: None, pan: None, stop_when_done: false, rate: Some(2.0), ride: true };
+    tx.push(Cmd::Fade { id: 5, spec, matrix: None }).ok();
+    let mut out = vec![0.0f32; 480 * 2];
+    m.render(&mut out, 2, 48000, 0);
+    m.render(&mut out, 2, 48000, 0);
+    // the rest of the file in half its time
+    let left = shared.left().unwrap();
+    assert!((left - (1.0 - before) / 2.0).abs() < 0.03, "{before} {left}");
+    run(&mut m, 200);
+    assert!((shared.elapsed() - (before + (1.0 - before) / 2.0)).abs() < 0.03, "{before} {}", shared.elapsed());
+  }
+
+  #[test]
+  fn an_envelope_shapes_the_level_over_the_cue() {
+    let pts = [EnvPoint { t: 0.0, db: 0.0 }, EnvPoint { t: 0.2, db: -60.0 }];
+    assert_eq!(envelope_gain(&pts, -1.0), 1.0);
+    assert!((envelope_gain(&pts, 0.1) - db_to_gain(-30.0)).abs() < 1e-6);
+    assert!((envelope_gain(&pts, 5.0) - db_to_gain(-60.0)).abs() < 1e-6);
+    assert_eq!(envelope_gain(&[], 1.0), 1.0);
+
+    let p = write_wav(48000, 0.5);
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, _) = Voice::new(VoiceInit { envelope: Box::new(pts), ..init(8) }, open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    let mut out = vec![0.0f32; 480 * 2];
+    let mut level = Vec::new();
+    for _ in 0..40 {
+      out.fill(0.0);
+      m.render(&mut out, 2, 48000, 0);
+      level.push(levels(&out, 2)[0]);
+      std::thread::sleep(Duration::from_millis(1));
+    }
+    // full at the start, about half way down (in dB) at 0.1 s, silent after 0.2 s
+    let started = level.iter().position(|l| *l > 0.0).unwrap();
+    assert!(level[started] > 0.4, "{level:?}");
+    assert!(level[started + 30] < 0.001, "{level:?}");
+  }
+
+  #[test]
+  fn a_ridden_level_keeps_the_fade_out() {
+    let p = write_wav(48000, 0.5);
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, _shared) = Voice::new(VoiceInit { fade_out: 0.2, ..init(6) }, open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    let spec = FadeSpec { duration: 0.0, curve: Curve::Linear, intensity: 0.5, relative: false, level: Some(-6.0), pan: None, stop_when_done: false, rate: None, ride: true };
+    tx.push(Cmd::Fade { id: 6, spec, matrix: None }).ok();
+    let mut out = vec![0.0f32; 480 * 2];
+    let mut last = Vec::new();
+    for _ in 0..60 {
+      out.fill(0.0);
+      m.render(&mut out, 2, 48000, 0);
+      last.push(levels(&out, 2)[0]);
+      std::thread::sleep(Duration::from_millis(1));
+    }
+    // -6 dB in the middle, then down to nothing in the last 0.2 s
+    assert!((last[10] - 0.5 * 0.501).abs() < 0.02, "{}", last[10]);
+    let tail = last.iter().rev().find(|l| **l > 0.0).copied().unwrap_or(0.0);
+    assert!(tail < 0.05, "{tail}");
   }
 
   #[test]
