@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
 import { busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, QUEUE_BUS, type NativeRouting, type ShowSettings } from '../types'
 import { uid } from '../utils/format'
-import { asrunAppend, mediaUrl } from '../platform'
+import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
 import { audioEngine, keepPreloaded, listOutputDevices, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
 import { isLocalPath, nativeAudio, NativeVoice, planOf, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
@@ -633,6 +633,14 @@ export const useTransportStore = defineStore('transport', () => {
   watch(
     () => settings.value.outputScreen,
     (screen) => videoBridge().setScreen(screen ?? ''),
+  )
+  // GPU video decoding, for the videos started from then on
+  watch(
+    () => settings.value.videoHardwareDecode !== false,
+    (hardware) => {
+      if (isTauri) tauriInvoke('video_options', { hardware }).catch(() => {})
+    },
+    { immediate: true },
   )
 
   // the output window plays video sound on the bus devices: keep it informed

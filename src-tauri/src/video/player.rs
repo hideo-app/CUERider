@@ -287,7 +287,10 @@ impl VideoLayer {
         }
       };
       match item {
-        Item::Started { gen, p0, total } if gen == self.gen => {
+        Item::Started { gen, p0, total, hardware } if gen == self.gen => {
+          if gen == 0 {
+            log::info!("video {}: {} decoding", self.iid, if hardware { "hardware" } else { "software" });
+          }
           self.started = true;
           self.own_p = p0;
           self.own_at = now;

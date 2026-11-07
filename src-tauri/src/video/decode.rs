@@ -5,11 +5,15 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 use std::thread;
 use std::time::Duration;
 
 use windows::core::{Interface, GUID, HSTRING};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -36,8 +40,9 @@ pub struct Frame {
 }
 
 pub enum Item {
-  /// playing from play time `p0` (start or seek); `total` = play time at the end (None = endless)
-  Started { gen: u32, p0: f64, total: Option<f64> },
+  /// playing from play time `p0` (start or seek); `total` = play time at the end (None = endless);
+  /// `hardware`: decoded by the GPU
+  Started { gen: u32, p0: f64, total: Option<f64>, hardware: bool },
   Frame(Frame),
   /// frames already sent from play time `from` on are wrong (a devamp changed the order)
   Cut { from: f64 },
@@ -71,7 +76,7 @@ impl Decoder {
     thread::Builder::new()
       .name("cuerider-video-decode".into())
       .spawn(move || {
-        let mut d = Worker { cmd: cmd_rx, out: item_tx, recycled, spec, rate, gen: 0, shift: 0.0 };
+        let mut d = Worker { cmd: cmd_rx, out: item_tx, recycled, spec, rate, gen: 0, shift: 0.0, hw: None };
         if let Err(e) = d.run(&path, offset) {
           let _ = err_tx.send(Item::Error(e));
         }
@@ -87,6 +92,68 @@ impl Decoder {
   /// give a frame buffer back for reuse
   pub fn recycle(&self, data: Vec<u8>) {
     let _ = self.recycle.send(data);
+  }
+}
+
+/// use the GPU's video decoder when there is one (Settings → Video)
+static HARDWARE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_hardware(on: bool) {
+  HARDWARE.store(on, Ordering::Relaxed);
+}
+
+/**
+ * Hardware decoding (DXVA): Media Foundation gets a Direct3D 11 device and uses the
+ * GPU's decoder; the frames are read back to memory like software ones. One device per
+ * decoding thread, shared by its readers.
+ */
+struct Hardware {
+  _device: ID3D11Device,
+  manager: IMFDXGIDeviceManager,
+}
+
+fn video_device() -> windows::core::Result<ID3D11Device> {
+  let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
+  let mut device = None;
+  unsafe {
+    D3D11CreateDevice(
+      None,
+      D3D_DRIVER_TYPE_HARDWARE,
+      Default::default(),
+      D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+      Some(&levels),
+      D3D11_SDK_VERSION,
+      Some(&mut device),
+      None,
+      None,
+    )?;
+  }
+  device.ok_or_else(windows::core::Error::empty)
+}
+
+impl Hardware {
+  fn new() -> windows::core::Result<Hardware> {
+    let device = video_device()?;
+    unsafe {
+      // the decoder uses it from its own threads
+      let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+      let mut token = 0u32;
+      let mut manager = None;
+      MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+      let manager = manager.ok_or_else(windows::core::Error::empty)?;
+      manager.ResetDevice(&device, token)?;
+      Ok(Hardware { _device: device, manager })
+    }
+  }
+}
+
+/// the GPU hardware decoding would use (None: no Direct3D 11 video device)
+pub fn hardware_adapter() -> Option<String> {
+  let device = video_device().ok()?;
+  unsafe {
+    let desc = device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?;
+    let n = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
+    Some(String::from_utf16_lossy(&desc.Description[..n]))
   }
 }
 
@@ -151,6 +218,7 @@ struct Worker {
   gen: u32,
   /// reader time − presentation time (MP4 edit list the reader ignores)
   shift: f64,
+  hw: Option<Hardware>,
 }
 
 /// frames the lookahead reader keeps ready at the start of the next pass
@@ -192,6 +260,8 @@ struct Reader {
   fmt: Format,
   /// duration of the last frame (s)
   dur: f64,
+  /// decoding on the GPU
+  hardware: bool,
 }
 
 /// one step of a reader: a frame (or none) at presentation time `t`, or the end of the file
@@ -202,10 +272,17 @@ struct Read {
 }
 
 impl Reader {
-  fn open(path: &str) -> Result<Reader, String> {
-    let r = open(path).map_err(|e| format!("unreadable video: {e}"))?;
+  /// on the GPU when `hw` is given and it can, else in software
+  fn open(path: &str, hw: Option<&Hardware>) -> Result<Reader, String> {
+    if let Some(hw) = hw {
+      match open(path, Some(&hw.manager)).map_err(|e| e.message()).and_then(|r| Format::read(&r).map(|f| (r, f))) {
+        Ok((r, fmt)) => return Ok(Reader { r, fmt, dur: 1.0 / 30.0, hardware: true }),
+        Err(e) => log::info!("video: hardware decoding not available for {path} ({e}), software"),
+      }
+    }
+    let r = open(path, None).map_err(|e| format!("unreadable video: {e}"))?;
     let fmt = Format::read(&r)?;
-    Ok(Reader { r, fmt, dur: 1.0 / 30.0 })
+    Ok(Reader { r, fmt, dur: 1.0 / 30.0, hardware: false })
   }
 
   fn read(&mut self, shift: f64) -> Result<Read, String> {
@@ -284,7 +361,7 @@ impl Worker {
     ahead.next = wanted;
     let Some(n) = &ahead.next else { return };
     if ahead.reader.is_none() {
-      match Reader::open(path) {
+      match Reader::open(path, self.hw.as_ref()) {
         Ok(r) => ahead.reader = Some(r),
         Err(_) => {
           ahead.broken = true;
@@ -359,7 +436,10 @@ impl Worker {
       let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     mf_startup();
-    let mut reader = Reader::open(path)?;
+    if HARDWARE.load(Ordering::Relaxed) {
+      self.hw = Hardware::new().map_err(|e| log::info!("video: no hardware decoding ({e})")).ok();
+    }
+    let mut reader = Reader::open(path, self.hw.as_ref())?;
     let duration = unsafe {
       reader
         .r
@@ -377,7 +457,7 @@ impl Worker {
     let mut recording = false;
     // repeating the cached pass: next cached frame
     let mut replay: Option<usize> = None;
-    outbox.push_back(Item::Started { gen: 0, p0, total: tl.total(&cur) });
+    outbox.push_back(Item::Started { gen: 0, p0, total: tl.total(&cur), hardware: reader.hardware });
     // frames before this file time are only decoded (after a jump)
     let mut from: Option<f64> = Some(cur.file_time(p0));
     reader.seek(cur.file_time(p0), self.shift);
@@ -386,6 +466,8 @@ impl Worker {
       recording = true;
     }
     let mut ended = false;
+    // play time just after the last frame decoded
+    let mut last_p = p0;
 
     loop {
       // commands from the player
@@ -416,7 +498,7 @@ impl Worker {
             cur = c;
             // nothing queued here is wanted any more
             outbox.clear();
-            outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur) });
+            outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur), hardware: reader.hardware });
             replay = None;
             recording = false;
             if cache.as_ref().is_some_and(|c| c.complete && c.index == cur.pass.index) {
@@ -515,7 +597,21 @@ impl Worker {
       }
 
       // next frame
-      let read = reader.read(self.shift)?;
+      let read = match reader.read(self.shift) {
+        Ok(r) => r,
+        Err(e) if reader.hardware => {
+          // the GPU decoder gave up (device lost, out of sessions): software from here
+          log::warn!("video: hardware decoding failed ({e}), software from here");
+          self.hw = None;
+          ahead = Ahead { reader: None, next: None, frames: VecDeque::new(), done: false, broken: false };
+          reader = Reader::open(path, None)?;
+          let at = cur.file_time(last_p.max(cur.acc));
+          from = Some(at);
+          reader.seek(at, self.shift);
+          continue;
+        }
+        Err(e) => return Err(e),
+      };
       let half = reader.dur * 0.5;
       // end of this pass (or of the file): a frame that starts before the end is shown
       if read.eos || read.sample.is_some() && read.t >= cur.pass.end - 0.001 {
@@ -570,6 +666,7 @@ impl Worker {
       let rel = (read.t - cur.pass.start).max(0.0);
       let fmt = reader.fmt;
       let frame = self.copy(&sample, &fmt, cur.acc + rel)?;
+      last_p = frame.p + reader.dur;
       if recording {
         Self::record(&mut cache, &mut recording, self.dup(&frame, 0, rel));
       }
@@ -662,11 +759,15 @@ unsafe fn copy_planes(ptr: *const u8, pitch: isize, w: usize, h: usize, out: &mu
   }
 }
 
-fn open(path: &str) -> windows::core::Result<IMFSourceReader> {
+fn open(path: &str, manager: Option<&IMFDXGIDeviceManager>) -> windows::core::Result<IMFSourceReader> {
   unsafe {
     let mut attrs: Option<IMFAttributes> = None;
-    MFCreateAttributes(&mut attrs, 2)?;
+    MFCreateAttributes(&mut attrs, 3)?;
     let attrs = attrs.ok_or_else(windows::core::Error::empty)?;
+    if let Some(m) = manager {
+      attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, m)?;
+      attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+    }
     // let the reader convert whatever the decoder gives to NV12
     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
     let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs)?;
@@ -911,5 +1012,57 @@ mod realtime {
     assert!((75..=77).contains(&ps.len()), "{}", ps.len());
     assert!(ps.windows(2).all(|w| w[1] > w[0]));
     assert!(worst < Duration::from_millis(30), "the jump waited {worst:?}");
+  }
+
+  /// the GPU decodes the same pictures as the software decoder, faster
+  /// (`cargo test -- --ignored --test-threads=1 gpu_decodes`)
+  #[test]
+  #[ignore]
+  fn gpu_decodes_like_software() {
+    let out = std::env::temp_dir().join(format!("cuerider-hw-{}.mp4", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=25:d=8,noise=alls=20:allf=t"])
+      .args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"])
+      .arg(&out)
+      .status()
+      .is_ok_and(|s| s.success());
+    if !made {
+      return;
+    }
+    let mut runs = Vec::new();
+    for hw in [true, false] {
+      set_hardware(hw);
+      let t0 = Instant::now();
+      let dec = Decoder::spawn(out.to_string_lossy().into_owned(), PlanSpec { start_at: 0.0, end_at: 0.0, slices: vec![], first_slice_play_count: 1, play_count: 1 }, 0.0, 1.0);
+      let (mut used_hw, mut n, mut sample) = (false, 0, Vec::new());
+      loop {
+        match dec.rx.recv_timeout(Duration::from_secs(30)).expect("stalled") {
+          Item::Started { hardware, .. } => used_hw = hardware,
+          Item::Frame(f) => {
+            if n == 100 {
+              // visible luma rows of one frame
+              sample = f.data[..(f.w * f.vh) as usize].chunks(f.w as usize).flat_map(|r| r[..f.vw as usize].to_vec()).collect();
+            }
+            n += 1;
+            dec.recycle(f.data);
+          }
+          Item::End { .. } => break,
+          Item::Error(e) => panic!("{e}"),
+          _ => {}
+        }
+      }
+      let secs = t0.elapsed().as_secs_f64();
+      eprintln!("hardware asked {hw}, used {used_hw}: {n} frames in {secs:.2} s ({:.0} fps)", n as f64 / secs);
+      runs.push((used_hw, n, sample));
+    }
+    set_hardware(true);
+    let _ = std::fs::remove_file(&out);
+    assert!(!runs[1].0, "software run used the GPU");
+    assert_eq!(runs[0].1, runs[1].1, "frame counts");
+    let (a, b) = (&runs[0].2, &runs[1].2);
+    assert_eq!(a.len(), b.len());
+    let diff = a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).abs() as f64).sum::<f64>() / a.len() as f64;
+    eprintln!("mean luma difference {diff:.3}");
+    assert!(diff < 2.0, "{diff}");
   }
 }

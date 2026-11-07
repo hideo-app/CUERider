@@ -267,6 +267,28 @@ pub fn video_screen(screen: String, state: tauri::State<'_, VideoOutput>) -> Res
   state.send(Msg::Screen(screen))
 }
 
+/// GPU video decoding on / off (Settings → Video), for the videos started from now on
+#[tauri::command]
+pub fn video_options(hardware: bool) {
+  #[cfg(windows)]
+  decode::set_hardware(hardware);
+  #[cfg(not(windows))]
+  let _ = hardware;
+}
+
+/// the graphics card hardware decoding uses ('' = none found)
+#[tauri::command]
+pub async fn video_hardware() -> String {
+  #[cfg(windows)]
+  {
+    decode::hardware_adapter().unwrap_or_default()
+  }
+  #[cfg(not(windows))]
+  {
+    String::new()
+  }
+}
+
 #[tauri::command]
 pub fn video_screens() -> Vec<Screen> {
   #[cfg(windows)]

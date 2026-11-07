@@ -139,7 +139,9 @@ pub fn run() {
       video::video_post,
       video::video_show,
       video::video_screen,
-      video::video_screens
+      video::video_screens,
+      video::video_options,
+      video::video_hardware
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

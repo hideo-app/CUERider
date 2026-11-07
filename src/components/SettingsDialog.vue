@@ -166,10 +166,16 @@ interface ScreenInfo {
   primary: boolean
 }
 const screens = ref<ScreenInfo[]>([])
-if (isTauri)
+/** the graphics card hardware decoding uses ('' = none) */
+const gpu = ref<string | null>(null)
+if (isTauri) {
   tauriInvoke<ScreenInfo[]>('video_screens')
     .then((l) => (screens.value = l))
     .catch(() => {})
+  tauriInvoke<string>('video_hardware')
+    .then((name) => (gpu.value = name))
+    .catch(() => (gpu.value = ''))
+}
 function screenLabel(sc: ScreenInfo) {
   const label = t('settings.screenItem', { n: sc.number, name: sc.name, w: sc.width, h: sc.height })
   return sc.primary ? `${label} · ${t('settings.screenPrimary')}` : label
@@ -494,6 +500,16 @@ function onToggle(sec: Section, e: Event) {
                 <option v-if="s.outputScreen && !screens.some((x) => x.id === s.outputScreen)" :value="s.outputScreen">{{ t('settings.screenMissing') }}</option>
               </select>
               <span class="muted small">{{ t('settings.outputScreenHint') }}</span>
+            </div>
+          </div>
+          <div v-if="isTauri" class="field">
+            <label>{{ t('settings.videoDecode') }}</label>
+            <div class="col">
+              <label class="check"><input type="checkbox" v-model="s.videoHardwareDecode" /> {{ t('settings.videoHardware') }}</label>
+              <span class="muted small">
+                {{ gpu === null ? '' : gpu ? t('settings.videoHardwareGpu', { gpu }) : t('settings.videoHardwareNone') }}
+                {{ t('settings.videoHardwareHint') }}
+              </span>
             </div>
           </div>
           <div class="field">
