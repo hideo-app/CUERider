@@ -4,12 +4,12 @@ import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
 import { nativeAudio, type NativeDevice } from '../engine/nativeAudio'
 import { useShowStore } from '../stores/show'
-import { obsAudioDevice, webAudioDevice } from '../types'
+import { dawAudioDevice, obsAudioDevice, webAudioDevice } from '../types'
 import { t } from '../i18n'
 
 const model = defineModel<string>({ required: true })
-/** pick among the native engine's devices instead of the browser outputs */
-const props = defineProps<{ native?: boolean }>()
+/** pick among the native engine's devices instead of the browser outputs; `bus`: the audio bus it is for */
+const props = defineProps<{ native?: boolean; bus?: string }>()
 
 const webDevices = ref<OutputDevice[]>([])
 const webDefault = ref('')
@@ -21,6 +21,7 @@ const virtualDevices = computed(() => {
   return [
     ...s.webOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: webAudioDevice(o.id), label: t('device.webOutput', { name: show.targetName(o.id) }), sub: t('device.webOutputSub') })),
     ...s.obsOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: obsAudioDevice(o.id), label: t('device.obsSource', { name: show.targetName(o.id) }), sub: t('device.obsSourceSub') })),
+    ...(props.bus ? [{ id: dawAudioDevice(props.bus), label: t('device.daw'), sub: t('device.dawSub') }] : []),
   ]
 })
 // native lists are shared by every picker: a scan in one shows in all

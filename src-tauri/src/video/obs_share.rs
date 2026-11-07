@@ -183,8 +183,13 @@ pub struct AudioRing {
 
 impl AudioRing {
   pub fn create(id: &str) -> windows::core::Result<AudioRing> {
+    Self::create_named(&audio_name(id))
+  }
+
+  /// a ring under any shared memory name (the DAW plugin's rings too)
+  pub fn create_named(name: &str) -> windows::core::Result<AudioRing> {
     let size = std::mem::size_of::<AudioHeader>() + (AUDIO_CAPACITY * AUDIO_CHANNELS) as usize * 4;
-    let map = Mapping::create(&audio_name(id), size)?;
+    let map = Mapping::create(name, size)?;
     let h = unsafe { &mut *(map.ptr() as *mut AudioHeader) };
     h.rate = AUDIO_RATE;
     h.channels = AUDIO_CHANNELS;
@@ -214,12 +219,28 @@ impl AudioRing {
 }
 
 static INDEX: Mutex<Option<Mapping>> = Mutex::new(None);
+static DAW_INDEX: Mutex<Option<Mapping>> = Mutex::new(None);
+
+/// the DAW plugin (daw-plugin/, CLAP): audio buses whose device is "Plugin DAW"
+pub const DAW_INDEX_NAME: &str = r"Local\CueRider-DAW-index";
+pub fn daw_audio_name(bus: &str) -> String {
+  format!(r"Local\CueRider-DAW-{bus}-audio")
+}
 
 /// list the OBS buses (id, name) for the plugin's picker
 pub fn publish_index(buses: &[(String, String)]) {
-  let mut slot = INDEX.lock().unwrap();
+  publish(&INDEX, INDEX_NAME, buses)
+}
+
+/// list the audio buses for the DAW plugin's picker
+pub fn publish_daw_index(buses: &[(String, String)]) {
+  publish(&DAW_INDEX, DAW_INDEX_NAME, buses)
+}
+
+fn publish(index: &Mutex<Option<Mapping>>, name: &str, buses: &[(String, String)]) {
+  let mut slot = index.lock().unwrap();
   if slot.is_none() {
-    match Mapping::create(INDEX_NAME, std::mem::size_of::<Index>()) {
+    match Mapping::create(name, std::mem::size_of::<Index>()) {
       Ok(m) => *slot = Some(m),
       Err(e) => {
         log::warn!("OBS index: {e}");

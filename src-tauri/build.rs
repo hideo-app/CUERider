@@ -2,17 +2,18 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-  build_obs_plugin();
+  build_plugin("obs-plugin", "cuerider_obs.dll", "cuerider-obs.dll");
+  build_plugin("daw-plugin", "cuerider_clap.dll", "CueRider.clap");
   tauri_build::build()
 }
 
-/// The OBS plugin (../obs-plugin) is built here and shipped inside the app, which installs
-/// it into OBS from Settings. Without it (not Windows, build failed) the app still builds
-/// and says the plugin is not included.
-fn build_obs_plugin() {
-  let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cuerider-obs.dll");
+/// The plugins (../obs-plugin for OBS, ../daw-plugin CLAP for REAPER) are built here and
+/// shipped inside the app, which installs them from Settings. Without one (not Windows,
+/// build failed) the app still builds and says that plugin is not included.
+fn build_plugin(dir: &str, built_name: &str, out_name: &str) {
+  let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(out_name);
   let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-  let plugin = manifest.join("..").join("obs-plugin");
+  let plugin = manifest.join("..").join(dir);
   println!("cargo:rerun-if-changed={}", plugin.join("src").display());
   println!("cargo:rerun-if-changed={}", plugin.join("Cargo.toml").display());
   let empty = || {
@@ -21,7 +22,7 @@ fn build_obs_plugin() {
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || !plugin.join("Cargo.toml").exists() {
     return empty();
   }
-  let target_dir = manifest.join("target").join("obs-plugin");
+  let target_dir = manifest.join("target").join(dir);
   let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
   let status = Command::new(cargo)
     .args(["build", "--release", "--manifest-path"])
@@ -35,7 +36,7 @@ fn build_obs_plugin() {
     .env_remove("CARGO_BUILD_TARGET")
     .env_remove("CARGO_FEATURES")
     .status();
-  let built = target_dir.join("release").join("cuerider_obs.dll");
+  let built = target_dir.join("release").join(built_name);
   match status {
     Ok(s) if s.success() && built.exists() => {
       if std::fs::copy(&built, &out).is_err() {
@@ -43,7 +44,7 @@ fn build_obs_plugin() {
       }
     }
     _ => {
-      println!("cargo:warning=OBS plugin not built: the app will not include it");
+      println!("cargo:warning={dir} not built: the app will not include it");
       empty();
     }
   }

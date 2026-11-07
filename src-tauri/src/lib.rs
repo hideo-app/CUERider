@@ -83,6 +83,12 @@ pub fn run() {
         if let Some(out) = id.strip_prefix("web:") {
           return Some(obs::web_audio_sink(out));
         }
+        // an audio bus into the CueRider DAW plugin (REAPER…)
+        #[cfg(windows)]
+        if let Some(bus) = id.strip_prefix("daw:") {
+          let ring = video::obs_share::AudioRing::create_named(&video::obs_share::daw_audio_name(bus)).map_err(|e| log::warn!("DAW audio {bus}: {e}")).ok()?;
+          return Some(Box::new(move |s: &[f32]| ring.write(s)));
+        }
         #[cfg(windows)]
         if let Some(bus) = id.strip_prefix("obs:") {
           let ring = video::obs_share::AudioRing::create(bus).map_err(|e| log::warn!("OBS audio {bus}: {e}")).ok()?;
@@ -155,6 +161,9 @@ pub fn run() {
       video::video_configure,
       video::video_ndi_runtime,
       video::obs_plugin::obs_plugin_status,
+      video::obs_plugin::daw_index,
+      video::obs_plugin::daw_plugin_status,
+      video::obs_plugin::daw_plugin_install,
       video::obs_plugin::obs_plugin_install,
       video::video_screens,
       video::video_options,

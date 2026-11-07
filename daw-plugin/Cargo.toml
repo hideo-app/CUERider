@@ -1,0 +1,21 @@
+[package]
+name = "cuerider-clap"
+version = "0.1.0"
+description = "CLAP plugin (REAPER and other DAWs): plays a CueRider audio bus on a track"
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "cuerider_clap"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+
+[profile.release]
+# never unwind into the host
+panic = "abort"
+opt-level = 3
+
+[profile.dev]
+panic = "abort"

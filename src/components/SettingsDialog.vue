@@ -210,6 +210,32 @@ async function installPlugin() {
     installing.value = false
   }
 }
+/** the CueRider CLAP plugin for REAPER (and other CLAP hosts) */
+const daw = ref<PluginStatus | null>(null)
+const dawError = ref('')
+if (isTauri)
+  tauriInvoke<PluginStatus>('daw_plugin_status')
+    .then((p) => (daw.value = p))
+    .catch(() => {})
+const dawLine = computed(() => {
+  const p = daw.value
+  if (!p) return ''
+  if (dawError.value) return dawError.value
+  if (!p.available) return t('settings.dawPluginMissing')
+  if (p.current) return t('settings.dawPluginOk')
+  return p.installed ? t('settings.dawPluginOld') : t('settings.dawPluginNotInstalled')
+})
+async function installDaw() {
+  installing.value = true
+  dawError.value = ''
+  try {
+    daw.value = await tauriInvoke<PluginStatus>('daw_plugin_install')
+  } catch (e) {
+    dawError.value = String((e as Error)?.message ?? e)
+  } finally {
+    installing.value = false
+  }
+}
 function setNdiSize(o: { width: number; height: number }, v: string) {
   const [w, h] = v.split('x').map(Number)
   o.width = w
@@ -348,7 +374,7 @@ function onToggle(sec: Section, e: Event) {
             <span class="num mono" :class="{ off: s.buses[id].enabled === false }"><Star v-if="id === CART_BUS" :size="13" /><template v-else>{{ i + 1 }}</template></span>
             <input v-model="s.buses[id].name" class="cell-name" :class="{ off: s.buses[id].enabled === false }" :placeholder="busPlaceholder(id, i)" />
             <div v-if="nativeOn" class="native-dev" :class="{ off: s.buses[id].enabled === false }">
-              <DevicePicker native v-model="s.buses[id].nativeDevice" />
+              <DevicePicker native :bus="id" v-model="s.buses[id].nativeDevice" />
               <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.buses[id])" @change="setRoute(s.buses[id], ($event.target as HTMLSelectElement).value)">
                 <option v-for="o in channelOptions(s.buses[id])" :key="o.value" :value="o.value">{{ o.label }}</option>
               </select>
@@ -380,6 +406,12 @@ function onToggle(sec: Section, e: Event) {
         </div>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
         <p class="muted small">{{ t('settings.busAudioHint') }}</p>
+        <div v-if="isTauri && daw" class="row plugin">
+          <span class="small" :class="daw.current ? 'ok' : 'muted'">{{ dawLine }}</span>
+          <button v-if="daw.available && !daw.current" type="button" class="small-btn" :disabled="installing" @click="installDaw">
+            {{ daw.installed ? t('settings.dawPluginUpdate') : t('settings.dawPluginInstall') }}
+          </button>
+        </div>
         <div v-if="nativeOn && deviceRows.length" class="devices">
           <span class="th">{{ t('settings.devicesInUse') }}</span>
           <span class="th">{{ t('settings.rate') }}</span>

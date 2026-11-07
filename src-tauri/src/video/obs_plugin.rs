@@ -58,3 +58,50 @@ pub fn obs_plugin_install() -> Result<PluginStatus, String> {
   })?;
   Ok(obs_plugin_status())
 }
+
+// ------------------------------------------------------------------ DAW plugin (CLAP)
+
+static CLAP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/CueRider.clap"));
+
+/// the per-user CLAP folder every CLAP host scans (no admin rights)
+fn clap_target() -> PathBuf {
+  let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Local"));
+  local.join("Programs").join("Common").join("CLAP").join("CueRider.clap")
+}
+
+#[tauri::command]
+pub fn daw_plugin_status() -> PluginStatus {
+  let path = clap_target();
+  let on_disk = std::fs::read(&path).ok();
+  PluginStatus {
+    available: !CLAP.is_empty(),
+    obs_found: true,
+    installed: on_disk.is_some(),
+    current: on_disk.as_deref() == Some(CLAP) && !CLAP.is_empty(),
+    path: path.display().to_string(),
+  }
+}
+
+/// copy the CLAP plugin where REAPER (and any CLAP host) finds it; rescan plugins in the DAW
+#[tauri::command]
+pub fn daw_plugin_install() -> Result<PluginStatus, String> {
+  if CLAP.is_empty() {
+    return Err("this CueRider build does not include the plugin for DAW".into());
+  }
+  let path = clap_target();
+  std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("CLAP folder: {e}"))?;
+  std::fs::write(&path, CLAP).map_err(|e| {
+    if e.raw_os_error() == Some(32) {
+      "the plugin is in use: close REAPER and try again".to_string()
+    } else {
+      format!("plugin installation: {e}")
+    }
+  })?;
+  Ok(daw_plugin_status())
+}
+
+/// the audio buses playing into the DAW plugin, for its "Bus" choice: (id, name)
+#[tauri::command]
+pub fn daw_index(buses: Vec<(String, String)>) {
+  super::obs_share::publish_daw_index(&buses);
+}

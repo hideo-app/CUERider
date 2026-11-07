@@ -182,8 +182,9 @@ export const useShowStore = defineStore('show', () => {
 
   /** what a native audio device id stands for, when it is one of the app's own */
   function virtualDeviceName(device: string): string | null {
-    const m = /^virtual:(web|obs):(.+)$/.exec(device)
+    const m = /^virtual:(web|obs|daw):(.+)$/.exec(device)
     if (!m) return null
+    if (m[1] === 'daw') return `${t('device.daw')} · ${busName(m[2])}`
     return t(m[1] === 'web' ? 'device.webOutput' : 'device.obsSource', { name: targetName(m[2]) })
   }
 

@@ -104,6 +104,10 @@ export function webAudioDevice(outputId: string): string {
 export function obsAudioDevice(outputId: string): string {
   return `virtual:obs:${outputId}`
 }
+/** the CueRider CLAP plugin on a DAW track (REAPER…) playing this audio bus */
+export function dawAudioDevice(busId: string): string {
+  return `virtual:daw:${busId}`
+}
 
 export const NDI_SIZES: [number, number][] = [
   [1280, 720],

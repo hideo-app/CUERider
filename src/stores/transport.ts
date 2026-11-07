@@ -657,6 +657,19 @@ export const useTransportStore = defineStore('transport', () => {
     },
     { immediate: true },
   )
+  // the audio buses playing into the DAW plugin: its "Bus" list
+  watch(
+    () =>
+      JSON.stringify(
+        busIds(settings.value)
+          .filter((id) => busEnabled(settings.value, id) && settings.value.buses[id].nativeDevice === `virtual:daw:${id}`)
+          .map((id) => [id, showStore.busName(id)]),
+      ),
+    (json) => {
+      if (isTauri) tauriInvoke('daw_index', { buses: JSON.parse(json) }).catch(() => {})
+    },
+    { immediate: true },
+  )
   // GPU video decoding, for the videos started from then on
   watch(
     () => settings.value.videoHardwareDecode !== false,

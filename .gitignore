@@ -30,3 +30,4 @@ src-tauri/gen
 # temporary test media
 public/_*.wav
 obs-plugin/target
+daw-plugin/target
