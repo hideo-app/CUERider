@@ -26,7 +26,7 @@ export const WORKSPACE_ID = 'cuerider-workspace'
 const VERSION = '5.0.0'
 
 /** properties OSC may set in Show mode too: levels and picture, ridden while on air */
-const LIVE_PROPS = new Set(['flagged', 'level', 'sliderLevel', 'pan', 'rate', 'opacity', 'translationX', 'translationY', 'scaleX', 'scaleY', 'rotation', 'rotationZ', 'rotateZ', 'layer'])
+export const LIVE_PROPS: ReadonlySet<string> = new Set(['flagged', 'level', 'sliderLevel', 'pan', 'rate', 'opacity', 'translationX', 'translationY', 'scaleX', 'scaleY', 'rotation', 'rotationZ', 'rotateZ', 'layer'])
 
 const alwaysReply = new Set<string>()
 const authed = new Set<string>()
@@ -38,8 +38,16 @@ function qlabType(c: Cue): string {
   return QLAB_TYPES[c.type] ?? c.type.charAt(0).toUpperCase() + c.type.slice(1)
 }
 
-export function startOscControl(show: ShowStore, transport: TransportStore) {
-  if (!isTauri) return
+/** what the remote control (remoteControl.ts) uses of the OSC dictionary */
+export interface OscHandler {
+  /** a message from outside; `trusted`: its sender is already checked (a remote page's key) */
+  handle(m: { conn: string; address: string; args: (string | number | boolean | null)[] }, trusted?: boolean): void
+  /** a cue's main level in dB (its fader), undefined when it has none */
+  cueLevel(c: Cue): number | undefined
+}
+
+export function startOscControl(show: ShowStore, transport: TransportStore): OscHandler | null {
+  if (!isTauri) return null
 
   const cueJson = (c: Cue, list: CueList): Record<string, unknown> => ({
     uniqueID: c.id,
@@ -185,10 +193,10 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
     return hits.length > 0
   }
 
-  function handle(m: OscIn) {
+  function handle(m: OscIn, trusted = false) {
     // a trigger's address is the user's: it is not also read as a command
     // what the inspector's "Learn" offers (the app's own polling left out)
-    if (m.text !== undefined || !/^\/(thump|updates|alwaysReply|connect|disconnect|version|workspaces|cueLists|selectedCues|runningCues|runningOrPausedCues|playheadId)|\/(valuesForKeys|isRunning|isPaused|isLoaded|actionElapsed|duration)$/.test(m.address.replace(/^\/workspace\/[^/]+/, '')))
+    if (!m.conn.startsWith('ws:') && (m.text !== undefined || !/^\/(thump|updates|alwaysReply|connect|disconnect|version|workspaces|cueLists|selectedCues|runningCues|runningOrPausedCues|playheadId)|\/(valuesForKeys|isRunning|isPaused|isLoaded|actionElapsed|duration)$/.test(m.address.replace(/^\/workspace\/[^/]+/, ''))))
       netState.last = { address: m.address, args: m.args, text: m.text }
     if (networkTriggers(m) || m.text !== undefined) return
     let addr = m.address
@@ -198,7 +206,7 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
     const parts = addr.split('/').filter(Boolean)
     const arg = m.args[0] ?? undefined
     const needsAuth = !!show.show.settings.osc.passcode
-    const ok = !needsAuth || authed.has(m.conn)
+    const ok = trusted || !needsAuth || authed.has(m.conn)
     const answer = (data: unknown) => reply(m, m.address, data)
     const ack = () => alwaysReply.has(m.conn) && answer(null)
 
@@ -366,6 +374,14 @@ export function startOscControl(show: ShowStore, transport: TransportStore) {
   )
 
   import('@tauri-apps/api/event').then(({ listen }) => listen<OscIn>('osc-in', (ev) => handle(ev.payload)))
+
+  return {
+    handle,
+    cueLevel: (c) => {
+      const v = getCueProp(c, 'level', [], propContext(c))
+      return typeof v === 'number' ? v : undefined
+    },
+  }
 }
 
 /** for the Settings dialog */

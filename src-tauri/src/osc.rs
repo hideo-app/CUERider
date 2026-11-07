@@ -161,6 +161,11 @@ impl OscState {
   fn send_to(&self, conn: &str, bytes: &[u8]) {
     send_locked(&self.clients.lock().unwrap(), conn, bytes);
   }
+
+  /// a remote page left: it no longer gets updates
+  pub fn forget(&self, conn: &str) {
+    self.clients.lock().unwrap().subscribers.remove(conn);
+  }
 }
 
 pub fn start<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<u16, String> {
@@ -295,6 +300,12 @@ pub fn osc_status(state: tauri::State<'_, OscState>) -> OscStatus {
 /// answer one client: `/reply<address>` with a JSON string
 #[tauri::command]
 pub fn osc_reply(state: tauri::State<'_, OscState>, conn: String, address: String, json: String) {
+  // a remote page (remote.rs): the same answer, as JSON
+  if conn.starts_with("ws:") {
+    let data = serde_json::from_str::<Value>(&json).unwrap_or(Value::String(json));
+    crate::remote::send(&conn, &serde_json::json!({ "t": "reply", "address": address, "reply": data }));
+    return;
+  }
   if let Some(bytes) = encode(&format!("/reply{address}"), vec![OscType::String(json)]) {
     state.send_to(&conn, &bytes);
   }
@@ -317,9 +328,12 @@ pub fn osc_broadcast(state: tauri::State<'_, OscState>, address: String, args: V
   if c.subscribers.is_empty() {
     return;
   }
-  if let Some(bytes) = encode(&address, from_json(&args)) {
-    for conn in &c.subscribers {
-      send_locked(&c, conn, &bytes);
+  let bytes = encode(&address, from_json(&args));
+  for conn in &c.subscribers {
+    if conn.starts_with("ws:") {
+      crate::remote::send(conn, &serde_json::json!({ "t": "update", "address": address, "args": args }));
+    } else if let Some(bytes) = &bytes {
+      send_locked(&c, conn, bytes);
     }
   }
 }

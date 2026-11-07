@@ -25,19 +25,25 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 # local server for the OBS browser source (page + WebSocket relay + media with Range support)
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["sync", "net", "rt", "io-util", "macros"] }
+tokio = { version = "1", features = ["sync", "net", "rt", "io-util", "macros", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 futures-util = { version = "0.3", features = ["sink"] }
 # OSC (QLab-compatible control + Network cues), HTTP for Network cues
 rosc = "0.11"
 ureq = "3"
+# QR codes of the remote control links (Settings > Control > Remote)
+qrcode = { version = "0.14", default-features = false }
 # waveform peaks
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "ogg", "vorbis", "pcm", "alac", "aiff", "adpcm"] }
 cpal = "0.17.1"
 rtrb = "0.4.1"
 rubato = "1.0.1"
 audioadapter-buffers = "2"
+
+[dev-dependencies]
+# remote control tests: a real WebSocket client
+tokio-tungstenite = "0.29"
 
 [target.'cfg(windows)'.dependencies]
 # same versions Tauri/wry already use: lets us auto-grant media permissions in WebView2

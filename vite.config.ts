@@ -14,6 +14,8 @@ export default defineConfig({
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
         output: resolve(import.meta.dirname, 'output.html'),
+        // the remote control page, served to phones by src-tauri/src/remote.rs
+        remote: resolve(import.meta.dirname, 'remote.html'),
       },
     },
   },

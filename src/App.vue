@@ -10,6 +10,7 @@ import { confirmDialog, fileToPicked, isTauri, onNativeFileDrop, pathToPicked, t
 import { videoBridge } from './engine/videoBridge'
 import { t } from './i18n'
 import { startOscControl } from './engine/oscControl'
+import { startRemoteControl } from './engine/remoteControl'
 import { startMidi } from './engine/midi'
 import { startWallClock } from './engine/wallClock'
 import { startTimecode } from './engine/timecodeIn'
@@ -369,7 +370,7 @@ onMounted(async () => {
   await show.restoreAutosave()
   // what an earlier page (before a reload) still has on air: taken over, not stopped
   await transport.resume()
-  startOscControl(show, transport)
+  startRemoteControl(show, transport, startOscControl(show, transport))
   startMidi(show, transport)
   startWallClock(show, transport)
   startTimecode(show, transport)

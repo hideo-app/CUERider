@@ -22,6 +22,7 @@ mod audio;
 mod media;
 mod obs;
 mod osc;
+mod remote;
 mod asrun;
 mod loudness;
 mod mediafiles;
@@ -79,6 +80,7 @@ pub fn run() {
       let port = obs::start(app.handle().clone()).unwrap_or(0);
       app.manage(obs::ObsServer { port });
       app.manage(osc::OscState::default());
+      app.manage(remote::RemoteState::default());
       app.manage(CloseGuard::default());
       app.manage(webmedia::WebMediaState::default());
       // virtual audio devices: a bus can play into a web output's pages or the OBS plugin
@@ -138,6 +140,11 @@ pub fn run() {
       osc::net_osc,
       osc::net_http,
       osc::net_udp,
+      remote::remote_configure,
+      remote::remote_status,
+      remote::remote_send,
+      remote::remote_addresses,
+      remote::remote_qr,
       showfile::save_show,
       showfile::show_backup_of,
       showfile::autosave_write,

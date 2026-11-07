@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ChevronRight, Plus, Star, Trash2, X } from 'lucide-vue-next'
+import { ChevronRight, Copy, Plus, QrCode, RefreshCw, Star, Trash2, X } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import type { CueType } from '../types'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
@@ -18,6 +18,8 @@ import { exportPresets, importPresets } from '../engine/fxPresets'
 import { openTextFile, saveTextFile } from '../platform'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
+import { addRemoteKey, remoteAddresses, remoteConfig, remoteError, remoteLink, remoteQr, remoteStatus, removeRemoteKey, renewRemoteKey, type RemoteKey, type RemoteStatus } from '../engine/remoteControl'
+import { REMOTE_ROLES } from '../engine/remoteRoles'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
 import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, patchOf, VIRTUAL_DEVICE, type AudioInput, type AudioPatch, type FxSlot,
  type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
@@ -246,6 +248,56 @@ async function copyUrl(id: string) {
 const osc = ref<Awaited<ReturnType<typeof oscStatus>>>(null)
 async function refreshOsc() {
   osc.value = await oscStatus()
+  remote.value = await remoteStatus()
+}
+
+// ---------- remote control (kept on this computer, not in the show) ----------
+const remote = ref<RemoteStatus | null>(null)
+const remoteHosts = ref<string[]>([])
+const remoteHost = ref('')
+remoteAddresses().then((a) => (remoteHosts.value = a))
+const linkHost = computed(() => remoteHost.value || remoteHosts.value[0] || 'localhost')
+const keyLink = (k: RemoteKey) => remoteLink(linkHost.value, remoteConfig.port, k.token)
+/** pages connected with a key (by its name: what Rust reports) */
+const keyClients = (k: RemoteKey) => remote.value?.clients.filter((c) => c.name === k.name).length ?? 0
+const qrKey = ref<string | null>(null)
+const qrSvg = ref('')
+async function toggleQr(k: RemoteKey) {
+  if (qrKey.value === k.id) {
+    qrKey.value = null
+    return
+  }
+  qrKey.value = k.id
+  qrSvg.value = ''
+  try {
+    qrSvg.value = await remoteQr(keyLink(k))
+  } catch (e) {
+    show.lastInfo = String(e)
+  }
+}
+const qrLink = computed(() => {
+  const k = remoteConfig.keys.find((x) => x.id === qrKey.value)
+  return k ? keyLink(k) : ''
+})
+async function copyKeyLink(k: RemoteKey) {
+  await navigator.clipboard.writeText(keyLink(k))
+  copied.value = 'remote:' + k.id
+  setTimeout(() => (copied.value = ''), 1500)
+}
+function addKey() {
+  addRemoteKey(t('remote.keyName', { n: remoteConfig.keys.length + 1 }), 'operate')
+}
+function renewKey(k: RemoteKey) {
+  renewRemoteKey(k.id)
+  if (qrKey.value === k.id) {
+    qrKey.value = null
+    void toggleQr(k)
+  }
+  show.lastInfo = t('remote.renewed', { name: k.name })
+}
+function removeKey(k: RemoteKey) {
+  if (qrKey.value === k.id) qrKey.value = null
+  removeRemoteKey(k.id)
 }
 refreshOsc()
 const oscTimer = setInterval(() => {
@@ -846,6 +898,60 @@ function onToggle(sec: Section, e: Event) {
             </div>
           </div>
           <div class="field">
+            <label>{{ t('remote.title') }}</label>
+            <div class="col">
+              <div class="row">
+                <label class="check"><input type="checkbox" v-model="remoteConfig.enabled" :disabled="!isTauri" /> {{ t('remote.enable') }}</label>
+                <span class="muted">{{ t('settings.port') }}</span>
+                <input type="number" min="1024" max="65535" v-model.lazy.number="remoteConfig.port" style="width: 90px" :disabled="!isTauri" />
+                <select v-if="remoteHosts.length > 1" v-model="remoteHost" :aria-label="t('remote.address')">
+                  <option value="">{{ remoteHosts[0] }}</option>
+                  <option v-for="h in remoteHosts.slice(1)" :key="h" :value="h">{{ h }}</option>
+                </select>
+              </div>
+              <div v-if="remote && remoteConfig.enabled" class="row">
+                <span class="dot" :class="{ on: remote.running }"></span>
+                <span class="small" :class="remote.running ? 'ok' : 'muted'">
+                  {{ remote.running ? t('remote.running', { n: remote.clients.length }) : remoteError || t('settings.oscOff') }}
+                </span>
+              </div>
+              <div v-if="remoteConfig.keys.length" class="rkeys">
+                <span class="th">{{ t('remote.keyCol') }}</span>
+                <span class="th">{{ t('remote.roleCol') }}</span>
+                <span class="th"></span>
+                <span class="th"></span>
+                <template v-for="k in remoteConfig.keys" :key="k.id">
+                  <span class="rkey-name">
+                    <span class="dot" :class="{ on: keyClients(k) > 0 }" :title="t('remote.connected', { n: keyClients(k) })"></span>
+                    <input v-model.lazy.trim="k.name" :aria-label="t('remote.keyCol')" />
+                  </span>
+                  <select v-model="k.role" :aria-label="t('remote.roleCol')">
+                    <option v-for="r in REMOTE_ROLES" :key="r" :value="r">{{ t(`remote.role.${r}`) }}</option>
+                  </select>
+                  <span class="rkey-actions">
+                    <button class="small-btn" :aria-pressed="qrKey === k.id" :title="t('remote.qr')" :aria-label="t('remote.qr')" :disabled="!remoteConfig.enabled" @click="toggleQr(k)"><QrCode :size="14" /></button>
+                    <button class="small-btn" :title="t('remote.copyLink')" :aria-label="t('remote.copyLink')" :disabled="!remoteConfig.enabled" @click="copyKeyLink(k)">
+                      <Copy :size="14" /><span v-if="copied === 'remote:' + k.id" class="small">{{ t('remote.copied') }}</span>
+                    </button>
+                    <button class="small-btn" :title="t('remote.renew')" :aria-label="t('remote.renew')" @click="renewKey(k)"><RefreshCw :size="14" /></button>
+                  </span>
+                  <button class="small-btn remove" :title="t('remote.remove')" :aria-label="t('remote.remove')" @click="removeKey(k)"><Trash2 :size="14" /></button>
+                </template>
+              </div>
+              <div v-if="qrKey && remoteConfig.enabled" class="rqr">
+                <div class="rqr-code" v-html="qrSvg"></div>
+                <div class="col">
+                  <span class="mono small rqr-link">{{ qrLink }}</span>
+                  <span class="muted small">{{ t('remote.qrHint') }}</span>
+                </div>
+              </div>
+              <div class="row">
+                <button class="small-btn" :disabled="!isTauri" @click="addKey"><Plus :size="14" /> {{ t('remote.addKey') }}</button>
+              </div>
+              <span class="muted small">{{ isTauri ? t('remote.hint') : t('settings.desktopOnly') }}</span>
+            </div>
+          </div>
+          <div class="field">
             <label>MIDI</label>
             <div class="col">
               <div class="row">
@@ -1261,6 +1367,56 @@ details.hints > :not(summary) {
 }
 .add-web {
   gap: 6px;
+}
+/* remote control keys: name · role · link · remove */
+.rkeys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px auto 28px;
+  gap: 6px 8px;
+  align-items: center;
+}
+.rkey-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rkey-name input {
+  flex: 1;
+  min-width: 0;
+}
+.rkey-actions {
+  display: flex;
+  gap: 4px;
+}
+.rkeys .remove {
+  padding: 4px;
+  color: var(--text-3);
+}
+.rkeys .remove:hover {
+  color: var(--warn);
+}
+.rqr {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.rqr-code {
+  width: 168px;
+  height: 168px;
+  flex-shrink: 0;
+  background: #fff;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.rqr-code :deep(svg) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.rqr-link {
+  word-break: break-all;
+  user-select: all;
 }
 /* a bus that is off: dimmed, still editable */
 .off input:not(.on-off),
