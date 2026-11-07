@@ -53,8 +53,8 @@ export interface PropContext {
 
 export type Arg = string | number | boolean | null
 
-const LEVEL_MIN = -60
-const LEVEL_MAX = 12
+export const LEVEL_MIN = -60
+export const LEVEL_MAX = 12
 const CONTINUE: ContinueMode[] = ['none', 'auto-continue', 'auto-follow']
 
 type Routed = (MediaCueFields | MicCue) & Cue

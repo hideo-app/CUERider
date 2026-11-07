@@ -157,6 +157,17 @@ input:focus-visible {
   font-size: 14px;
 }
 
+.banner.replaced {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.banner.replaced button {
+  flex-shrink: 0;
+  color: var(--text);
+}
+
 /* ---------- key ---------- */
 .key-panel {
   padding: 24px 0;

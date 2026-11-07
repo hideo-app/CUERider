@@ -10,7 +10,8 @@ import { asRole, type RemoteRole } from '../engine/remoteRoles'
 
 const KEY = 'cuerider.remote.key'
 
-export type LinkStatus = 'nokey' | 'connecting' | 'online' | 'offline' | 'denied'
+/** replaced: the same key was used on another device (one device per key): no retry */
+export type LinkStatus = 'nokey' | 'connecting' | 'online' | 'offline' | 'denied' | 'replaced'
 
 export const link = reactive({
   status: 'connecting' as LinkStatus,
@@ -79,7 +80,8 @@ export function connect() {
   link.status = link.state ? 'offline' : 'connecting'
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
   ws = sock
-  let denied = false
+  /** closed on purpose: no retry */
+  let final = false
   sock.onopen = () => sock.send(JSON.stringify({ t: 'hello', key }))
   sock.onmessage = (ev) => {
     let m: ToRemote
@@ -103,8 +105,13 @@ export function connect() {
         }, 3000)
         break
       case 'denied':
-        denied = true
+        final = true
         link.status = 'denied'
+        break
+      case 'replaced':
+        final = true
+        clearInterval(pingTimer)
+        link.status = 'replaced'
         break
       case 'pong':
         lastPong = Date.now()
@@ -121,10 +128,16 @@ export function connect() {
   sock.onclose = () => {
     clearInterval(pingTimer)
     if (ws !== sock) return
-    if (denied) return
+    if (final) return
     link.status = 'offline'
     scheduleRetry()
   }
+}
+
+/** take the key back on this device (the other one is closed) */
+export function reconnect() {
+  retry = 0
+  connect()
 }
 
 /** a key typed or pasted on the page (the whole link works too) */
@@ -153,7 +166,7 @@ export function forgetKey() {
 
 // back from the background (a phone's screen locked): reconnect at once
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && key && link.status !== 'online' && link.status !== 'denied') {
+  if (document.visibilityState === 'visible' && key && (link.status === 'offline' || link.status === 'connecting')) {
     retry = 0
     connect()
   }

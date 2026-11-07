@@ -71,6 +71,8 @@ export type ToRemote =
   | RemoteLive
   | { t: 'welcome'; role: string; name: string }
   | { t: 'denied' }
+  /** the same key was used on another device, which took over */
+  | { t: 'replaced' }
   | { t: 'pong' }
   | { t: 'reply'; address: string; reply: unknown }
   | { t: 'update'; address: string; args: unknown[] }

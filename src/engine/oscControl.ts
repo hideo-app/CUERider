@@ -9,7 +9,7 @@ import { CART_BUS, QUEUE_BUS, isBusId, isGroupCue, patchOf } from '../types'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
 import { netState, networkMatches, parseOscArgs } from './netTrigger'
-import { colorName, getCueProp, setCueProp, stepArgs, type Arg, type LiveChange, type PropContext } from './oscProps'
+import { colorName, getCueProp, LEVEL_MAX, LEVEL_MIN, setCueProp, stepArgs, type Arg, type LiveChange, type PropContext } from './oscProps'
 
 type ShowStore = ReturnType<typeof useShowStore>
 type TransportStore = ReturnType<typeof useTransportStore>
@@ -26,7 +26,7 @@ export const WORKSPACE_ID = 'cuerider-workspace'
 const VERSION = '5.0.0'
 
 /** properties OSC may set in Show mode too: levels and picture, ridden while on air */
-export const LIVE_PROPS: ReadonlySet<string> = new Set(['flagged', 'level', 'sliderLevel', 'pan', 'rate', 'opacity', 'translationX', 'translationY', 'scaleX', 'scaleY', 'rotation', 'rotationZ', 'rotateZ', 'layer'])
+export const LIVE_PROPS: ReadonlySet<string> = new Set(['flagged', 'level', 'liveLevel', 'sliderLevel', 'pan', 'rate', 'opacity', 'translationX', 'translationY', 'scaleX', 'scaleY', 'rotation', 'rotationZ', 'rotateZ', 'layer'])
 
 const alwaysReply = new Set<string>()
 const authed = new Set<string>()
@@ -44,6 +44,8 @@ export interface OscHandler {
   handle(m: { conn: string; address: string; args: (string | number | boolean | null)[] }, trusted?: boolean): void
   /** a cue's main level in dB (its fader), undefined when it has none */
   cueLevel(c: Cue): number | undefined
+  /** the level an instance plays at: ridden with liveLevel, or the cue's own */
+  liveLevel(c: Cue, iid: string): number | undefined
 }
 
 export function startOscControl(show: ShowStore, transport: TransportStore): OscHandler | null {
@@ -110,10 +112,39 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
    * reads (no value) or sets a property; what the cue has on air follows. In Show mode only
    * the values an operator rides live can be set (LIVE_PROPS): the rest of the list is locked
    */
+  /** levels ridden with liveLevel, by instance: what it plays at, the cue left as it is */
+  const ridden = new Map<string, number>()
+
+  function cueLevel(c: Cue): number | undefined {
+    const v = getCueProp(c, 'level', [], propContext(c))
+    return typeof v === 'number' ? v : undefined
+  }
+
+  /**
+   * CueRider's own: the main level of what the cue has on air, not saved in the cue (a remote's
+   * fader). Read: the level its newest instance plays at
+   */
+  function liveLevel(c: Cue, args: Arg[]): number | undefined {
+    const own = cueLevel(c)
+    if (own === undefined) return undefined
+    const on = transport.runtime.running(c.id).filter((i) => i.state !== 'stopping')
+    if (!args.length) return on.length ? (ridden.get(on[on.length - 1].iid) ?? own) : own
+    const db = Number(args[0])
+    if (!on.length || !Number.isFinite(db)) return undefined
+    const v = Math.max(LEVEL_MIN, Math.min(LEVEL_MAX, db))
+    const alive = new Set(transport.runtime.instances.map((i) => i.iid))
+    for (const iid of [...ridden.keys()]) if (!alive.has(iid)) ridden.delete(iid)
+    for (const i of on) ridden.set(i.iid, v)
+    transport.runtime.fadeCue(c.id, { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ride: true, level: v })
+    return v
+  }
+
   function cueProp(c: Cue, prop: string, args: Arg[]): unknown {
     const ctx = propContext(c)
     // live state and identity: read-only (arm / flag are not edits of the list)
     switch (prop) {
+      case 'liveLevel':
+        return liveLevel(c, args)
       case 'type':
         return qlabType(c)
       case 'uniqueID':
@@ -377,10 +408,8 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
 
   return {
     handle,
-    cueLevel: (c) => {
-      const v = getCueProp(c, 'level', [], propContext(c))
-      return typeof v === 'number' ? v : undefined
-    },
+    cueLevel,
+    liveLevel: (c, iid) => ridden.get(iid) ?? cueLevel(c),
   }
 }
 

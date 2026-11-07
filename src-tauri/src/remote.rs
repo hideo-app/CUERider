@@ -322,7 +322,18 @@ async fn client(socket: WebSocket, addr: SocketAddr, s: Arc<Shared>) {
   let conn = format!("ws:{id}");
   let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
   let _ = tx.send(Message::Text(json!({ "t": "welcome", "role": key.role, "name": key.name }).to_string().into()));
-  clients().lock().unwrap().insert(id, Client { tx, key_id: key.id.clone(), name: key.name.clone(), role: key.role.clone(), addr });
+  {
+    let mut c = clients().lock().unwrap();
+    // one device per key: the one that had it is told and closed (a copied link shows at once)
+    let older: Vec<u64> = c.iter().filter(|(_, cl)| cl.key_id == key.id).map(|(id, _)| *id).collect();
+    for old in older {
+      if let Some(cl) = c.remove(&old) {
+        log::info!("remote: {} replaced by {addr} (key \"{}\")", cl.addr, key.name);
+        let _ = cl.tx.send(Message::Text(json!({ "t": "replaced" }).to_string().into()));
+      }
+    }
+    c.insert(id, Client { tx, key_id: key.id.clone(), name: key.name.clone(), role: key.role.clone(), addr });
+  }
   log::info!("remote: {addr} connected as \"{}\" ({})", key.name, key.role);
   s.host.emit("remote-joined", json!(RemoteJoined { conn: conn.clone(), role: key.role.clone(), name: key.name.clone() }));
 
@@ -555,6 +566,24 @@ mod tests {
       ws.send(M::Text(r#"{"t":"ping"}"#.into())).await.unwrap();
       let m = ws.next().await.unwrap().unwrap();
       assert!(m.to_text().unwrap().contains("pong"));
+      // a second device with the same key: the first one is told and closed
+      let (mut ws2, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+      ws2.send(M::Text(r#"{"t":"hello","key":"abcdefghijklmnopqrstuv"}"#.into())).await.unwrap();
+      let m = ws2.next().await.unwrap().unwrap();
+      assert!(m.to_text().unwrap().contains("welcome"));
+      let m = ws.next().await.unwrap().unwrap();
+      assert!(m.to_text().unwrap().contains("replaced"));
+      let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+          match ws.next().await {
+            None | Some(Err(_)) | Some(Ok(M::Close(_))) => break,
+            _ => {}
+          }
+        }
+      })
+      .await;
+      assert!(ended.is_ok());
+      let ws = &mut ws2;
       // the key removed in Settings: the page is closed
       apply_keys(vec![]);
       let end = tokio::time::timeout(Duration::from_secs(2), async {

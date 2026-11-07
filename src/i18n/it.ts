@@ -1185,6 +1185,9 @@ export default {
   'remote.page.empty': 'Lista vuota',
   'remote.page.goKey': 'GO (barra spaziatrice)',
   'remote.page.keys': 'Tastiera: Spazio GO · ↑ ↓ cue in attesa · P pausa / riprendi · Esc Esc panic',
+  'remote.page.status.replaced': 'Chiave in uso su un altro dispositivo',
+  'remote.page.replaced': 'Questa chiave ora è usata su un altro dispositivo, che ha preso il controllo.',
+  'remote.page.takeBack': 'Usa qui',
 }
 
 

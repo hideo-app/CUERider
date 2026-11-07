@@ -32,6 +32,14 @@ describe('remote roles', () => {
     expect(classify('/cue/1/preWait/+', [1], LIVE)).toBe('full')
   })
 
+  it('liveLevel: the on-air level only, for an operator', () => {
+    const live = new Set([...LIVE, 'liveLevel'])
+    expect(classify('/cue_id/abc/liveLevel', [-6], live)).toBe('operate')
+    expect(classify('/cue_id/abc/liveLevel', [], live)).toBe('read')
+    expect(remoteAllows('view', '/cue_id/abc/liveLevel', [-6], live)).toBe(false)
+    expect(remoteAllows('operate', '/cue_id/abc/liveLevel', [-6], live)).toBe(true)
+  })
+
   it('a network trigger address needs full control', () => {
     expect(classify('/cuerider/jingle', [1], LIVE)).toBe('full')
     expect(remoteAllows('operate', '/cuerider/jingle', [], LIVE)).toBe(false)

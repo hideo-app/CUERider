@@ -184,7 +184,7 @@ export function buildLive(show: ShowStore, transport: TransportStore, osc: OscHa
           prewaitElapsed: Math.round(r.prewaitElapsed * 10) / 10,
           prewaitDuration: r.prewaitDuration,
           loop: r.loop,
-          level: c ? osc.cueLevel(c) : undefined,
+          level: c ? osc.liveLevel(c, r.iid) : undefined,
         }
       }),
   }

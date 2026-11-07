@@ -1187,6 +1187,9 @@ const en: Record<keyof typeof it, string> = {
   'remote.page.empty': 'Empty list',
   'remote.page.goKey': 'GO (space bar)',
   'remote.page.keys': 'Keyboard: Space GO · ↑ ↓ standby cue · P pause / resume · Esc Esc panic',
+  'remote.page.status.replaced': 'Key in use on another device',
+  'remote.page.replaced': 'This key is now used on another device, which took over.',
+  'remote.page.takeBack': 'Use here',
 }
 
 

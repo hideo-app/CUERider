@@ -4,7 +4,7 @@ import { ChevronDown, ChevronUp, LogOut, OctagonX, Pause, Play, Square } from 'l
 import { t } from '../i18n'
 import { formatDb, formatTime, SILENCE_DB } from '../utils/format'
 import CueTypeIcon from '../components/CueTypeIcon.vue'
-import { connect, forgetKey, link, send, useKey } from './connection'
+import { connect, forgetKey, link, reconnect, send, useKey } from './connection'
 import type { RemoteCue, RemoteListState, RemoteRunning } from './protocol'
 
 onMounted(connect)
@@ -99,8 +99,8 @@ function onFader(r: RemoteRunning, ev: Event) {
   clearTimeout(pending)
   if (now - lastSent > 40) {
     lastSent = now
-    send(cueAddr(r.cueId, 'level'), [db])
-  } else pending = setTimeout(() => send(cueAddr(r.cueId, 'level'), [db]), 40)
+    send(cueAddr(r.cueId, 'liveLevel'), [db])
+  } else pending = setTimeout(() => send(cueAddr(r.cueId, 'liveLevel'), [db]), 40)
 }
 function releaseFader() {
   // the app's value takes over once it has the last one
@@ -193,7 +193,11 @@ watch(
     </section>
 
     <template v-else>
-      <p v-if="link.status !== 'online'" class="banner">{{ t(`remote.page.status.${link.status}`) }}</p>
+      <p v-if="link.status === 'replaced'" class="banner replaced">
+        <span>{{ t('remote.page.replaced') }}</span>
+        <button @click="reconnect">{{ t('remote.page.takeBack') }}</button>
+      </p>
+      <p v-else-if="link.status !== 'online'" class="banner">{{ t(`remote.page.status.${link.status}`) }}</p>
 
       <div class="layout">
       <div class="side">

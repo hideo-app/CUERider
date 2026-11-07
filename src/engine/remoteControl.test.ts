@@ -35,7 +35,7 @@ function fakeShow() {
     cueById: (id: string) => list.cues.find((c) => c.id === id) ?? null,
   })
   const transport = reactive({ running: [], allPaused: false, notify: () => {} })
-  const osc = { handle: vi.fn(), cueLevel: () => 0 }
+  const osc = { handle: vi.fn(), cueLevel: () => 0, liveLevel: () => 0 }
   return { show, transport, osc }
 }
 
