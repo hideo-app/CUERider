@@ -7,7 +7,7 @@
  * - web outputs: connected or not; a click copies the address
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { AppWindow, Check, ChevronDown, Copy, MonitorUp, Radio } from 'lucide-vue-next'
+import { AppWindow, Check, ChevronDown, Clapperboard, Copy, MonitorUp, Radio } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { videoBridge, type ScreenInfo } from '../engine/videoBridge'
 import { t } from '../i18n'
@@ -32,6 +32,9 @@ const ndiOutputs = computed(() => {
   void bridge.version.value
   return show.show.settings.ndiOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps === 29 ? '29.97' : o.fps === 59 ? '59.94' : o.fps} fps`, state: bridge.ndi[o.id] }))
 })
+const obsOutputs = computed(() =>
+  show.show.settings.obsOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps} fps` })),
+)
 function ndiLine(s: { receivers: number; error: string | null } | undefined): string {
   if (!s) return ''
   if (s.error) return s.error
@@ -126,6 +129,16 @@ onBeforeUnmount(() => {
         </template>
         <div class="hint">{{ t('outputMenu.fullscreenHint') }}</div>
 
+        <template v-if="obsOutputs.length">
+          <div class="sec">{{ t('outputMenu.obs') }}</div>
+          <div v-for="o in obsOutputs" :key="o.id" class="item info">
+            <span class="ico"><Clapperboard :size="15" /></span>
+            <span class="lbl">
+              {{ o.name }}
+              <span class="sub">{{ o.format }} · {{ t('outputMenu.obsSub') }}</span>
+            </span>
+          </div>
+        </template>
         <template v-if="ndiOutputs.length">
           <div class="sec">{{ t('outputMenu.ndi') }}</div>
           <div v-for="o in ndiOutputs" :key="o.id" class="item info">
@@ -182,7 +195,9 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 60;
   width: 280px;
-  overflow: auto;
+  /* many buses × screens: it scrolls, the page under it does not */
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg-3);
   border: 1px solid var(--line);
   border-radius: 8px;

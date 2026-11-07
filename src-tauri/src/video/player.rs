@@ -22,6 +22,8 @@ use super::decode::{Cmd, Decoder, Frame, Item};
 use super::gpu::{Gpu, Rect, Source, VideoTex};
 use super::text::{parse_color, TextImage, TextRenderer, TextSpec};
 use super::ndi;
+use super::obs_share;
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use super::{ClockRef, Fade, Fit, FromOutput, Msg, Opts, Screen, TextStyle, ToOutput};
 use crate::audio::mixer::{VoiceShared, ST_ENDED, ST_PLAYING};
 
@@ -33,6 +35,8 @@ type ClockFn = Box<dyn Fn(u32) -> Option<Arc<VoiceShared>> + Send>;
 pub enum Kind {
   Window,
   Ndi { width: u32, height: u32, fps: u32 },
+  /// the CueRider OBS plugin's source: shared textures
+  Obs { width: u32, height: u32, fps: u32 },
 }
 
 /// start the thread of a video bus; dropping the sender ends it
@@ -45,6 +49,7 @@ pub fn start(kind: Kind, id: String, name: String, emit: Emit, clock: ClockFn) -
       let player = match kind {
         Kind::Window => Window::create(&name).map(|win| Player::new(Some(win), None, id, name, emit, clock)),
         Kind::Ndi { width, height, fps } => Ok(Player::new(None, Some(NdiOut::new(width, height, fps)), id, name, emit, clock)),
+        Kind::Obs { width, height, fps } => Ok(Player::new_obs(id, name, width, height, fps, emit, clock)),
       };
       match player {
         Ok(p) => {
@@ -849,6 +854,17 @@ impl NdiOut {
   }
 }
 
+// ------------------------------------------------------------------ OBS plugin
+
+/// an OBS bus: the picture drawn offscreen into shared textures the plugin's source opens
+struct ObsOut {
+  textures: Vec<ID3D11Texture2D>,
+  frames: Option<obs_share::Frames>,
+  next: usize,
+  period: Duration,
+  due: Instant,
+}
+
 // ------------------------------------------------------------------ player
 
 struct Player {
@@ -857,6 +873,7 @@ struct Player {
   name: String,
   win: Option<Window>,
   ndi: Option<NdiOut>,
+  obs: Option<ObsOut>,
   gpu: Option<Gpu>,
   texts_r: Option<TextRenderer>,
   emit: Emit,
@@ -888,11 +905,65 @@ impl Player {
     if let Some(n) = ndi.as_mut() {
       n.open(&name);
     }
-    let p = Player { id, name, win, ndi, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0 };
+    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0 };
     p.report_ndi();
     // an NDI source is there as soon as it exists
     p.announce();
     p
+  }
+
+  fn new_obs(id: String, name: String, width: u32, height: u32, fps: u32, emit: Emit, clock: ClockFn) -> Player {
+    let (width, height) = (width.clamp(16, 7680), height.clamp(16, 4320));
+    // drawn like an NDI bus, without the NDI sender
+    let mut p = Player::new(None, None, id, name, emit, clock);
+    p.gpu = Gpu::offscreen(width, height).map_err(|e| log::error!("OBS bus: Direct3D: {e}")).ok();
+    p.texts_r = p.gpu.as_ref().and_then(|g| TextRenderer::new(&g.device).ok());
+    let mut textures = Vec::new();
+    let mut handles = [0u64; obs_share::BUFFERS];
+    if let Some(g) = &p.gpu {
+      for h in handles.iter_mut() {
+        match g.shared_texture() {
+          Ok((t, handle)) => {
+            textures.push(t);
+            *h = handle;
+          }
+          Err(e) => log::error!("OBS bus: shared texture: {e}"),
+        }
+      }
+    }
+    let frames = if textures.len() == obs_share::BUFFERS {
+      let luid = p.gpu.as_ref().map(|g| g.adapter_luid()).unwrap_or(0);
+      obs_share::Frames::create(&p.id, &p.name, width, height, handles, luid).map_err(|e| log::error!("OBS bus: shared memory: {e}")).ok()
+    } else {
+      None
+    };
+    let period = Duration::from_secs_f64(1.0 / fps.clamp(1, 120) as f64);
+    p.obs = Some(ObsOut { textures, frames, next: 0, period, due: Instant::now() });
+    p.announce();
+    p
+  }
+
+  /// one frame for the OBS plugin, at the bus's frame rate
+  fn send_obs(&mut self, now: Instant) {
+    let due = self.obs.as_ref().unwrap().due;
+    if now < due {
+      thread::sleep((due - now).min(Duration::from_millis(5)));
+      return;
+    }
+    let drawn = self.draw(now, [0.0, 0.0, 0.0, 0.0]);
+    let o = self.obs.as_mut().unwrap();
+    o.due = (o.due + o.period).max(now.checked_sub(o.period).unwrap_or(now));
+    match (&o.frames, drawn, self.gpu.as_ref()) {
+      (Some(f), true, Some(g)) => {
+        let i = o.next;
+        if g.copy_to(&o.textures[i]) {
+          f.publish(i);
+          o.next = (i + 1) % obs_share::BUFFERS;
+        }
+      }
+      (Some(f), _, _) => f.beat(),
+      _ => {}
+    }
   }
 
   fn target(&self) -> String {
@@ -955,6 +1026,10 @@ impl Player {
       self.tick(now);
       if self.ndi.is_some() {
         self.send_ndi(now);
+        continue;
+      }
+      if self.obs.is_some() {
+        self.send_obs(now);
         continue;
       }
       let shown = self.win.as_ref().is_some_and(|w| w.visible && !w.minimized());
@@ -1093,6 +1168,9 @@ impl Player {
         let name = self.name.clone();
         if let Some(n) = self.ndi.as_mut() {
           n.open(&name);
+        }
+        if let Some(f) = self.obs.as_ref().and_then(|o| o.frames.as_ref()) {
+          f.rename(&name);
         }
         self.report_ndi();
       }
@@ -1482,5 +1560,92 @@ mod ndi_tests {
     assert!(ev.iter().any(|e| matches!(e, FromOutput::Ready { target, .. } if target == "n1")));
     assert!(ev.iter().any(|e| matches!(e, FromOutput::Ndi { error: None, .. })), "{ev:?}");
     assert!(ev.iter().any(|e| matches!(e, FromOutput::Status { .. })));
+  }
+}
+
+#[cfg(test)]
+mod obs_tests {
+  use super::*;
+  use std::sync::Mutex;
+  use windows::core::{Interface, HSTRING};
+  use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+  use windows::Win32::Graphics::Direct3D11::*;
+  use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+  use windows::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, FILE_MAP_READ};
+
+  /// what the OBS plugin does: open the bus's shared memory and its texture on another
+  /// Direct3D device (another process in real life), read the latest frame
+  fn read_like_obs(id: &str) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+      let map = OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(obs_share::frames_name(id))).ok()?;
+      let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+      let h = &*(view.Value as *const obs_share::Header);
+      assert_eq!(h.magic, obs_share::MAGIC);
+      let (w, hh) = (h.width, h.height);
+      let handle = h.handles[h.current.load(Ordering::Acquire) as usize];
+      let mut device = None;
+      let mut ctx = None;
+      D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()?;
+      let (device, ctx): (ID3D11Device, ID3D11DeviceContext) = (device?, ctx?);
+      let mut tex: Option<ID3D11Texture2D> = None;
+      device.OpenSharedResource(windows::Win32::Foundation::HANDLE(handle as usize as *mut _), &mut tex).ok()?;
+      let tex = tex?;
+      let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: hh,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_STAGING,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        ..Default::default()
+      };
+      let mut staging = None;
+      device.CreateTexture2D(&desc, None, Some(&mut staging)).ok()?;
+      let staging = staging?;
+      ctx.CopyResource(&staging, &tex.cast::<ID3D11Resource>().ok()?);
+      let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+      ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
+      let mut px = Vec::new();
+      for y in 0..hh as usize {
+        px.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4));
+      }
+      ctx.Unmap(&staging, 0);
+      Some((w, hh, px))
+    }
+  }
+
+  /// an OBS bus: the plugin finds it in the index and gets transparent frames, then the video
+  #[test]
+  #[ignore]
+  fn shares_frames_with_obs() {
+    let file = std::env::temp_dir().join("cuerider-obs-test.mp4");
+    let made = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=25:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+      .arg(&file)
+      .status()
+      .is_ok_and(|s| s.success());
+    assert!(made, "ffmpeg");
+    let id = format!("obs-test-{}", std::process::id());
+    obs_share::publish_index(&[(id.clone(), "Test".into())]);
+    let events: Arc<Mutex<Vec<FromOutput>>> = Arc::default();
+    let ev = events.clone();
+    let tx = start(Kind::Obs { width: 640, height: 360, fps: 30 }, id.clone(), "Test".into(), Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(|_| None)).expect("obs bus");
+    thread::sleep(Duration::from_millis(300));
+    let (w, h, idle) = read_like_obs(&id).expect("shared frames");
+    assert_eq!((w, h), (640, 360));
+    assert!(idle.chunks(4).all(|p| p[3] == 0), "idle frame not transparent");
+    let play = format!(
+      r#"{{"t":"play","target":"{id}","iid":"v1","file":{},"opts":{{"startAt":0,"endAt":0,"fadeIn":0,"fadeOut":0,"playCount":1}},"fit":"fill","holdLastFrame":false,"opacity":1}}"#,
+      serde_json::to_string(&file.to_string_lossy()).unwrap()
+    );
+    tx.send(Msg::Post(serde_json::from_str(&play).unwrap())).unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    let (_, _, px) = read_like_obs(&id).expect("frame");
+    let mid = ((180 * 640 + 320) * 4) as usize;
+    let (b, g, r, a) = (px[mid], px[mid + 1], px[mid + 2], px[mid + 3]);
+    assert!(b > 200 && g < 60 && r < 60 && a == 255, "centre pixel {:?}", (b, g, r, a));
+    assert!(events.lock().unwrap().iter().any(|e| matches!(e, FromOutput::Ready { .. })));
   }
 }

@@ -137,6 +137,8 @@ export const useShowStore = defineStore('show', () => {
     if (w >= 0) return s.windowOutputs[w].name.trim() || (w === 0 ? t('insp.targetWindow') : t('out.windowN', { n: w + 1 }))
     const n = s.ndiOutputs.findIndex((o) => o.id === target)
     if (n >= 0) return s.ndiOutputs[n].name.trim() || t('out.ndiN', { n: n + 1 })
+    const b = s.obsOutputs.findIndex((o) => o.id === target)
+    if (b >= 0) return s.obsOutputs[b].name.trim() || t('out.obsN', { n: b + 1 })
     const i = s.webOutputs.findIndex((o) => o.id === target)
     if (i >= 0) return s.webOutputs[i].name.trim() || t('webOut.default', { n: i + 1 })
     return target
@@ -151,7 +153,7 @@ export const useShowStore = defineStore('show', () => {
       // in pickers: "Ledwall (off)"
       return { id: o.id, kind, name, on, label: on ? name : t('settings.offLabel', { name }) }
     }
-    return [...s.windowOutputs.map((o) => item(o, 'window')), ...s.ndiOutputs.map((o) => item(o, 'ndi')), ...s.webOutputs.map((o) => item(o, 'web'))]
+    return [...s.windowOutputs.map((o) => item(o, 'window')), ...s.ndiOutputs.map((o) => item(o, 'ndi')), ...s.obsOutputs.map((o) => item(o, 'obs')), ...s.webOutputs.map((o) => item(o, 'web'))]
   })
 
   function addWebOutput(): string {
@@ -172,12 +174,26 @@ export const useShowStore = defineStore('show', () => {
     return id
   }
 
+  function addObsOutput(): string {
+    const id = `obs-${uid().slice(0, 6)}`
+    show.value.settings.obsOutputs.push({ id, name: '', width: 1920, height: 1080, fps: 30 })
+    return id
+  }
+
+  /** what a native audio device id stands for, when it is one of the app's own */
+  function virtualDeviceName(device: string): string | null {
+    const m = /^virtual:(web|obs):(.+)$/.exec(device)
+    if (!m) return null
+    return t(m[1] === 'web' ? 'device.webOutput' : 'device.obsSource', { name: targetName(m[2]) })
+  }
+
   /** removes a video bus (never the last one): cues on it (and the default) go to the first other one */
   function removeVideoOutput(id: string) {
     const s = show.value.settings
     if (videoOutputs.value.length <= 1) return
     s.windowOutputs = s.windowOutputs.filter((o) => o.id !== id)
     s.ndiOutputs = s.ndiOutputs.filter((o) => o.id !== id)
+    s.obsOutputs = s.obsOutputs.filter((o) => o.id !== id)
     s.webOutputs = s.webOutputs.filter((o) => o.id !== id)
     const to = videoOutputs.value[0]?.id ?? WINDOW_TARGET
     for (const c of allCues.value) if ((c.type === 'video' || c.type === 'text') && c.target === id) c.target = to
@@ -1151,6 +1167,8 @@ export const useShowStore = defineStore('show', () => {
     addWebOutput,
     addWindowOutput,
     addNdiOutput,
+    addObsOutput,
+    virtualDeviceName,
     removeVideoOutput,
     removeWebOutput,
     isCart,

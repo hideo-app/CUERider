@@ -13,7 +13,7 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, isWebTarget, NDI_RATES, NDI_SIZES, type BusId, type MidiTrigger, type NativeRouting, type NdiOutput } from '../types'
+import { CART_BUS, FIXED_BUSES, isWebTarget, NDI_RATES, NDI_SIZES, type BusId, type MidiTrigger, type NativeRouting } from '../types'
 import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
@@ -87,6 +87,8 @@ function busLabel(id: string): string {
   return id === 'audition' ? t('audition.name') : show.busName(id as BusId)
 }
 function deviceLabel(d: NativeDeviceStatus): string {
+  const own = show.virtualDeviceName(d.device)
+  if (own) return own
   if (d.ok) return d.name
   // a device that did not open: its name from the list, or from its id
   return native.info.devices.find((x) => x.id === d.device)?.name ?? (d.device.replace(/^[^:]*:/, '') || t('device.systemDefault'))
@@ -162,7 +164,42 @@ if (isTauri)
   tauriInvoke<string>('video_ndi_runtime')
     .then((e) => (ndiRuntime.value = e))
     .catch(() => {})
-function setNdiSize(o: NdiOutput, v: string) {
+/** the CueRider OBS plugin: in the app, installed into OBS from here */
+interface PluginStatus {
+  available: boolean
+  obsFound: boolean
+  installed: boolean
+  current: boolean
+  path: string
+}
+const plugin = ref<PluginStatus | null>(null)
+const installing = ref(false)
+const pluginError = ref('')
+if (isTauri)
+  tauriInvoke<PluginStatus>('obs_plugin_status')
+    .then((p) => (plugin.value = p))
+    .catch(() => {})
+const pluginLine = computed(() => {
+  const p = plugin.value
+  if (!p) return ''
+  if (pluginError.value) return pluginError.value
+  if (!p.available) return t('settings.obsPluginMissing')
+  if (p.current) return t('settings.obsPluginOk')
+  if (p.installed) return t('settings.obsPluginOld')
+  return p.obsFound ? t('settings.obsPluginNotInstalled') : t('settings.obsNotFound')
+})
+async function installPlugin() {
+  installing.value = true
+  pluginError.value = ''
+  try {
+    plugin.value = await tauriInvoke<PluginStatus>('obs_plugin_install')
+  } catch (e) {
+    pluginError.value = String((e as Error)?.message ?? e)
+  } finally {
+    installing.value = false
+  }
+}
+function setNdiSize(o: { width: number; height: number }, v: string) {
   const [w, h] = v.split('x').map(Number)
   o.width = w
   o.height = h
@@ -505,6 +542,27 @@ function onToggle(sec: Section, e: Event) {
                   <Trash2 :size="14" />
                 </button>
               </div>
+              <!-- sources of the CueRider OBS plugin -->
+              <div v-if="isTauri || s.obsOutputs.length" class="bus-kind">{{ t('settings.obsOutputs') }}</div>
+              <div v-for="(o, i) in s.obsOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
+                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
+                <input v-model="o.name" class="web-name" :placeholder="t('out.obsN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
+                <select :value="`${o.width}x${o.height}`" :aria-label="t('settings.ndiSize')" @change="setNdiSize(o, ($event.target as HTMLSelectElement).value)">
+                  <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
+                </select>
+                <select v-model.number="o.fps" :aria-label="t('settings.ndiFps')">
+                  <option v-for="f in [25, 30, 50, 60]" :key="f" :value="f">{{ f }} fps</option>
+                </select>
+                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <div v-if="isTauri && plugin" class="row plugin">
+                <span class="small" :class="plugin.current ? 'ok' : 'muted'">{{ pluginLine }}</span>
+                <button v-if="plugin.available && !plugin.current" type="button" class="small-btn" :disabled="installing" @click="installPlugin">
+                  {{ plugin.installed ? t('settings.obsPluginUpdate') : t('settings.obsPluginInstall') }}
+                </button>
+              </div>
               <!-- web outputs (pages for OBS, other screens or PCs) -->
               <div class="bus-kind">{{ t('settings.webOutputs') }}</div>
               <div v-for="(o, i) in s.webOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
@@ -523,11 +581,14 @@ function onToggle(sec: Section, e: Event) {
               <div class="row">
                 <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addWindowOutput()"><Plus :size="13" /> {{ t('settings.addWindow') }}</button>
                 <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addNdiOutput()"><Plus :size="13" /> {{ t('settings.addNdi') }}</button>
+                <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addObsOutput()"><Plus :size="13" /> {{ t('settings.addObs') }}</button>
                 <button type="button" class="small-btn add-web" @click="show.addWebOutput()"><Plus :size="13" /> {{ t('settings.addWebOutput') }}</button>
                 <span v-if="!webUrl(s.webOutputs[0]?.id ?? 'x') && !isTauri" class="muted small">{{ t('settings.desktopOnly') }}</span>
               </div>
               <span class="muted small">{{ t('settings.webHint') }}</span>
               <span v-if="isTauri" class="muted small">{{ t('settings.ndiHint') }}</span>
+              <span v-if="isTauri" class="muted small">{{ t('settings.obsHint') }}</span>
+              <span class="muted small">{{ t('settings.busAudioHint') }}</span>
             </div>
           </div>
           <div v-if="isTauri" class="field">

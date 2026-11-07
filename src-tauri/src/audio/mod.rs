@@ -211,6 +211,9 @@ fn is_asio_device(id: &str) -> bool {
 
 /// "WASAPI" / "ASIO" for a device id ('' = the system host)
 fn host_label(id: &str) -> String {
+  if is_virtual(id) {
+    return "CUERIDER".into();
+  }
   let host = cpal::DeviceId::from_str(id).map(|d| d.0).unwrap_or_else(|_| cpal::default_host().id());
   host.name().to_uppercase()
 }
@@ -238,7 +241,96 @@ struct OpenStream {
   asked_rate: u32,
   buffer: Arc<AtomicU32>,
   latency_us: Arc<AtomicU64>,
-  _stream: cpal::Stream,
+  _stream: StreamHandle,
+}
+
+// ------------------------------------------------------------------ virtual devices
+
+/// where a virtual device's sound goes: interleaved stereo f32 at 48 kHz, 10 ms at a time
+pub type VirtualSink = Box<dyn FnMut(&[f32]) + Send>;
+/// makes the sink of a virtual device id ("virtual:obs:<bus>", "virtual:web:<output>")
+pub type VirtualFactory = Box<dyn Fn(&str) -> Option<VirtualSink> + Send + Sync>;
+
+static VIRTUAL: std::sync::OnceLock<VirtualFactory> = std::sync::OnceLock::new();
+
+/// the app's virtual devices: the OBS plugin's sources, the web outputs
+pub fn set_virtual_devices(f: VirtualFactory) {
+  let _ = VIRTUAL.set(f);
+}
+
+pub const VIRTUAL_PREFIX: &str = "virtual:";
+
+fn is_virtual(id: &str) -> bool {
+  id.starts_with(VIRTUAL_PREFIX)
+}
+
+const VIRTUAL_RATE: u32 = 48_000;
+const VIRTUAL_BLOCK: usize = 480;
+
+/// a virtual device: a thread with its own clock mixing its buses into a sink
+struct VirtualStream {
+  stop: Arc<AtomicBool>,
+  thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for VirtualStream {
+  fn drop(&mut self) {
+    self.stop.store(true, Ordering::Relaxed);
+    if let Some(t) = self.thread.take() {
+      let _ = t.join();
+    }
+  }
+}
+
+enum StreamHandle {
+  #[allow(dead_code)]
+  Cpal(cpal::Stream),
+  #[allow(dead_code)]
+  Virtual(VirtualStream),
+}
+
+fn start_virtual(serial: u32, shared: Arc<Shared>, mut sink: VirtualSink, buffer: Arc<AtomicU32>) -> VirtualStream {
+  let stop = Arc::new(AtomicBool::new(false));
+  let s = stop.clone();
+  let thread = thread::Builder::new()
+    .name(format!("cuerider-audio-virtual-{serial}"))
+    .spawn(move || {
+      let mut mix = vec![0f32; VIRTUAL_BLOCK * 2];
+      let start = Instant::now();
+      let mut produced: u64 = 0;
+      buffer.store(VIRTUAL_BLOCK as u32, Ordering::Relaxed);
+      while !s.load(Ordering::Relaxed) {
+        let due = (start.elapsed().as_secs_f64() * VIRTUAL_RATE as f64) as u64;
+        // a stall (sleep, debugger) does not make it race to catch up
+        if due > produced + VIRTUAL_RATE as u64 / 4 {
+          produced = due - VIRTUAL_BLOCK as u64;
+        }
+        while produced + VIRTUAL_BLOCK as u64 <= due {
+          mix.fill(0.0);
+          mix_buses(&shared, serial, &mut mix, 2, VIRTUAL_RATE, 0);
+          for v in mix.iter_mut() {
+            *v = v.clamp(-1.0, 1.0);
+          }
+          sink(&mix);
+          produced += VIRTUAL_BLOCK as u64;
+        }
+        thread::sleep(Duration::from_millis(2));
+      }
+    })
+    .expect("virtual audio thread");
+  VirtualStream { stop, thread: Some(thread) }
+}
+
+/// every bus playing on stream `serial`, mixed into `mix`
+fn mix_buses(shared: &Shared, serial: u32, mix: &mut [f32], channels: usize, rate: u32, lat: u64) {
+  for b in shared.buses.iter() {
+    if b.stream.load(Ordering::Relaxed) != serial {
+      continue;
+    }
+    if let Ok(mut m) = b.mixer.try_lock() {
+      m.render(mix, channels, rate, b.start.load(Ordering::Relaxed) as usize, b.mono.load(Ordering::Relaxed), lat);
+    }
+  }
 }
 
 
@@ -271,14 +363,7 @@ where
     }
     let mix = &mut scratch[..data.len()];
     mix.fill(0.0);
-    for b in shared.buses.iter() {
-      if b.stream.load(Ordering::Relaxed) != serial {
-        continue;
-      }
-      if let Ok(mut m) = b.mixer.try_lock() {
-        m.render(mix, channels, rate, b.start.load(Ordering::Relaxed) as usize, b.mono.load(Ordering::Relaxed), lat);
-      }
-    }
+    mix_buses(&shared, serial, mix, channels, rate, lat);
     for (o, s) in data.iter_mut().zip(mix.iter()) {
       *o = T::from_sample(s.clamp(-1.0, 1.0));
     }
@@ -420,6 +505,9 @@ impl Control {
     if let Some(i) = self.streams.iter().position(|s| s.requested == requested || (!requested.is_empty() && s.resolved == requested)) {
       return Ok(i);
     }
+    if is_virtual(requested) {
+      return self.open_virtual(requested);
+    }
     if is_asio_device(requested) {
       // another ASIO driver still open would keep this one from loading
       let other: Vec<u32> = self.streams.iter().filter(|s| is_asio_device(&s.resolved) && s.resolved != requested).map(|s| s.serial).collect();
@@ -491,7 +579,31 @@ impl Control {
       asked_rate,
       buffer,
       latency_us: latency,
-      _stream: stream,
+      _stream: StreamHandle::Cpal(stream),
+    });
+    Ok(self.streams.len() - 1)
+  }
+
+  /// a virtual device (OBS source, web output): stereo, 48 kHz, its own clock
+  fn open_virtual(&mut self, requested: &str) -> Result<usize, String> {
+    let factory = VIRTUAL.get().ok_or("virtual devices not available")?;
+    let sink = factory(&requested[VIRTUAL_PREFIX.len()..]).ok_or("virtual device not available")?;
+    self.next_serial += 1;
+    let serial = self.next_serial;
+    let buffer = Arc::new(AtomicU32::new(0));
+    let stream = start_virtual(serial, self.shared.clone(), sink, buffer.clone());
+    self.streams.push(OpenStream {
+      serial,
+      requested: requested.to_string(),
+      resolved: requested.to_string(),
+      name: requested[VIRTUAL_PREFIX.len()..].to_string(),
+      rate: VIRTUAL_RATE,
+      channels: 2,
+      asked: 0,
+      asked_rate: 0,
+      buffer,
+      latency_us: Arc::new(AtomicU64::new(10_000)),
+      _stream: StreamHandle::Virtual(stream),
     });
     Ok(self.streams.len() - 1)
   }
@@ -1050,6 +1162,40 @@ mod tests {
 
   /// plays short files on the default output device through the whole engine
   /// (silent: the voices are at -60 dB). Needs a sound card: `cargo test -- --ignored`
+  /// a bus on a virtual device (OBS source, web output) is mixed by its own clock into the sink
+  #[test]
+  fn plays_into_a_virtual_device() {
+    let path = source::tests::write_wav(48000, 0.5);
+    let got = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let g = got.clone();
+    set_virtual_devices(Box::new(move |id: &str| -> Option<VirtualSink> {
+      if id != "test:sink" {
+        return None;
+      }
+      let g = g.clone();
+      Some(Box::new(move |s: &[f32]| g.lock().unwrap().extend_from_slice(s)))
+    }));
+    let engine = AudioEngine::start_with(Box::new(|_| {}));
+    let device = format!("{VIRTUAL_PREFIX}test:sink");
+    let status = engine.configure(EngineConfig {
+      enabled: true,
+      buffers: HashMap::new(),
+      rates: HashMap::new(),
+      buses: vec![BusConfig { bus: "queue".into(), device: device.clone(), out_start: 0, mono: false, volume_db: 0.0 }],
+    });
+    let d = status.iter().find(|d| d.device == device).expect("virtual device listed");
+    assert!(d.ok && d.rate == 48000 && d.channels == 2, "{:?}", d.error);
+    engine
+      .play(PlayReq { id: 1, bus: "queue".into(), path, plan: PlanSpec::plain(0.0, 0.0), offset: 0.0, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0 })
+      .unwrap();
+    thread::sleep(Duration::from_millis(800));
+    let s = got.lock().unwrap();
+    // ~0.8 s at 48 kHz stereo, the 0.5 s sine in it
+    assert!(s.len() > 48000 * 2 / 2, "{} samples", s.len());
+    let loud = s.iter().filter(|v| v.abs() > 0.2).count();
+    assert!(loud > 10_000, "{loud} loud samples");
+  }
+
   #[test]
   #[ignore]
   fn plays_on_the_default_device() {

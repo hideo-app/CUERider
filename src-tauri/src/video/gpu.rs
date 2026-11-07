@@ -276,6 +276,67 @@ impl Gpu {
     Ok(())
   }
 
+  /// a BGRA texture other processes can open (OBS plugin): the texture and its shared handle
+  pub fn shared_texture(&self) -> windows::core::Result<(ID3D11Texture2D, u64)> {
+    unsafe {
+      let desc = D3D11_TEXTURE2D_DESC {
+        Width: self.w,
+        Height: self.h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
+        ..Default::default()
+      };
+      let mut tex = None;
+      self.device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+      let tex = tex.unwrap();
+      let handle = tex.cast::<IDXGIResource>()?.GetSharedHandle()?;
+      Ok((tex, handle.0 as usize as u64))
+    }
+  }
+
+  /// copy the frame just drawn into `dst` and wait for the GPU to finish it (another
+  /// process reads it next)
+  pub fn copy_to(&self, dst: &ID3D11Texture2D) -> bool {
+    let Some(target) = &self.target else { return false };
+    unsafe {
+      self.ctx.CopyResource(dst, target);
+      let mut query = None;
+      if self.device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)).is_err() {
+        self.ctx.Flush();
+        return true;
+      }
+      let query = query.unwrap();
+      self.ctx.End(&query);
+      let start = std::time::Instant::now();
+      loop {
+        let mut done = windows::core::BOOL(0);
+        let _ = self.ctx.GetData(&query, Some(&mut done as *mut _ as *mut _), std::mem::size_of::<windows::core::BOOL>() as u32, 0);
+        if done.as_bool() || start.elapsed() > std::time::Duration::from_millis(100) {
+          break;
+        }
+        std::thread::yield_now();
+      }
+    }
+    true
+  }
+
+  /// the graphics card this device runs on (LUID)
+  pub fn adapter_luid(&self) -> u64 {
+    unsafe {
+      self.device
+        .cast::<IDXGIDevice>()
+        .and_then(|d| d.GetAdapter())
+        .and_then(|a| a.GetDesc())
+        .map(|d| ((d.AdapterLuid.HighPart as u32 as u64) << 32) | d.AdapterLuid.LowPart as u64)
+        .unwrap_or(0)
+    }
+  }
+
   /// the frame just drawn, as BGRA rows of `w * 4` bytes (offscreen only), alpha straight
   pub fn read(&self, out: &mut Vec<u8>) -> bool {
     let (Some(target), Some(staging)) = (&self.target, &self.staging) else { return false };

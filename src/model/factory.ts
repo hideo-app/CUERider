@@ -35,6 +35,7 @@ export function defaultSettings(): ShowSettings {
     webOutputs: [{ id: FIRST_WEB_OUTPUT, name: '' }],
     windowOutputs: [{ id: WINDOW_TARGET, name: '' }],
     ndiOutputs: [],
+    obsOutputs: [],
     loudnessTarget: -23,
     loudnessAuto: true,
     loudnessAutoNormalize: false,

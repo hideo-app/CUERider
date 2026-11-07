@@ -1,0 +1,21 @@
+[package]
+name = "cuerider-obs"
+version = "0.1.0"
+description = "OBS Studio plugin: the \"CueRider\" source shows a CueRider video bus (picture and sound)"
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "cuerider_obs"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+
+[profile.release]
+# never unwind into OBS
+panic = "abort"
+opt-level = 3
+
+[profile.dev]
+panic = "abort"

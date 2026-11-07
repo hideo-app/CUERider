@@ -78,6 +78,18 @@ pub fn run() {
       app.manage(obs::ObsServer { port });
       app.manage(osc::OscState::default());
       app.manage(CloseGuard::default());
+      // virtual audio devices: a bus can play into a web output's pages or the OBS plugin
+      audio::set_virtual_devices(Box::new(|id: &str| -> Option<audio::VirtualSink> {
+        if let Some(out) = id.strip_prefix("web:") {
+          return Some(obs::web_audio_sink(out));
+        }
+        #[cfg(windows)]
+        if let Some(bus) = id.strip_prefix("obs:") {
+          let ring = video::obs_share::AudioRing::create(bus).map_err(|e| log::warn!("OBS audio {bus}: {e}")).ok()?;
+          return Some(Box::new(move |s: &[f32]| ring.write(s)));
+        }
+        None
+      }));
       let engine = audio::AudioEngine::start(app.handle().clone());
       app.manage(video::VideoOutput::start(app.handle().clone(), engine.clone()));
       app.manage(engine);
@@ -142,6 +154,8 @@ pub fn run() {
       video::video_hide,
       video::video_configure,
       video::video_ndi_runtime,
+      video::obs_plugin::obs_plugin_status,
+      video::obs_plugin::obs_plugin_install,
       video::video_screens,
       video::video_options,
       video::video_hardware

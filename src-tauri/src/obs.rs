@@ -37,6 +37,30 @@ pub struct ObsServer {
   pub port: u16,
 }
 
+/// sound for the web outputs: (output id, 10 ms of interleaved stereo f32 at 48 kHz)
+static AUDIO: std::sync::OnceLock<broadcast::Sender<(Arc<str>, axum::body::Bytes)>> = std::sync::OnceLock::new();
+
+fn audio_tx() -> &'static broadcast::Sender<(Arc<str>, axum::body::Bytes)> {
+  AUDIO.get_or_init(|| broadcast::channel(256).0)
+}
+
+/// the "Web output · …" audio device: what an audio bus plays goes to that output's pages
+/// (src/output/main.ts plays it; in OBS: "Control audio via OBS")
+pub fn web_audio_sink(id: &str) -> crate::audio::VirtualSink {
+  let id: Arc<str> = Arc::from(id);
+  let tx = audio_tx();
+  Box::new(move |samples: &[f32]| {
+    if tx.receiver_count() == 0 {
+      return;
+    }
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for s in samples {
+      bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let _ = tx.send((id.clone(), bytes.into()));
+  })
+}
+
 struct Hub<R: Runtime> {
   tx: broadcast::Sender<(u64, Utf8Bytes)>,
   next_id: AtomicU64,
@@ -59,6 +83,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) -> Option<u16> {
     .route("/obs", get(page))
     .route("/out/{id}", get(output_page))
     .route("/ws", get(ws_upgrade))
+    .route("/audio/{id}", get(audio_upgrade))
     .route("/media", get(media))
     .fallback(get(asset))
     .layer(CorsLayer::permissive())
@@ -127,6 +152,33 @@ async fn media(Query(q): Query<MediaQuery>, req: Request) -> Response {
     Ok(res) => res.map(Body::new).into_response(),
     Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
   }
+}
+
+async fn audio_upgrade(ws: WebSocketUpgrade, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+  ws.on_upgrade(move |socket| audio_client(socket, id))
+}
+
+/// one web output page's sound: binary messages, only its own
+async fn audio_client(socket: WebSocket, id: String) {
+  let (mut sink, mut stream) = socket.split();
+  let mut rx = audio_tx().subscribe();
+  let forward = tokio::spawn(async move {
+    loop {
+      match rx.recv().await {
+        Ok((to, bytes)) if *to == *id => {
+          if sink.send(Message::Binary(bytes)).await.is_err() {
+            break;
+          }
+        }
+        Ok(_) => {}
+        // fell behind: skip ahead (the page's buffer absorbs the jump)
+        Err(broadcast::error::RecvError::Lagged(_)) => {}
+        Err(_) => break,
+      }
+    }
+  });
+  while let Some(Ok(_)) = stream.next().await {}
+  forward.abort();
 }
 
 async fn ws_upgrade<R: Runtime>(ws: WebSocketUpgrade, State(hub): State<Arc<Hub<R>>>) -> Response {

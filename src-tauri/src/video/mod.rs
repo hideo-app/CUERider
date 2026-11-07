@@ -28,6 +28,10 @@ mod mp4;
 #[cfg(windows)]
 mod ndi;
 #[cfg(windows)]
+pub mod obs_plugin;
+#[cfg(windows)]
+pub mod obs_share;
+#[cfg(windows)]
 mod player;
 #[cfg(windows)]
 mod text;
@@ -239,6 +243,8 @@ pub struct BusConfig {
 pub enum BusKind {
   Window,
   Ndi { width: u32, height: u32, fps: u32 },
+  /// the CueRider OBS plugin's source
+  Obs { width: u32, height: u32, fps: u32 },
 }
 
 /// the first output window, there before the UI says otherwise
@@ -275,6 +281,7 @@ impl VideoOutput {
     let kind = match c.kind {
       BusKind::Window => player::Kind::Window,
       BusKind::Ndi { width, height, fps } => player::Kind::Ndi { width, height, fps },
+      BusKind::Obs { width, height, fps } => player::Kind::Obs { width, height, fps },
     };
     let (emit, clock) = (self.emit.clone(), self.clock.clone());
     player::start(kind, c.id.clone(), c.name.clone(), Box::new(move |m| emit(m)), Box::new(move |id| clock(id)))
@@ -287,6 +294,9 @@ impl VideoOutput {
 
   /// the buses wanted now: new ones start, removed ones end, a changed NDI format restarts
   pub fn configure(&self, wanted: Vec<BusConfig>) {
+    // the OBS plugin's source lists these
+    #[cfg(windows)]
+    obs_share::publish_index(&wanted.iter().filter(|b| matches!(b.kind, BusKind::Obs { .. })).map(|b| (b.id.clone(), b.name.clone())).collect::<Vec<_>>());
     let mut buses = self.buses.lock().unwrap();
     buses.retain(|id, b| wanted.iter().any(|w| &w.id == id && w.kind == b.config.kind));
     for w in wanted {

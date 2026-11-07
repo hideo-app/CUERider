@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Music, Volume2 } from 'lucide-vue-next'
 import { listOutputDevices, onDeviceChange, playTestTone, type OutputDevice } from '../engine/audioEngine'
 import { nativeAudio, type NativeDevice } from '../engine/nativeAudio'
+import { useShowStore } from '../stores/show'
+import { obsAudioDevice, webAudioDevice } from '../types'
 import { t } from '../i18n'
 
 const model = defineModel<string>({ required: true })
@@ -12,10 +14,19 @@ const props = defineProps<{ native?: boolean }>()
 const webDevices = ref<OutputDevice[]>([])
 const webDefault = ref('')
 const native = nativeAudio()
+const show = useShowStore()
+/** the app's own devices: a bus playing into a web output's pages or an OBS source */
+const virtualDevices = computed(() => {
+  const s = show.show.settings
+  return [
+    ...s.webOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: webAudioDevice(o.id), label: t('device.webOutput', { name: show.targetName(o.id) }), sub: t('device.webOutputSub') })),
+    ...s.obsOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: obsAudioDevice(o.id), label: t('device.obsSource', { name: show.targetName(o.id) }), sub: t('device.obsSourceSub') })),
+  ]
+})
 // native lists are shared by every picker: a scan in one shows in all
 const devices = computed<(OutputDevice & { sub?: string })[]>(() =>
   props.native
-    ? native.info.devices.map((d) => ({ id: d.id, label: d.name, sub: nativeSub(d) }))
+    ? [...native.info.devices.map((d) => ({ id: d.id, label: d.name, sub: nativeSub(d) })), ...virtualDevices.value]
     : webDevices.value,
 )
 /** ASIO drivers are listed by name: channels and rate show once the driver is in use */

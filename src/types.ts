@@ -62,7 +62,7 @@ export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
  */
 export type VideoTarget = string
 export const WINDOW_TARGET = 'window'
-export type OutputKind = 'window' | 'ndi' | 'web'
+export type OutputKind = 'window' | 'ndi' | 'obs' | 'web'
 
 export interface WindowOutput {
   id: string
@@ -84,6 +84,27 @@ export interface NdiOutput {
   enabled?: boolean
 }
 
+/** a source of the CueRider OBS plugin: frames shared on the graphics card */
+export interface ObsOutput {
+  id: string
+  /** '' = default name ("OBS 1", …) */
+  name: string
+  width: number
+  height: number
+  fps: number
+  /** false: off (its cues run without picture), settings kept */
+  enabled?: boolean
+}
+
+/** audio devices of the app itself: a bus can play into a web output's pages or an OBS source */
+export const VIRTUAL_DEVICE = 'virtual:'
+export function webAudioDevice(outputId: string): string {
+  return `virtual:web:${outputId}`
+}
+export function obsAudioDevice(outputId: string): string {
+  return `virtual:obs:${outputId}`
+}
+
 export const NDI_SIZES: [number, number][] = [
   [1280, 720],
   [1920, 1080],
@@ -101,19 +122,20 @@ export interface WebOutput {
   enabled?: boolean
 }
 
-type OutputLists = Pick<ShowSettings, 'windowOutputs' | 'ndiOutputs' | 'webOutputs'>
+type OutputLists = Pick<ShowSettings, 'windowOutputs' | 'ndiOutputs' | 'obsOutputs' | 'webOutputs'>
 
 /** the kind of a video bus (null: no such bus in this show) */
 export function outputKind(s: OutputLists, target: VideoTarget): OutputKind | null {
   if (s.windowOutputs.some((o) => o.id === target)) return 'window'
   if (s.ndiOutputs.some((o) => o.id === target)) return 'ndi'
+  if (s.obsOutputs.some((o) => o.id === target)) return 'obs'
   if (s.webOutputs.some((o) => o.id === target)) return 'web'
   return null
 }
 
 /** a video bus that is on (an unknown one counts as off) */
 export function outputEnabled(s: OutputLists, target: VideoTarget): boolean {
-  const o = [...s.windowOutputs, ...s.ndiOutputs, ...s.webOutputs].find((x) => x.id === target)
+  const o = [...s.windowOutputs, ...s.ndiOutputs, ...s.obsOutputs, ...s.webOutputs].find((x) => x.id === target)
   return !!o && o.enabled !== false
 }
 
@@ -543,6 +565,8 @@ export interface ShowSettings {
   windowOutputs: WindowOutput[]
   /** NDI sources, in order */
   ndiOutputs: NdiOutput[]
+  /** sources of the CueRider OBS plugin, in order */
+  obsOutputs: ObsOutput[]
   /** sound output given to new video cues ('embed' = inside OBS, for OBS targets) */
   videoBus: BusId | 'auto' | 'embed'
   osc: OscSettings

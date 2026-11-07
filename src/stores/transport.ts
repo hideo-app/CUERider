@@ -54,7 +54,7 @@ function videoKeepsSoundInObs(cue: MediaCue): boolean {
 }
 
 /** where a video cue goes right now: picture output and sound route */
-function videoRoute(cue: VideoCue, list: CueList | null, settings: Pick<ShowSettings, 'buses' | 'windowOutputs' | 'ndiOutputs' | 'webOutputs'>) {
+function videoRoute(cue: VideoCue, list: CueList | null, settings: Pick<ShowSettings, 'buses' | 'windowOutputs' | 'ndiOutputs' | 'obsOutputs' | 'webOutputs'>) {
   const target = cue.target
   const bus = busOf(cue, list, settings)
   // The sound of a video on a bus always plays HERE, in the main window, on that bus; the
@@ -648,6 +648,7 @@ export const useTransportStore = defineStore('transport', () => {
       JSON.stringify([
         ...settings.value.windowOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'window' })),
         ...settings.value.ndiOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'ndi', width: o.width, height: o.height, fps: o.fps })),
+        ...settings.value.obsOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'obs', width: o.width, height: o.height, fps: o.fps })),
       ]),
     (json) => {
       const buses = JSON.parse(json) as { id: string }[]

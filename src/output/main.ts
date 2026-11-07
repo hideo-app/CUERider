@@ -14,6 +14,7 @@ import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
 import { ensurePlatformReady, mediaUrl } from '../platform'
 import './output.css'
+import { startBusAudio } from './busAudio'
 
 const params = new URLSearchParams(location.search)
 const wsPort = params.get('ws')
@@ -256,10 +257,20 @@ overlay.hidden = true
 document.body.appendChild(overlay)
 overlay.onclick = () => {
   outs.forEach((o) => void o.ctx.resume())
+  void busCtx?.resume()
   // videos whose sound plays on a bus in the operator window stay muted here
   layers.forEach((l) => (l.el.muted = l.el.dataset.silent === '1'))
   overlay.hidden = true
 }
+
+// web output: the sound of the audio buses sent to it ("Web output · …" device)
+let busCtx: AudioContext | null = null
+if (wsPort)
+  void startBusAudio(wsPort, target).then((ctx) => {
+    busCtx = ctx
+    // a normal browser blocks sound until a click (OBS does not)
+    if (ctx && ctx.state === 'suspended') overlay.hidden = false
+  })
 
 const ident = document.createElement('div')
 ident.className = 'ident'
