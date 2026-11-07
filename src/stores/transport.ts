@@ -628,12 +628,6 @@ export const useTransportStore = defineStore('transport', () => {
   )
   // output names in notices ("Ledwall not connected…")
   videoBridge().outputName = (target) => showStore.targetName(target)
-  // window or full screen: where the Output button opens it, and live while it is open
-  videoBridge().outputScreen = () => settings.value.outputScreen ?? ''
-  watch(
-    () => settings.value.outputScreen,
-    (screen) => videoBridge().setScreen(screen ?? ''),
-  )
   // GPU video decoding, for the videos started from then on
   watch(
     () => settings.value.videoHardwareDecode !== false,

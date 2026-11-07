@@ -5,7 +5,7 @@ import { Menu, Pause, Play, Settings, SlidersHorizontal, Square } from 'lucide-v
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import { t, intlLocale } from '../i18n'
 import { useTransportStore } from '../stores/transport'
-import { videoBridge } from '../engine/videoBridge'
+import OutputMenu from './OutputMenu.vue'
 import LevelMeter from './LevelMeter.vue'
 
 const emit = defineEmits<{ settings: [] }>()
@@ -134,7 +134,7 @@ watch(
         <button class="icon" :disabled="transport.running.length > 0" @click="show.open()" :title="transport.running.length ? t('top.stopFirst') : t('top.open') + ' (Ctrl+O)'">{{ t('top.open') }}</button>
         <button class="icon" @click="show.save()" :title="t('top.save') + ' (Ctrl+S)'">{{ t('top.save') }}{{ show.dirty ? ' •' : '' }}</button>
         <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + ' (Ctrl+Shift+S)'">{{ t('top.saveAs') }}…</button>
-        <button class="icon" @click="videoBridge().openWindow()" :title="t('top.outputTitle')">{{ t('top.output') }}</button>
+        <OutputMenu />
         <button class="icon" @click="emit('settings')" :title="t('settings.title')" :aria-label="t('settings.title')"><Settings :size="16" /></button>
       </div>
     </div>

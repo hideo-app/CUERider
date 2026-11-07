@@ -45,7 +45,6 @@ export function defaultSettings(): ShowSettings {
     autoNumber: true,
     activeNewestFirst: false,
     videoTarget: 'window',
-    outputScreen: '',
     videoHardwareDecode: true,
     videoBus: 'auto',
     osc: { enabled: false, port: 53000, passcode: '' },

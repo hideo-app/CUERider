@@ -176,6 +176,8 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
   // the desktop app always plays through the native engine now (the choice is gone)
   delete (settings as unknown as Raw).audioEngine
+  // the output window's screen is picked from the Output menu now
+  delete (settings as unknown as Raw).outputScreen
   // block size: per ASIO device (was one value for the whole engine)
   const oldBuffer = Number(settingsRaw.audioBuffer)
   delete (settings as unknown as Raw).audioBuffer

@@ -139,6 +139,7 @@ pub fn run() {
       video::video_post,
       video::video_show,
       video::video_screen,
+      video::video_hide,
       video::video_screens,
       video::video_options,
       video::video_hardware

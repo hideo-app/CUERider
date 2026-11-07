@@ -480,8 +480,6 @@ export interface ShowSettings {
   activeNewestFirst: boolean
   /** destination given to new video and text cues */
   videoTarget: VideoTarget
-  /** CueRider's output window: '' = a window, else full screen on that screen (Windows display id) */
-  outputScreen: string
   /** decode videos on the graphics card when it can (output window, desktop app) */
   videoHardwareDecode: boolean
   /** web outputs (pages served by CueRider at /out/<id>), in order */

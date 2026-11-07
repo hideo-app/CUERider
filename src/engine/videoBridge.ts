@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
 import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
@@ -54,6 +55,19 @@ export type FromOutput =
   | ({ t: 'ended' } & Targeted)
   | ({ t: 'sliceEnd' } & Targeted)
   | ({ t: 'error'; message: string } & Targeted)
+  /** the native output window: a window ('') or full screen on that screen */
+  | { t: 'screen'; target: VideoTarget; screen: string }
+
+/** a monitor the output window can fill (desktop app) */
+export interface ScreenInfo {
+  /** Windows display id ("\.\DISPLAY2") */
+  id: string
+  name: string
+  number: number
+  width: number
+  height: number
+  primary: boolean
+}
 
 /**
  * Something shown on an output that survives the OBS page going away: it keeps
@@ -89,8 +103,10 @@ class VideoBridge {
   onKey?: (hotkey: string) => void
   /** connection changes (for the UI) */
   onStatus?: () => void
-  /** where the output window goes when opened ('' = a window, else full screen on that screen) */
-  outputScreen: () => string = () => ''
+  /** bumped on every connection / window change: the UI watches it */
+  readonly version = ref(0)
+  /** the output window: closed (null), a window ('') or full screen on that screen */
+  windowScreen: string | null = null
 
   constructor() {
     if (this.ch) this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
@@ -110,7 +126,7 @@ class VideoBridge {
       } catch {
         return
       }
-      this.onStatus?.()
+      this.changed()
       if (!this.webPort) return
     }
     const ws = new WebSocket(`ws://127.0.0.1:${this.webPort}/ws`)
@@ -135,12 +151,18 @@ class VideoBridge {
     return port ? `http://127.0.0.1:${port}/out/${encodeURIComponent(id)}` : ''
   }
 
+  private changed() {
+    this.version.value++
+    this.onStatus?.()
+  }
+
   private outputGone(target: VideoTarget) {
     this.ready[target] = false
+    if (target === 'window') this.windowScreen = null
     // output window closed / OBS source hidden: the show goes on here and is shown
     // again, at its current position, when the output comes back
     ;[...this.linked.values()].filter((p) => p.target === target).forEach((p) => p.remoteLost())
-    this.onStatus?.()
+    this.changed()
   }
 
   private receive(m: FromOutput) {
@@ -151,11 +173,15 @@ class VideoBridge {
         if (this.lastBuses) this.post(this.lastBuses)
         const playing = new Set(m.playing ?? [])
         ;[...this.linked.values()].filter((p) => p.target === m.target).forEach((p) => p.remoteReady(playing))
-        this.onStatus?.()
+        this.changed()
         break
       }
       case 'closed':
         this.outputGone(m.target)
+        break
+      case 'screen':
+        this.windowScreen = m.screen
+        this.changed()
         break
       case 'key':
         this.onKey?.(m.hotkey)
@@ -216,19 +242,28 @@ class VideoBridge {
     })
   }
 
-  /** show the output window (Output button) and let it announce itself */
-  async openWindow() {
+  /**
+   * show the output window (Output menu) and let it announce itself: '' = a window,
+   * else full screen on that screen; an open window just moves
+   */
+  async openWindow(screen = '') {
     try {
-      await openOutputWindow(this.outputScreen())
+      await openOutputWindow(screen)
     } catch (e) {
       console.warn('output window', e)
     }
     this.post({ t: 'ping' })
   }
 
-  /** window / full screen of the output window, while it is open */
-  setScreen(screen: string) {
-    if (isTauri) tauriInvoke('video_screen', { screen }).catch(() => {})
+  /** close (hide) the output window: the cues go on */
+  async closeWindow() {
+    if (isTauri) await tauriInvoke('video_hide').catch(() => {})
+  }
+
+  /** monitors the output window can fill (none in the browser build) */
+  async screens(): Promise<ScreenInfo[]> {
+    if (!isTauri) return []
+    return tauriInvoke<ScreenInfo[]>('video_screens').catch(() => [])
   }
 
   register(p: VideoProxy) {

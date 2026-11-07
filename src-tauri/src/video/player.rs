@@ -676,10 +676,12 @@ impl Window {
       match screen {
         Some(id) => {
           let monitor = monitor_by_id(id).unwrap_or_else(|| MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST));
-          let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-          if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+          let mut ex = MONITORINFOEXW::default();
+          ex.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+          if !GetMonitorInfoW(monitor, &mut ex as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
             return;
           }
+          let info = ex.monitorInfo;
           if self.fullscreen.is_none() {
             let _ = GetWindowRect(self.hwnd, &mut self.saved);
           }
@@ -688,7 +690,8 @@ impl Window {
           SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP.0 | visible) as isize);
           // above the taskbar of that screen, though the focus stays on the operator window
           let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-          self.fullscreen = Some(id.to_string());
+          // the screen it fills, also when asked for "the one it is on"
+          self.fullscreen = Some(wide_str(&ex.szDevice));
         }
         None => {
           if self.fullscreen.take().is_none() {
@@ -877,16 +880,7 @@ impl Player {
           }
         }
       }
-      WinEvent::Close => {
-        // closing only hides it; the cues go on and show up again when it is reopened
-        self.layers.clear();
-        self.retiring.clear();
-        self.held.clear();
-        self.texts.clear();
-        self.ident = None;
-        self.win.hide();
-        (self.emit)(FromOutput::Closed { target: TARGET });
-      }
+      WinEvent::Close => self.close(),
       WinEvent::DoubleClick => self.toggle_fullscreen(),
       WinEvent::Key(scan, ext) => {
         let Some(code) = key_code(scan, ext) else { return };
@@ -913,8 +907,30 @@ impl Player {
         if let Some(id) = self.win.fullscreen.clone() {
           self.win.fullscreen = None;
           self.win.set_screen(Some(&id));
+          self.report_screen();
         }
       }
+    }
+  }
+
+  /// closing only hides it; the cues go on and show up again when it is reopened
+  fn close(&mut self) {
+    if !self.win.visible {
+      return;
+    }
+    self.layers.clear();
+    self.retiring.clear();
+    self.held.clear();
+    self.texts.clear();
+    self.ident = None;
+    self.win.hide();
+    (self.emit)(FromOutput::Closed { target: TARGET });
+  }
+
+  /// tell the UI where the window is: '' = a window, else the screen it fills
+  fn report_screen(&self) {
+    if self.win.visible {
+      (self.emit)(FromOutput::Screen { target: TARGET, screen: self.win.fullscreen.clone().unwrap_or_default() });
     }
   }
 
@@ -924,6 +940,7 @@ impl Player {
     } else {
       self.win.set_screen(Some(""));
     }
+    self.report_screen();
   }
 
   fn message(&mut self, m: Msg) {
@@ -933,13 +950,16 @@ impl Player {
         self.win.show();
         self.apply_screen();
         self.announce();
+        self.report_screen();
       }
       Msg::Screen(screen) => {
         self.screen = screen;
         if self.win.visible {
           self.apply_screen();
+          self.report_screen();
         }
       }
+      Msg::Hide => self.close(),
       Msg::Post(p) => self.post(p),
     }
   }

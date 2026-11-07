@@ -190,6 +190,8 @@ pub enum FromOutput {
   Status { target: &'static str, iid: String, elapsed: f64, duration: f64 },
   Ended { target: &'static str, iid: String },
   SliceEnd { target: &'static str, iid: String },
+  /// the output window is now a window ('') or fills that screen
+  Screen { target: &'static str, screen: String },
   Error { target: &'static str, iid: String, message: String },
 }
 
@@ -201,6 +203,8 @@ pub enum Msg {
   Show(String),
   /// window / full screen choice (applied now if shown, else at the next show)
   Screen(String),
+  /// close (hide) the window
+  Hide,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -260,6 +264,11 @@ pub fn video_post(msg: serde_json::Value, state: tauri::State<'_, VideoOutput>) 
 #[tauri::command]
 pub fn video_show(screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
   state.send(Msg::Show(screen))
+}
+
+#[tauri::command]
+pub fn video_hide(state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  state.send(Msg::Hide)
 }
 
 #[tauri::command]

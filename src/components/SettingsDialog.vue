@@ -156,30 +156,12 @@ function describe(tr: MidiTrigger) {
   return tr.enabled ? describeMidi(tr) : '—'
 }
 
-/** monitors for the output window (native app only) */
-interface ScreenInfo {
-  id: string
-  name: string
-  number: number
-  width: number
-  height: number
-  primary: boolean
-}
-const screens = ref<ScreenInfo[]>([])
 /** the graphics card hardware decoding uses ('' = none) */
 const gpu = ref<string | null>(null)
-if (isTauri) {
-  tauriInvoke<ScreenInfo[]>('video_screens')
-    .then((l) => (screens.value = l))
-    .catch(() => {})
+if (isTauri)
   tauriInvoke<string>('video_hardware')
     .then((name) => (gpu.value = name))
     .catch(() => (gpu.value = ''))
-}
-function screenLabel(sc: ScreenInfo) {
-  const label = t('settings.screenItem', { n: sc.number, name: sc.name, w: sc.width, h: sc.height })
-  return sc.primary ? `${label} · ${t('settings.screenPrimary')}` : label
-}
 
 function identify() {
   const names: Record<string, string> = { window: show.targetName('window') }
@@ -489,17 +471,6 @@ function onToggle(sec: Section, e: Event) {
                 <span v-if="!webUrl(s.webOutputs[0]?.id ?? 'x') && !isTauri" class="muted small">{{ t('settings.desktopOnly') }}</span>
               </div>
               <span class="muted small">{{ t('settings.webHint') }}</span>
-            </div>
-          </div>
-          <div v-if="isTauri" class="field">
-            <label>{{ t('settings.outputScreen') }}</label>
-            <div class="col">
-              <select v-model="s.outputScreen">
-                <option value="">{{ t('settings.outputScreenWindow') }}</option>
-                <option v-for="sc in screens" :key="sc.id" :value="sc.id">{{ screenLabel(sc) }}</option>
-                <option v-if="s.outputScreen && !screens.some((x) => x.id === s.outputScreen)" :value="s.outputScreen">{{ t('settings.screenMissing') }}</option>
-              </select>
-              <span class="muted small">{{ t('settings.outputScreenHint') }}</span>
             </div>
           </div>
           <div v-if="isTauri" class="field">
