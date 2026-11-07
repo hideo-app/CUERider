@@ -5,6 +5,7 @@
 import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioInput, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
 import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type NameFn } from './factory'
 import { straightRoutes } from './matrix'
+import { fixEffects } from './effects'
 import { uid } from '../utils/format'
 
 type Raw = Record<string, unknown>
@@ -60,6 +61,12 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
     m.matrix = cleanMatrix(m.matrix)
     m.outLevels = cleanLevels(m.outLevels)
     m.fileChannels = Number.isInteger(m.fileChannels) && (m.fileChannels as number) > 0 ? m.fileChannels : 0
+  }
+  // effect chains: cleaned, none = no field
+  if (type === 'audio' || type === 'video' || type === 'mic') {
+    const fx = fixEffects((c as Raw).effects)
+    if (fx?.length) (c as Raw).effects = fx
+    else delete (c as Raw).effects
   }
   if (type === 'fade') {
     const f = (c as Raw).matrix as Raw
@@ -153,6 +160,11 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
     const b = buses[id] as (BusSettings & Raw) | undefined
     if (b && !used.has(id) && !b.name.trim() && !b.deviceId && !b.nativeDevice && b.volume === 0) delete buses[id]
   }
+  for (const b of Object.values(buses)) {
+    const fx = fixEffects((b as unknown as Raw).effects)
+    if (fx?.length) b.effects = fx
+    else delete b.effects
+  }
   settings.buses = buses
   fixPatches(settings, raw)
   fixInputs(settings, raw, lists)
@@ -187,6 +199,7 @@ function fixInputs(settings: ShowSettings, raw: Raw, lists: CueList[]) {
           device: typeof i.device === 'string' ? i.device : '',
           channels: channels.length ? channels : [0],
           ...(i.enabled === false ? { enabled: false } : {}),
+          ...(fixEffects(i.effects)?.length ? { effects: fixEffects(i.effects) } : {}),
         })
       }
   settings.inputs = inputs

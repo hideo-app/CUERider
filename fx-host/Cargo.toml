@@ -1,0 +1,22 @@
+[package]
+name = "cuerider-fxhost"
+version = "0.1.0"
+description = "CueRider's CLAP plugin host: runs effect plugins out of the app's process"
+license = "MIT"
+edition = "2021"
+
+[[bin]]
+name = "cuerider-fxhost"
+path = "src/main.rs"
+
+[dependencies]
+clap-sys = "0.5"
+libloading = "0.8"
+serde_json = "1.0"
+base64 = "0.22"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
+
+[profile.release]
+# a plugin that panics takes the host down: CueRider starts it again
+panic = "abort"
+opt-level = 3

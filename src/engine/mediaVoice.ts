@@ -4,6 +4,7 @@ import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
 import { VoiceChain } from './voiceChain'
 import type { CueRouting } from '../model/matrix'
+import type { FxSlot } from '../types'
 
 export interface VoiceOptions {
   url: string
@@ -27,6 +28,9 @@ export interface VoiceOptions {
   fadePicture?: boolean
   /** crosspoint matrix and outputs of its bus (none = default routing) */
   routing?: CueRouting
+  /** effects (desktop audio engine) and whose they are ("cue:<id>") */
+  effects?: FxSlot[]
+  fxOwner?: string
 }
 
 /**

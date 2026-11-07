@@ -10,10 +10,12 @@ import { t, localePref, systemLocale, type MessageKey } from '../i18n'
 import TimeInput from './TimeInput.vue'
 import DevicePicker from './DevicePicker.vue'
 import Modal from './dialogs/Modal.vue'
+import EffectsChain from './EffectsChain.vue'
+import { fx, scanPlugins, setExtraPaths } from '../engine/effects'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, patchOf, VIRTUAL_DEVICE, type AudioInput, type AudioPatch,
+import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, patchOf, VIRTUAL_DEVICE, type AudioInput, type AudioPatch, type FxSlot,
  type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
 import MatrixEditor from './MatrixEditor.vue'
 import { patchChannels, routeDb, setOutputs } from '../model/matrix'
@@ -54,6 +56,9 @@ const supportsSink = audioEngine().supportsDeviceSelection
 const native = nativeAudio()
 /** desktop app: buses play through the native engine (browser: the web pickers) */
 const nativeOn = computed(() => native.available)
+/** the effects dialog of a bus or an input */
+const fxDialog = ref<{ owner: string; target: { effects?: FxSlot[] }; title: string } | null>(null)
+if (native.available && !fx.scanned) void scanPlugins()
 const BUFFERS = [0, 32, 64, 128, 256, 512, 1024, 2048]
 const RATES = [0, 44100, 48000, 88200, 96000, 176400, 192000]
 if (native.available) native.devices().catch(() => {})
@@ -460,6 +465,9 @@ function onToggle(sec: Section, e: Event) {
             <span class="muted small bus-info">
               <span v-if="s.buses[id].enabled === false" class="warn">{{ t('settings.busOffHint') }}</span>
               <span>{{ busHint(id) }}</span>
+              <button v-if="nativeOn" type="button" class="small-btn fx-btn" :class="{ has: s.buses[id].effects?.length }" @click="fxDialog = { owner: `bus:${id}`, target: s.buses[id], title: busPlaceholder(id, i) }">
+                {{ t('fx.button', { n: s.buses[id].effects?.length ?? 0 }) }}
+              </button>
               <template v-if="nativeOn">
                 <span v-for="line in statusOf(id)" :key="line" class="mono">{{ line }}</span>
               </template>
@@ -555,6 +563,9 @@ function onToggle(sec: Section, e: Event) {
             <span class="muted small bus-info">
               <span class="in-meter" role="meter" :aria-label="t('mic.level')" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(inputMeter(inp))"><span :style="{ width: inputMeter(inp) + '%' }"></span></span>
               <span class="mono">{{ inputStatus(inp) }}</span>
+              <button v-if="!inp.device.startsWith('virtual:daw-in:')" type="button" class="small-btn fx-btn" :class="{ has: inp.effects?.length }" @click="fxDialog = { owner: `input:${inp.id}`, target: inp, title: show.inputName(inp.id) }">
+                {{ t('fx.button', { n: inp.effects?.length ?? 0 }) }}
+              </button>
             </span>
             <button type="button" class="icon remove" :title="t('input.remove')" :aria-label="t('input.remove')" @click="show.removeInput(inp.id)">
               <Trash2 :size="14" />
@@ -570,6 +581,19 @@ function onToggle(sec: Section, e: Event) {
           <button v-if="daw.available && !daw.current" type="button" class="small-btn" :disabled="installing" @click="installDaw">
             {{ daw.installed ? t('settings.dawPluginUpdate') : t('settings.dawPluginInstall') }}
           </button>
+        </div>
+        <div v-if="nativeOn" class="clap-plugins">
+          <div class="row">
+            <span class="small">{{ t('fx.clapTitle') }}:</span>
+            <span class="small muted">{{ fx.scanning ? t('fx.scanning') : fx.scanned ? t('fx.found', { n: fx.plugins.length }) : '' }}</span>
+            <button type="button" class="small-btn" :disabled="fx.scanning" @click="scanPlugins(true)">{{ t('fx.rescan') }}</button>
+          </div>
+          <div class="row">
+            <span class="small muted">{{ t('fx.extraPaths') }}</span>
+            <input class="paths" :value="fx.extraPaths.join('; ')" :placeholder="t('fx.extraPathsPh')" @change="setExtraPaths(($event.target as HTMLInputElement).value.split(';').map((x) => x.trim()))" />
+          </div>
+          <p v-for="e in fx.scanErrors" :key="e.path" class="warn small mono">{{ e.path }}: {{ e.error }}</p>
+          <p class="muted small">{{ t('fx.clapHint') }}</p>
         </div>
         <div v-if="nativeOn && deviceRows.length" class="devices">
           <span class="th">{{ t('settings.devicesInUse') }}</span>
@@ -846,6 +870,10 @@ function onToggle(sec: Section, e: Event) {
       <button class="primary" @click="emit('close')">{{ t('common.close') }}</button>
     </template>
   </Modal>
+  <Modal v-if="fxDialog" :title="t('fx.dialogTitle', { name: fxDialog.title })" :width="680" @close="fxDialog = null">
+    <EffectsChain :owner="fxDialog.owner" :target="fxDialog.target" />
+    <p class="muted small">{{ fxDialog.owner.startsWith('bus:') ? t('fx.busHint') : t('fx.inputHint') }}</p>
+  </Modal>
 </template>
 
 <style scoped>
@@ -959,6 +987,24 @@ details > :not(summary) {
 }
 .vbuses {
   grid-template-columns: 16px 64px 170px 320px minmax(0, 1fr) 28px;
+}
+.fx-btn {
+  align-self: flex-start;
+  padding: 1px 8px;
+}
+.fx-btn.has {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.clap-plugins {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+}
+.clap-plugins .paths {
+  flex: 1;
+  min-width: 0;
 }
 .in-meter {
   display: block;

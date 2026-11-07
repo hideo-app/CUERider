@@ -11,7 +11,7 @@ import type { VoiceOptions } from './mediaVoice'
 import { t } from '../i18n'
 import { buildSegments, SegmentPlan } from './segments'
 import { cueGains, fadeGains } from '../model/matrix'
-import type { PatchRoute } from '../types'
+import type { FxSlot, PatchRoute } from '../types'
 
 export interface NativeDevice {
   id: string
@@ -116,6 +116,9 @@ export interface PrepareItem {
   plan: PlanSpec
   /** the file's channels if known (0 = not known) */
   channels: number
+  /** the cue's effects (plugins are started ahead too) */
+  effects?: FxSlot[]
+  fxOwner?: string
 }
 
 interface VoiceSnap {
@@ -199,7 +202,7 @@ class NativeAudio {
   }
 
   /** a Mic cue: an audio input on a bus */
-  async playInput(req: { id: number; bus: EngineBusId; input: string; volumeDb: number; pan: number; fadeIn: number; matrix: unknown; tag: string }): Promise<void> {
+  async playInput(req: { id: number; bus: EngineBusId; input: string; volumeDb: number; pan: number; fadeIn: number; matrix: unknown; tag: string; effects: FxSlot[]; fxOwner: string }): Promise<void> {
     await this.listen()
     return tauriInvoke('audio_play_input', { req })
   }
@@ -425,6 +428,8 @@ export class NativeVoice implements Handle {
         tag: this.tag,
         matrix: this.opts.routing ? cueGains(this.opts.routing, this.opts.routing.outputs) : null,
         channels: this.opts.routing?.fileChannels ?? 0,
+        effects: this.opts.effects ?? [],
+        fxOwner: this.opts.fxOwner ?? '',
       })
     } catch (e) {
       this.engine.unregister(this)
@@ -563,6 +568,8 @@ export class InputVoice extends NativeVoice {
         fadeIn: this.opts.fadeIn,
         matrix: this.opts.routing ? cueGains(this.opts.routing, this.opts.routing.outputs) : null,
         tag: this.tag,
+        effects: this.opts.effects ?? [],
+        fxOwner: this.opts.fxOwner ?? '',
       })
     } catch (e) {
       this.engine.unregister(this)

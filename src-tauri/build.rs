@@ -4,6 +4,8 @@ use std::process::Command;
 fn main() {
   build_plugin("obs-plugin", "cuerider_obs.dll", "cuerider-obs.dll");
   build_plugin("daw-plugin", "cuerider_clap.dll", "CueRider.clap");
+  // the CLAP plugin host: effects run in a process of their own
+  build_plugin("fx-host", "cuerider-fxhost.exe", "cuerider-fxhost.exe");
   tauri_build::build()
 }
 

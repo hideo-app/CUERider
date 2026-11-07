@@ -31,3 +31,6 @@ src-tauri/gen
 public/_*.wav
 obs-plugin/target
 daw-plugin/target
+
+# plugin host built on its own (the app builds it into src-tauri/target)
+fx-host/target

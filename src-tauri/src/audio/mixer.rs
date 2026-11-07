@@ -16,6 +16,7 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use super::curves::{db_to_gain, gain_to_db, Curve, Param};
+use super::fx::Chain;
 use super::matrix::{default_mat, Mat, Routing, MAXC};
 use super::source::{Source, START_FRAMES};
 
@@ -24,6 +25,10 @@ pub const BLOCK: usize = 1024;
 /// parameters are evaluated every SUB frames and interpolated in between
 const SUB: usize = 64;
 pub const MAX_VOICES: usize = 256;
+/// how long a voice waits for its plugins to be running before it starts anyway
+const FX_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+/// the id commands use for the bus itself (its effects)
+pub const BUS_ID: u32 = u32::MAX;
 
 pub const ST_WAITING: u8 = 0;
 pub const ST_PLAYING: u8 = 1;
@@ -84,6 +89,10 @@ pub enum Cmd {
   Routing(Box<Routing>),
   /// the bus was removed: every voice stops
   Clear,
+  /// a parameter of an effect of a voice (`BUS_ID`: of the bus)
+  FxParam { id: u32, slot: u16, param: u32, value: f32 },
+  /// new effects for a voice (`BUS_ID`: for the bus); None = none
+  FxChain { id: u32, chain: Option<Box<Chain>> },
 }
 
 /// what the audio thread hands back to be freed elsewhere (only ever dropped)
@@ -93,6 +102,7 @@ pub enum Trash {
   Source(Box<Source>),
   Matrix(Box<Mat>),
   Routing(Box<Routing>),
+  Chain(Box<Chain>),
 }
 
 pub struct Voice {
@@ -136,6 +146,8 @@ pub struct Voice {
   /// fractional reader (other rate than the output, or a speed change): cubic interpolation
   frac: f64,
   hist: [[f32; MAXC]; 4],
+  /// its effects (on the stream's channels, before the fader)
+  fx: Option<Box<Chain>>,
 }
 
 pub struct VoiceInit {
@@ -149,6 +161,7 @@ pub struct VoiceInit {
   /// None = the default matrix for the file's channels and the bus's outputs
   pub matrix: Option<Box<Mat>>,
   pub no_duck: bool,
+  pub fx: Option<Box<Chain>>,
 }
 
 impl Voice {
@@ -199,6 +212,7 @@ impl Voice {
       issued: Instant::now(),
       frac: 0.0,
       hist: [[0.0; MAXC]; 4],
+      fx: init.fx.filter(|c| !c.is_empty()),
     });
     (v, shared)
   }
@@ -300,8 +314,9 @@ impl Voice {
     Some(f)
   }
 
-  /// adds `frames` frames into `out` (`outs` cue outputs, interleaved); false once the voice is over
-  fn render(&mut self, out: &mut [f32], frames: usize, outs: usize, rate: u32, latency_us: u64) -> bool {
+  /// adds `frames` frames into `out` (`outs` cue outputs, interleaved); `pre` holds the
+  /// stream's frames meanwhile (its effects run there); false once the voice is over
+  fn render(&mut self, out: &mut [f32], frames: usize, outs: usize, rate: u32, latency_us: u64, pre: &mut [f32]) -> bool {
     if self.state == ST_ENDED {
       return false;
     }
@@ -310,6 +325,10 @@ impl Voice {
     }
     if self.state == ST_WAITING {
       if self.source.frames_ready() < START_FRAMES.min(self.source.capacity_frames() / 2) && !self.source.shared.eof.load(Ordering::Acquire) {
+        return true;
+      }
+      // its plugins starting in the host (not for ever: then it plays, those dry)
+      if self.fx.as_ref().is_some_and(|f| !f.ready()) && self.issued.elapsed() < FX_WAIT {
         return true;
       }
       self.state = ST_PLAYING;
@@ -342,12 +361,63 @@ impl Voice {
       }
     }
 
+    // 1. the stream's frames for the whole block (resampled when its rate or speed differs)
     let step = self.source.rate as f64 / rate as f64 * self.speed;
+    let mut got = 0;
+    let mut ran_out = false;
+    while got < frames {
+      let frame = if step == 1.0 {
+        match self.pop_frame(ch) {
+          Some(f) => f,
+          None => {
+            ran_out = true;
+            break;
+          }
+        }
+      } else {
+        while self.frac >= 1.0 {
+          match self.pop_frame(ch) {
+            Some(f) => {
+              self.hist = [self.hist[1], self.hist[2], self.hist[3], f];
+              self.frac -= 1.0;
+            }
+            None => {
+              ran_out = true;
+              break;
+            }
+          }
+        }
+        if ran_out {
+          break;
+        }
+        let t = self.frac as f32;
+        self.frac += step;
+        let h = &self.hist;
+        let mut f = [0f32; MAXC];
+        for (c, v) in f.iter_mut().enumerate().take(ch) {
+          // 4-point Hermite between hist[1] and hist[2]
+          let (xm1, x0, x1, x2) = (h[0][c], h[1][c], h[2][c], h[3][c]);
+          let c1 = 0.5 * (x1 - xm1);
+          let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+          let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+          *v = ((c3 * t + c2) * t + c1) * t + x0;
+        }
+        f
+      };
+      pre[got * ch..got * ch + ch].copy_from_slice(&frame[..ch]);
+      got += 1;
+    }
+
+    // 2. its effects, before the fader
+    if let Some(fx) = self.fx.as_mut() {
+      fx.process(pre, got, ch);
+    }
+
+    // 3. level, fades, ducking, matrix, pan → the cue's outputs
     let mut mat = [0f32; MAXC * MAXC];
     let mut done = 0;
-    let mut ran_out = false;
-    while done < frames {
-      let n = SUB.min(frames - done);
+    while done < got {
+      let n = SUB.min(got - done);
       let (l0, l1) = self.level.advance(n);
       let (d0, d1) = if self.no_duck { (1.0, 1.0) } else { self.duck.advance(n) };
       let (p0, p1) = self.pan.advance(n);
@@ -361,47 +431,10 @@ impl Voice {
       let x = if pan <= 0.0 { pan + 1.0 } else { pan };
       let (gl, gr) = ((x * std::f32::consts::FRAC_PI_2).cos(), (x * std::f32::consts::FRAC_PI_2).sin());
       for i in 0..n {
-        let frame = if step == 1.0 {
-          match self.pop_frame(ch) {
-            Some(f) => f,
-            None => {
-              ran_out = true;
-              break;
-            }
-          }
-        } else {
-          while self.frac >= 1.0 {
-            match self.pop_frame(ch) {
-              Some(f) => {
-                self.hist = [self.hist[1], self.hist[2], self.hist[3], f];
-                self.frac -= 1.0;
-              }
-              None => {
-                ran_out = true;
-                break;
-              }
-            }
-          }
-          if ran_out {
-            break;
-          }
-          let t = self.frac as f32;
-          self.frac += step;
-          let h = &self.hist;
-          let mut f = [0f32; MAXC];
-          for (c, v) in f.iter_mut().enumerate().take(ch) {
-            // 4-point Hermite between hist[1] and hist[2]
-            let (xm1, x0, x1, x2) = (h[0][c], h[1][c], h[2][c], h[3][c]);
-            let c1 = 0.5 * (x1 - xm1);
-            let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-            let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-            *v = ((c3 * t + c2) * t + c1) * t + x0;
-          }
-          f
-        };
+        let frame = &pre[(done + i) * ch..(done + i) * ch + ch];
         let g = g0 + (g1 - g0) * (i as f32 / n as f32);
         let mut o = [0f32; MAXC];
-        for (c, s) in frame.iter().enumerate().take(ch) {
+        for (c, s) in frame.iter().enumerate() {
           let s = s * g;
           if s == 0.0 {
             continue;
@@ -419,9 +452,6 @@ impl Voice {
         for (dst, v) in out[k..k + outs].iter_mut().zip(o.iter()) {
           *dst += v;
         }
-      }
-      if ran_out {
-        break;
       }
       done += n;
     }
@@ -459,12 +489,16 @@ pub struct BusMixer {
   volume: Param,
   routing: Box<Routing>,
   scratch: Vec<f32>,
+  /// a voice's stream frames while its effects run
+  pre: Vec<f32>,
+  /// the bus's effects (on the cue outputs, before the bus volume and the patch)
+  fx: Option<Box<Chain>>,
   pub peaks: Peaks,
 }
 
 impl BusMixer {
   pub fn new(cmds: rtrb::Consumer<Cmd>, trash: rtrb::Producer<Trash>, peaks: Peaks) -> Self {
-    BusMixer { cmds, trash, voices: Vec::with_capacity(MAX_VOICES), volume: Param::new(1.0), routing: Routing::stereo(0), scratch: vec![0.0; BLOCK * MAXC], peaks }
+    BusMixer { cmds, trash, voices: Vec::with_capacity(MAX_VOICES), volume: Param::new(1.0), routing: Routing::stereo(0), scratch: vec![0.0; BLOCK * MAXC], pre: vec![0.0; BLOCK * MAXC], fx: None, peaks }
   }
 
   fn retire(trash: &mut rtrb::Producer<Trash>, mut v: Box<Voice>) {
@@ -568,6 +602,25 @@ impl BusMixer {
             Self::retire(&mut self.trash, v);
           }
         }
+        Cmd::FxParam { id, slot, param, value } => {
+          let fx = if id == BUS_ID { self.fx.as_mut() } else { self.voices.iter_mut().find(|v| v.id == id).and_then(|v| v.fx.as_mut()) };
+          if let Some(fx) = fx {
+            fx.set_param(slot as usize, param, value);
+          }
+        }
+        Cmd::FxChain { id, chain } => {
+          let chain = chain.filter(|c| !c.is_empty());
+          let old = if id == BUS_ID {
+            std::mem::replace(&mut self.fx, chain)
+          } else if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
+            std::mem::replace(&mut v.fx, chain)
+          } else {
+            chain
+          };
+          if let Some(c) = old {
+            let _ = self.trash.push(Trash::Chain(c));
+          }
+        }
       }
     }
   }
@@ -585,7 +638,7 @@ impl BusMixer {
       buf.fill(0.0);
       let mut i = 0;
       while i < self.voices.len() {
-        let alive = self.voices[i].render(buf, n, outs, rate, latency_us);
+        let alive = self.voices[i].render(buf, n, outs, rate, latency_us, &mut self.pre);
         if let Some(s) = self.voices[i].spent.take() {
           let _ = self.trash.push(Trash::Source(s));
         }
@@ -595,6 +648,9 @@ impl BusMixer {
           let v = self.voices.swap_remove(i);
           Self::retire(&mut self.trash, v);
         }
+      }
+      if let Some(fx) = self.fx.as_mut() {
+        fx.process(buf, n, outs);
       }
       let (v0, v1) = self.volume.advance(n);
       let routes = self.routing.routes();
@@ -645,7 +701,7 @@ mod tests {
   }
 
   fn init(id: u32) -> VoiceInit {
-    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0, matrix: None, no_duck: false }
+    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0, matrix: None, no_duck: false, fx: None }
   }
 
   fn open(p: &str, spec: &PlanSpec) -> Box<Source> {

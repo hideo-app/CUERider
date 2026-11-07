@@ -53,6 +53,31 @@ export interface AudioPatch {
   routes: PatchRoute[]
 }
 
+/** effects: built into the engine, or a CLAP plugin (run in the plugin host) */
+export const FX_KINDS = ['eq', 'comp', 'limiter', 'gate', 'delay', 'clap'] as const
+export type FxKind = (typeof FX_KINDS)[number]
+
+/** a CLAP plugin in an effect slot */
+export interface ClapRef {
+  /** the .clap file */
+  path: string
+  pluginId: string
+  name: string
+  vendor?: string
+  /** the plugin's own saved state (base64) */
+  state?: string
+}
+
+/** one effect in a chain (desktop audio engine only) */
+export interface FxSlot {
+  id: string
+  kind: FxKind
+  bypass: boolean
+  /** built-in: by key (dB, Hz, ms…); CLAP: by parameter id */
+  params: Record<string, number>
+  clap?: ClapRef
+}
+
 export interface BusSettings {
   /** the audio patch it plays through (an unknown one = the show's first) */
   patchId: string
@@ -61,6 +86,8 @@ export interface BusSettings {
   name: string
   /** off: its device is not opened and its cues run silent (settings kept) */
   enabled: boolean
+  /** effects on the whole bus (after the cues are mixed, before its volume) */
+  effects?: FxSlot[]
 }
 
 /** the patch of a bus or of the preview output ('audition'); the first one when not found */
@@ -150,6 +177,8 @@ export interface AudioInput {
   channels: number[]
   /** false: not opened (its Mic cues run silent), settings kept */
   enabled?: boolean
+  /** effects every Mic cue of this input gets (before the cue's own) */
+  effects?: FxSlot[]
 }
 
 export const NDI_SIZES: [number, number][] = [
@@ -348,6 +377,8 @@ export interface MediaCueFields {
   matrix: Crosspoints
   /** level of each cue output in dB (missing = 0) */
   outLevels: number[]
+  /** effects on the file's channels, before the fader (desktop audio engine) */
+  effects?: FxSlot[]
   /** -1 left … 0 centre … 1 right (cues with two outputs) */
   pan: number
   /**
@@ -595,6 +626,8 @@ export interface MicCue extends CueBase {
   fadeOut: number
   /** seconds, 0 = until stopped */
   duration: number
+  /** effects on the input's channels (after the input's own), before the fader */
+  effects?: FxSlot[]
 }
 
 export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue | MidiOutCue | TimecodeCue | MicCue

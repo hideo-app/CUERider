@@ -100,6 +100,7 @@ export const PROPERTY_GROUPS: PropertyGroup[] = [
   { key: 'playback', fields: ['rate', 'preservePitch', 'playCount'], types: MEDIA },
   { key: 'trim', fields: ['startAt', 'endAt', 'slices', 'firstSlicePlayCount'], types: MEDIA },
   { key: 'output', fields: ['bus', 'transition', 'transitionTime'], types: MEDIA },
+  { key: 'effects', fields: ['effects'], types: [...MEDIA, 'mic'] },
   { key: 'picture', fields: ['target', 'fit', 'opacity', 'holdLastFrame'], types: ['video', 'text'] },
   { key: 'textStyle', fields: ['style'], types: ['text'] },
   { key: 'duration', fields: ['duration'], types: ['wait', 'text', 'fade', 'midi', 'timecode', 'mic'] },
@@ -110,6 +111,7 @@ export const PROPERTY_GROUPS: PropertyGroup[] = [
 ]
 
 type Obj = Record<string, unknown>
+const OPTIONAL_FIELDS = ['effects']
 
 function getPath(o: Obj, path: string): { ok: boolean; value: unknown } {
   let cur: unknown = o
@@ -131,6 +133,8 @@ function setPath(o: Obj, path: string, value: unknown) {
 function compatible(src: Cue, dst: Cue, path: string): boolean {
   const a = getPath(src as unknown as Obj, path)
   const b = getPath(dst as unknown as Obj, path)
+  // fields a cue may not have yet (an effect chain)
+  if (a.ok && !b.ok && OPTIONAL_FIELDS.includes(path)) return true
   if (!a.ok || !b.ok) return false
   return typeof a.value === typeof b.value && Array.isArray(a.value) === Array.isArray(b.value)
 }

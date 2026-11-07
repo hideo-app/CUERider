@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
-import type { BusId, Cue, CueList, MediaCue, MicCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
+import type { BusId, Cue, CueList, FxSlot, MediaCue, MicCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
 import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings } from '../types'
 import type { CueRouting } from '../model/matrix'
 import { uid } from '../utils/format'
@@ -12,6 +12,7 @@ import { InputVoice, isLocalPath, nativeAudio, NativeVoice, planOf,
 import { elapsedNow, parentsFirst, readLiveState, restartOffset, writeLiveState, type LiveKind, type SavedInstance } from '../engine/liveState'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
+import { fxResend, fxSet, onFxEvent } from '../engine/effects'
 import type { VoiceOptions } from '../engine/mediaVoice'
 import { BUFFER_MAX_SECONDS, preloadBuffer } from '../engine/bufferVoice'
 import { GroupHandle, Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
@@ -124,6 +125,8 @@ export const useTransportStore = defineStore('transport', () => {
       playCount: 1,
       pan: cue.pan,
       routing: { fileChannels: input?.channels.length ?? 1, matrix: cue.matrix, outLevels: cue.outLevels, outputs: outputsOf(bus) },
+      effects: cue.effects ?? [],
+      fxOwner: `cue:${cue.id}`,
     }
   }
 
@@ -145,6 +148,8 @@ export const useTransportStore = defineStore('transport', () => {
       offset: o.offset,
       fadePicture: cue.type === 'video' && cue.fadePicture,
       routing: routingFor(cue, bus),
+      effects: cue.effects ?? [],
+      fxOwner: `cue:${cue.id}`,
     }
   }
 
@@ -780,7 +785,7 @@ export const useTransportStore = defineStore('transport', () => {
   }
 
   function prepareItem(cue: MediaCue): PrepareItem {
-    return { bus: audioBusFor(cue, false), path: cue.file, plan: planOf(cue), channels: cue.fileChannels }
+    return { bus: audioBusFor(cue, false), path: cue.file, plan: planOf(cue), channels: cue.fileChannels, effects: cue.effects ?? [], fxOwner: `cue:${cue.id}` }
   }
 
   let preloadTimer: ReturnType<typeof setTimeout> | null = null
@@ -892,6 +897,9 @@ export const useTransportStore = defineStore('transport', () => {
             reported = key
             preloadStandby()
             void nativeAudio().refreshInputs()
+            // the buses' and inputs' effects (again: a bus may be new, the app restarted)
+            fxResend()
+            syncFx()
           } catch (e) {
             notify(String((e as Error)?.message ?? e))
           }
@@ -910,6 +918,51 @@ export const useTransportStore = defineStore('transport', () => {
         }
       },
     )
+  }
+
+  // ---------------------------------------------------------------- effects
+  /** the buses' and inputs' chains to the engine (sent only when changed) */
+  function syncFx() {
+    for (const id of busIds(settings.value)) fxSet(`bus:${id}`, settings.value.buses[id]?.effects)
+    for (const i of settings.value.inputs) fxSet(`input:${i.id}`, i.effects)
+  }
+  /** a cue's chain changed (the inspector): the voices it has playing follow */
+  function cueFxChanged(cue: Cue) {
+    if (isMediaCue(cue) || cue.type === 'mic') fxSet(`cue:${cue.id}`, cue.effects)
+  }
+  /** the effect slot `slot` of `owner` in the show */
+  function fxSlotOf(owner: string, slot: string): FxSlot | undefined {
+    const [kind, id] = [owner.slice(0, owner.indexOf(':')), owner.slice(owner.indexOf(':') + 1)]
+    let list: FxSlot[] | undefined
+    if (kind === 'bus') list = settings.value.buses[id]?.effects
+    else if (kind === 'input') list = settings.value.inputs.find((i) => i.id === id)?.effects
+    else if (kind === 'cue') {
+      const c = showStore.cueById(id)
+      if (c && (isMediaCue(c) || c.type === 'mic')) list = c.effects
+    }
+    return list?.find((s) => s.id === slot)
+  }
+  if (nativeAudio().available) {
+    watch(
+      () => JSON.stringify([busIds(settings.value).map((id) => settings.value.buses[id]?.effects ?? []), settings.value.inputs.map((i) => i.effects ?? [])]),
+      () => syncFx(),
+    )
+    let crashNoted = 0
+    onFxEvent((e) => {
+      const d = (e.data ?? {}) as Record<string, unknown>
+      const slot = fxSlotOf(e.owner, e.slot)
+      if (e.kind === 'param' && slot) {
+        const k = String(d.id)
+        if (slot.params[k] !== Number(d.value)) slot.params[k] = Number(d.value)
+      } else if (e.kind === 'state' && slot?.clap && typeof d.data === 'string') {
+        if (slot.clap.state !== d.data) slot.clap.state = d.data
+      } else if (e.kind === 'error') {
+        notify(t('fx.pluginError', { name: slot?.clap?.name ?? '?', error: String(d.msg ?? '') }))
+      } else if (e.kind === 'crashed' && Date.now() - crashNoted > 5000) {
+        crashNoted = Date.now()
+        notify(t('fx.hostCrashed'))
+      }
+    })
   }
 
   audioEngine().onCreate = (id, bus) => {
@@ -1017,5 +1070,6 @@ export const useTransportStore = defineStore('transport', () => {
     nudgeInstance,
     stopRef,
     resetWorkspace,
+    cueFxChanged,
   }
 })

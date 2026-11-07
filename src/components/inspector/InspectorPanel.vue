@@ -11,20 +11,24 @@ import TriggersTab from './TriggersTab.vue'
 import MediaTab from './MediaTab.vue'
 import ActionTab from './ActionTab.vue'
 import MultiInspector from './MultiInspector.vue'
+import EffectsChain from '../EffectsChain.vue'
 
 const emit = defineEmits<{ pasteProperties: [] }>()
 
-type Tab = 'basics' | 'triggers' | 'time' | 'levels' | 'action' | 'notes'
+type Tab = 'basics' | 'triggers' | 'time' | 'levels' | 'effects' | 'action' | 'notes'
 
 const show = useShowStore()
 const transport = useTransportStore()
 const cue = computed(() => show.selected)
 const tab = ref<Tab>('basics')
+/** the selected cue when it can have effects */
+const fxCue = computed(() => (cue.value && (isMediaCue(cue.value) || cue.value.type === 'mic') ? cue.value : null))
 
 const tabs = computed<Tab[]>(() => {
   const c = cue.value
   if (!c) return []
-  if (isMediaCue(c)) return ['basics', 'triggers', 'time', 'levels', 'notes']
+  if (isMediaCue(c)) return ['basics', 'triggers', 'time', 'levels', 'effects', 'notes']
+  if (c.type === 'mic') return ['basics', 'triggers', 'action', 'effects', 'notes']
   if (c.type === 'memo') return ['basics', 'triggers', 'notes']
   return ['basics', 'triggers', 'action', 'notes']
 })
@@ -53,6 +57,7 @@ const TAB_LABEL: Record<Exclude<Tab, 'action'>, MessageKey> = {
   triggers: 'insp.tab.triggers',
   time: 'insp.tab.time',
   levels: 'insp.tab.levels',
+  effects: 'insp.tab.effects',
   notes: 'insp.tab.notes',
 }
 
@@ -105,6 +110,9 @@ function audition() {
         <TriggersTab v-else-if="tab === 'triggers'" :cue="cue" />
         <MediaTab v-else-if="(tab === 'time' || tab === 'levels') && isMediaCue(cue)" :cue="cue" :section="tab" />
         <ActionTab v-else-if="tab === 'action'" :cue="cue" />
+        <div v-else-if="tab === 'effects' && fxCue" class="insp">
+          <EffectsChain :owner="`cue:${fxCue.id}`" :target="fxCue" @change="transport.cueFxChanged(fxCue)" />
+        </div>
         <div v-else-if="tab === 'notes'" class="insp notes-tab">
           <textarea v-model="cue.notes" :placeholder="t('insp.notesPlaceholder')" :aria-label="t('insp.notes')"></textarea>
         </div>
