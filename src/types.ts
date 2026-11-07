@@ -47,13 +47,38 @@ export interface BusSettings extends NativeRouting {
 /** what happens to same-kind media already playing when a new one is started with GO / hotkey */
 export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
 
-/** where a video / text cue is shown */
 /**
- * where a video / text cue is shown: CueRider's output window ('window') or one of the
- * show's web outputs, by id (a page any browser can show: an OBS Browser Source, a second PC…)
+ * where a video / text cue is shown: a video bus, by id. Three kinds:
+ * - output windows (drawn by the app: a window or full screen on a screen); the first is 'window'
+ * - NDI sources (drawn by the app, sent on the network)
+ * - web outputs (a page any browser can show: an OBS Browser Source, a second PC…)
  */
 export type VideoTarget = string
 export const WINDOW_TARGET = 'window'
+export type OutputKind = 'window' | 'ndi' | 'web'
+
+export interface WindowOutput {
+  id: string
+  /** '' = default name ("Output window", "Window 2", …) */
+  name: string
+}
+
+export interface NdiOutput {
+  id: string
+  /** '' = default name ("NDI 1", …); the network sees "PC (CueRider name)" */
+  name: string
+  width: number
+  height: number
+  /** 25, 30, 50, 60… (29 / 59 = 29.97 / 59.94) */
+  fps: number
+}
+
+export const NDI_SIZES: [number, number][] = [
+  [1280, 720],
+  [1920, 1080],
+  [3840, 2160],
+]
+export const NDI_RATES = [24, 25, 29, 30, 50, 59, 60]
 /** id of the first web output: older shows called it "OBS" and their cues point to it */
 export const FIRST_WEB_OUTPUT = 'obs'
 
@@ -63,8 +88,19 @@ export interface WebOutput {
   name: string
 }
 
-export function isWebTarget(target: VideoTarget): boolean {
-  return target !== WINDOW_TARGET
+type OutputLists = Pick<ShowSettings, 'windowOutputs' | 'ndiOutputs' | 'webOutputs'>
+
+/** the kind of a video bus (null: no such bus in this show) */
+export function outputKind(s: OutputLists, target: VideoTarget): OutputKind | null {
+  if (s.windowOutputs.some((o) => o.id === target)) return 'window'
+  if (s.ndiOutputs.some((o) => o.id === target)) return 'ndi'
+  if (s.webOutputs.some((o) => o.id === target)) return 'web'
+  return null
+}
+
+/** a web output (its video sound may stay inside OBS) */
+export function isWebTarget(target: VideoTarget, s: OutputLists): boolean {
+  return outputKind(s, target) === 'web'
 }
 
 export const CUE_TYPES = [
@@ -484,6 +520,10 @@ export interface ShowSettings {
   videoHardwareDecode: boolean
   /** web outputs (pages served by CueRider at /out/<id>), in order */
   webOutputs: WebOutput[]
+  /** output windows (the first is 'window'), in order */
+  windowOutputs: WindowOutput[]
+  /** NDI sources, in order */
+  ndiOutputs: NdiOutput[]
   /** sound output given to new video cues ('embed' = inside OBS, for OBS targets) */
   videoBus: BusId | 'auto' | 'embed'
   osc: OscSettings

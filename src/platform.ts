@@ -259,9 +259,9 @@ let browserOutput: Window | null = null
  * Show the output window: in the app the native one ('' = a window, else full screen on
  * that screen), in the browser build a pop-up with the output page
  */
-export async function openOutputWindow(screen = ''): Promise<void> {
+export async function openOutputWindow(target = 'window', screen = ''): Promise<void> {
   if (isTauri) {
-    await tauriInvoke('video_show', { screen })
+    await tauriInvoke('video_show', { target, screen })
     return
   }
   if (browserOutput && !browserOutput.closed) return

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 /**
- * Output button of the top bar: a menu with the output window (in a window, or projected
- * full screen on any connected screen, or closed) and the web outputs (state, address).
+ * Output button of the top bar: every video bus at hand.
+ * - output windows: in a window, or projected full screen on any connected screen; the
+ *   ticked choice clicked again closes it
+ * - NDI sources: receivers watching (or what is missing)
+ * - web outputs: connected or not; a click copies the address
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { AppWindow, Check, ChevronDown, Copy, MonitorUp } from 'lucide-vue-next'
+import { AppWindow, Check, ChevronDown, Copy, MonitorUp, Radio } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { videoBridge, type ScreenInfo } from '../engine/videoBridge'
 import { t } from '../i18n'
@@ -19,11 +22,21 @@ const pos = ref({ top: 0, right: 0, maxHeight: 400 })
 const screens = ref<ScreenInfo[]>([])
 const copied = ref('')
 
-/** the output window: closed (null), a window ('') or the screen it fills */
-const current = computed(() => {
+/** output windows, each closed (null), a window ('') or the screen it fills */
+const windows = computed(() => {
   void bridge.version.value
-  return bridge.ready.window ? (bridge.windowScreen ?? '') : null
+  return show.show.settings.windowOutputs.map((o) => ({ id: o.id, name: show.targetName(o.id), current: bridge.ready[o.id] ? (bridge.windowScreens[o.id] ?? '') : null }))
 })
+const anyOpen = computed(() => windows.value.some((w) => w.current !== null))
+const ndiOutputs = computed(() => {
+  void bridge.version.value
+  return show.show.settings.ndiOutputs.map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps === 29 ? '29.97' : o.fps === 59 ? '59.94' : o.fps} fps`, state: bridge.ndi[o.id] }))
+})
+function ndiLine(s: { receivers: number; error: string | null } | undefined): string {
+  if (!s) return ''
+  if (s.error) return s.error
+  return s.receivers ? t('outputMenu.receivers', { n: s.receivers }) : t('outputMenu.noReceivers')
+}
 const webOutputs = computed(() => {
   void bridge.version.value
   return show.show.settings.webOutputs.map((o) => ({ id: o.id, name: show.targetName(o.id), url: bridge.webUrl(o.id), on: !!bridge.ready[o.id] }))
@@ -40,11 +53,11 @@ async function toggle() {
   open.value = !open.value
 }
 
-/** a window or a screen; the one already ticked closes the output window */
-function pick(screen: string) {
+/** a window or a screen for an output window; the one already ticked closes it */
+function pick(id: string, current: string | null, screen: string) {
   open.value = false
-  if (current.value === screen) void bridge.closeWindow()
-  else void bridge.openWindow(screen)
+  if (current === screen) void bridge.closeWindow(id)
+  else void bridge.openWindow(id, screen)
 }
 async function copy(id: string, url: string) {
   if (!url) return
@@ -82,26 +95,47 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="menu-root">
-    <button ref="trigger" class="icon" :class="{ on: open, live: current !== null }" aria-haspopup="menu" :aria-expanded="open" :title="t('top.outputTitle')" @click="toggle">
-      <span v-if="current !== null" class="dot on" aria-hidden="true"></span>{{ t('top.output') }} <ChevronDown :size="13" />
+    <button ref="trigger" class="icon" :class="{ on: open, live: anyOpen }" aria-haspopup="menu" :aria-expanded="open" :title="t('top.outputTitle')" @click="toggle">
+      <span v-if="anyOpen" class="dot on" aria-hidden="true"></span>{{ t('top.output') }} <ChevronDown :size="13" />
     </button>
     <Teleport to="body">
       <div v-if="open" ref="menuEl" class="menu" role="menu" :aria-label="t('top.outputTitle')" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
-        <div class="sec">{{ t('outputMenu.window') }}</div>
-        <button class="item" role="menuitemradio" :aria-checked="current === ''" :title="current === '' ? t('outputMenu.closeHint') : undefined" @click="pick('')">
-          <span class="ico"><AppWindow :size="15" /></span>
-          <span class="lbl">{{ t('outputMenu.inWindow') }}</span>
-          <Check v-if="current === ''" :size="14" class="check" />
-        </button>
-        <button v-for="sc in screens" :key="sc.id" class="item" role="menuitemradio" :aria-checked="current === sc.id" :title="current === sc.id ? t('outputMenu.closeHint') : undefined" @click="pick(sc.id)">
-          <span class="ico"><MonitorUp :size="15" /></span>
-          <span class="lbl">
-            {{ t('outputMenu.project', { n: sc.number }) }}
-            <span class="sub">{{ t('outputMenu.screenSub', { name: sc.name || '—', w: sc.width, h: sc.height }) }}{{ sc.primary ? ' · ' + t('outputMenu.primary') : '' }}</span>
-          </span>
-          <Check v-if="current === sc.id" :size="14" class="check" />
-        </button>
+        <template v-for="w in windows" :key="w.id">
+          <div class="sec">{{ w.name }}</div>
+          <button class="item" role="menuitemradio" :aria-checked="w.current === ''" :title="w.current === '' ? t('outputMenu.closeHint') : undefined" @click="pick(w.id, w.current, '')">
+            <span class="ico"><AppWindow :size="15" /></span>
+            <span class="lbl">{{ t('outputMenu.inWindow') }}</span>
+            <Check v-if="w.current === ''" :size="14" class="check" />
+          </button>
+          <button
+            v-for="sc in screens"
+            :key="sc.id"
+            class="item"
+            role="menuitemradio"
+            :aria-checked="w.current === sc.id"
+            :title="w.current === sc.id ? t('outputMenu.closeHint') : undefined"
+            @click="pick(w.id, w.current, sc.id)"
+          >
+            <span class="ico"><MonitorUp :size="15" /></span>
+            <span class="lbl">
+              {{ t('outputMenu.project', { n: sc.number }) }}
+              <span class="sub">{{ t('outputMenu.screenSub', { name: sc.name || '—', w: sc.width, h: sc.height }) }}{{ sc.primary ? ' · ' + t('outputMenu.primary') : '' }}</span>
+            </span>
+            <Check v-if="w.current === sc.id" :size="14" class="check" />
+          </button>
+        </template>
         <div class="hint">{{ t('outputMenu.fullscreenHint') }}</div>
+
+        <template v-if="ndiOutputs.length">
+          <div class="sec">{{ t('outputMenu.ndi') }}</div>
+          <div v-for="o in ndiOutputs" :key="o.id" class="item info">
+            <span class="ico"><Radio :size="15" :class="{ live: !!o.state?.receivers, bad: !!o.state?.error }" /></span>
+            <span class="lbl">
+              {{ o.name }}
+              <span class="sub">{{ o.format }}{{ ndiLine(o.state) ? ' · ' + ndiLine(o.state) : '' }}</span>
+            </span>
+          </div>
+        </template>
 
         <div class="sec">{{ t('outputMenu.web') }}</div>
         <div v-if="!webOutputs.length" class="hint">{{ t('outputMenu.noWeb') }}</div>
@@ -211,5 +245,15 @@ onBeforeUnmount(() => {
 }
 .check.muted {
   color: var(--text-3);
+}
+.item.info {
+  display: flex;
+  cursor: default;
+}
+.live {
+  color: var(--go);
+}
+.bad {
+  color: var(--warn);
 }
 </style>

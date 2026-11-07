@@ -1,5 +1,5 @@
 /** Default values for every cue type, list and workspace (pure, testable). */
-import { CART_BUS, FIRST_WEB_OUTPUT, QUEUE_BUS } from '../types'
+import { CART_BUS, FIRST_WEB_OUTPUT, QUEUE_BUS, WINDOW_TARGET } from '../types'
 import type { BusSettings, Cue, NativeRouting, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
 import { uid } from '../utils/format'
 
@@ -33,6 +33,8 @@ export function defaultSettings(): ShowSettings {
     audioBuffers: {},
     audioRates: {},
     webOutputs: [{ id: FIRST_WEB_OUTPUT, name: '' }],
+    windowOutputs: [{ id: WINDOW_TARGET, name: '' }],
+    ndiOutputs: [],
     loudnessTarget: -23,
     loudnessAuto: true,
     loudnessAutoNormalize: false,

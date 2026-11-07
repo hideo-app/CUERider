@@ -2,7 +2,7 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { busIds, CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, QUEUE_BUS, type BusSettings, type ShowSettings, type WebOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { busIds, CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, QUEUE_BUS, type BusSettings, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
 import { createCue, createList, defaultBus, defaultSettings, type NameFn } from './factory'
 import { uid } from '../utils/format'
 
@@ -146,16 +146,47 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
  * show does not have go to the first web output, or to the output window if there is none.
  */
 function fixTargets(settings: ShowSettings, raw: Raw, lists: CueList[]) {
+  // ids are unique across the three kinds of video bus
+  const ids = new Set<string>()
+  const goodId = (o: unknown): o is Raw & { id: string } => isObj(o) && typeof o.id === 'string' && /^[\w-]+$/.test(o.id) && !ids.has(o.id)
+  const name = (o: Raw) => (typeof o.name === 'string' ? o.name : '')
+
+  // output windows: older shows had the one 'window'
+  const wins: WindowOutput[] = []
+  if (Array.isArray(raw.windowOutputs)) {
+    for (const o of raw.windowOutputs)
+      if (goodId(o)) {
+        ids.add(o.id)
+        wins.push({ id: o.id, name: name(o) })
+      }
+  } else {
+    ids.add(WINDOW_TARGET)
+    wins.push({ id: WINDOW_TARGET, name: '' })
+  }
+  const ndis: NdiOutput[] = []
+  if (Array.isArray(raw.ndiOutputs))
+    for (const o of raw.ndiOutputs)
+      if (goodId(o)) {
+        ids.add(o.id)
+        const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && v >= lo && v <= hi ? Math.round(v) : d)
+        const fps = num(o.fps, 1, 120, 25)
+        ndis.push({ id: o.id, name: name(o), width: num(o.width, 16, 7680, 1920), height: num(o.height, 16, 4320, 1080), fps: NDI_RATES.includes(fps) ? fps : 25 })
+      }
   const outs: WebOutput[] = []
   if (Array.isArray(raw.webOutputs)) {
     for (const o of raw.webOutputs)
-      if (isObj(o) && typeof o.id === 'string' && /^[\w-]+$/.test(o.id) && !outs.some((x) => x.id === o.id))
-        outs.push({ id: o.id, name: typeof o.name === 'string' ? o.name : '' })
-  } else outs.push({ id: FIRST_WEB_OUTPUT, name: '' })
+      if (goodId(o)) {
+        ids.add(o.id)
+        outs.push({ id: o.id, name: name(o) })
+      }
+  } else if (!ids.has(FIRST_WEB_OUTPUT)) outs.push({ id: FIRST_WEB_OUTPUT, name: '' })
+  settings.windowOutputs = wins
+  settings.ndiOutputs = ndis
   settings.webOutputs = outs
-  const fallback = outs[0]?.id ?? WINDOW_TARGET
-  const fix = (t: unknown) => (t === WINDOW_TARGET || outs.some((o) => o.id === t) ? (t as string) : fallback)
-  settings.videoTarget = settings.videoTarget === WINDOW_TARGET ? WINDOW_TARGET : fix(settings.videoTarget)
+  const all = [...wins, ...ndis, ...outs]
+  const fallback = outs[0]?.id ?? all[0]?.id ?? WINDOW_TARGET
+  const fix = (t: unknown) => (all.some((o) => o.id === t) ? (t as string) : fallback)
+  settings.videoTarget = fix(settings.videoTarget)
   const visit = (cues: Cue[]) => {
     for (const c of cues) {
       if ((c.type === 'video' || c.type === 'text') && 'target' in c) c.target = fix(c.target)

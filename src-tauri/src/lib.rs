@@ -140,6 +140,8 @@ pub fn run() {
       video::video_show,
       video::video_screen,
       video::video_hide,
+      video::video_configure,
+      video::video_ndi_runtime,
       video::video_screens,
       video::video_options,
       video::video_hardware

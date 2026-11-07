@@ -710,6 +710,7 @@ dependencies = [
  "axum",
  "cpal",
  "futures-util",
+ "libloading 0.8.9",
  "log",
  "rosc",
  "rtrb",

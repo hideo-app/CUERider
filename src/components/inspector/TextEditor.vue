@@ -89,8 +89,7 @@ const previewStyle = computed(() => {
       </div>
       <label>{{ t('insp.target') }}</label>
       <select v-model="cue.target">
-        <option value="window">{{ t('insp.targetWindow') }}</option>
-        <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
+        <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
       </select>
     </div>
   </div>

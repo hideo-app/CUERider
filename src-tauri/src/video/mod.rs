@@ -26,6 +26,8 @@ mod gpu;
 #[cfg(windows)]
 mod mp4;
 #[cfg(windows)]
+mod ndi;
+#[cfg(windows)]
 mod player;
 #[cfg(windows)]
 mod text;
@@ -180,22 +182,22 @@ pub enum ToOutput {
   Other,
 }
 
-/// to the UI, as the web output page sends them
+/// to the UI, as the web output page sends them (`target` = the bus id)
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FromOutput {
-  Ready { target: &'static str, playing: Vec<String> },
-  Closed { target: &'static str },
+  Ready { target: String, playing: Vec<String> },
+  Closed { target: String },
   Key { hotkey: String },
-  Status { target: &'static str, iid: String, elapsed: f64, duration: f64 },
-  Ended { target: &'static str, iid: String },
-  SliceEnd { target: &'static str, iid: String },
-  /// the output window is now a window ('') or fills that screen
-  Screen { target: &'static str, screen: String },
-  Error { target: &'static str, iid: String, message: String },
+  Status { target: String, iid: String, elapsed: f64, duration: f64 },
+  Ended { target: String, iid: String },
+  SliceEnd { target: String, iid: String },
+  /// an output window is now a window ('') or fills that screen
+  Screen { target: String, screen: String },
+  Error { target: String, iid: String, message: String },
+  /// an NDI bus: receivers watching it, or why it cannot send
+  Ndi { target: String, receivers: i32, error: Option<String> },
 }
-
-pub const TARGET: &str = "window";
 
 pub enum Msg {
   Post(ToOutput),
@@ -205,6 +207,8 @@ pub enum Msg {
   Screen(String),
   /// close (hide) the window
   Hide,
+  /// the bus got a new name (window title, NDI source name)
+  Rename(String),
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -219,61 +223,160 @@ pub struct Screen {
   pub primary: bool,
 }
 
+/// a video bus drawn here (web outputs are pages: see obs.rs)
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BusConfig {
+  pub id: String,
+  #[serde(default)]
+  pub name: String,
+  #[serde(flatten)]
+  pub kind: BusKind,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BusKind {
+  Window,
+  Ndi { width: u32, height: u32, fps: u32 },
+}
+
+/// the first output window, there before the UI says otherwise
+pub const FIRST_WINDOW: &str = "window";
+
+struct Bus {
+  config: BusConfig,
+  tx: mpsc::Sender<Msg>,
+}
+
+type SharedEmit = Arc<dyn Fn(FromOutput) + Send + Sync>;
+type SharedClock = Arc<dyn Fn(u32) -> Option<Arc<crate::audio::mixer::VoiceShared>> + Send + Sync>;
+
+/// the video buses drawn natively: output windows and NDI sources, one thread each
 pub struct VideoOutput {
-  tx: Mutex<Option<mpsc::Sender<Msg>>>,
+  buses: Mutex<HashMap<String, Bus>>,
+  emit: SharedEmit,
+  clock: SharedClock,
 }
 
 impl VideoOutput {
   pub fn start(app: AppHandle, audio: Arc<AudioEngine>) -> VideoOutput {
-    #[cfg(windows)]
-    {
-      let emit = Box::new(move |m: FromOutput| {
-        let _ = app.emit_to("main", "video-output", m);
-      });
-      let clock = Box::new(move |id: u32| audio.clock(id));
-      VideoOutput { tx: Mutex::new(player::start(emit, clock)) }
-    }
-    #[cfg(not(windows))]
-    {
-      let _ = (app, audio);
-      VideoOutput { tx: Mutex::new(None) }
+    let emit: SharedEmit = Arc::new(move |m: FromOutput| {
+      let _ = app.emit_to("main", "video-output", m);
+    });
+    let clock: SharedClock = Arc::new(move |id: u32| audio.clock(id));
+    let out = VideoOutput { buses: Mutex::new(HashMap::new()), emit, clock };
+    out.configure(vec![BusConfig { id: FIRST_WINDOW.into(), name: "Output window".into(), kind: BusKind::Window }]);
+    out
+  }
+
+  #[cfg(windows)]
+  fn spawn(&self, c: &BusConfig) -> Option<mpsc::Sender<Msg>> {
+    let kind = match c.kind {
+      BusKind::Window => player::Kind::Window,
+      BusKind::Ndi { width, height, fps } => player::Kind::Ndi { width, height, fps },
+    };
+    let (emit, clock) = (self.emit.clone(), self.clock.clone());
+    player::start(kind, c.id.clone(), c.name.clone(), Box::new(move |m| emit(m)), Box::new(move |id| clock(id)))
+  }
+
+  #[cfg(not(windows))]
+  fn spawn(&self, _c: &BusConfig) -> Option<mpsc::Sender<Msg>> {
+    None
+  }
+
+  /// the buses wanted now: new ones start, removed ones end, a changed NDI format restarts
+  pub fn configure(&self, wanted: Vec<BusConfig>) {
+    let mut buses = self.buses.lock().unwrap();
+    buses.retain(|id, b| wanted.iter().any(|w| &w.id == id && w.kind == b.config.kind));
+    for w in wanted {
+      match buses.get_mut(&w.id) {
+        Some(b) => {
+          if b.config.name != w.name {
+            let _ = b.tx.send(Msg::Rename(w.name.clone()));
+          }
+          b.config = w;
+        }
+        None => {
+          if let Some(tx) = self.spawn(&w) {
+            buses.insert(w.id.clone(), Bus { config: w, tx });
+          }
+        }
+      }
     }
   }
 
-  fn send(&self, m: Msg) -> Result<(), String> {
-    let tx = self.tx.lock().unwrap();
-    tx.as_ref().ok_or("output window not available")?.send(m).map_err(|_| "output window closed".to_string())
+  fn send(&self, target: &str, m: Msg) -> Result<(), String> {
+    let buses = self.buses.lock().unwrap();
+    let b = buses.get(target).ok_or("video output not available")?;
+    b.tx.send(m).map_err(|_| "video output closed".to_string())
   }
+
+  fn is_native(&self, target: &str) -> bool {
+    self.buses.lock().unwrap().contains_key(target)
+  }
+
+  fn broadcast(&self, m: &serde_json::Value) {
+    for b in self.buses.lock().unwrap().values() {
+      if let Ok(p) = serde_json::from_value::<ToOutput>(m.clone()) {
+        let _ = b.tx.send(Msg::Post(p));
+      }
+    }
+  }
+}
+
+#[tauri::command]
+pub fn video_configure(buses: Vec<BusConfig>, state: tauri::State<'_, VideoOutput>) {
+  state.configure(buses);
 }
 
 #[tauri::command]
 pub fn video_post(msg: serde_json::Value, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
-  // messages for a web output go to the web server only
-  if let Some(t) = msg.get("target").and_then(|t| t.as_str()) {
-    if t != TARGET {
-      return Ok(());
+  let target = msg.get("target").and_then(|t| t.as_str()).map(str::to_string);
+  match target {
+    // web outputs get theirs from the web server
+    Some(t) if !state.is_native(&t) => Ok(()),
+    Some(t) => {
+      let m: ToOutput = serde_json::from_value(msg).map_err(|e| e.to_string())?;
+      if matches!(m, ToOutput::Other) {
+        return Ok(());
+      }
+      state.send(&t, Msg::Post(m))
+    }
+    // clear, ping, identify: every bus
+    None => {
+      state.broadcast(&msg);
+      Ok(())
     }
   }
-  let m: ToOutput = serde_json::from_value(msg).map_err(|e| e.to_string())?;
-  if matches!(m, ToOutput::Other) {
-    return Ok(());
+}
+
+#[tauri::command]
+pub fn video_show(target: String, screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  state.send(&target, Msg::Show(screen))
+}
+
+#[tauri::command]
+pub fn video_hide(target: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  state.send(&target, Msg::Hide)
+}
+
+#[tauri::command]
+pub fn video_screen(target: String, screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
+  state.send(&target, Msg::Screen(screen))
+}
+
+/// the NDI runtime: '' = there, else why not
+#[tauri::command]
+pub fn video_ndi_runtime() -> String {
+  #[cfg(windows)]
+  {
+    ndi::runtime().err().unwrap_or_default()
   }
-  state.send(Msg::Post(m))
-}
-
-#[tauri::command]
-pub fn video_show(screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
-  state.send(Msg::Show(screen))
-}
-
-#[tauri::command]
-pub fn video_hide(state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
-  state.send(Msg::Hide)
-}
-
-#[tauri::command]
-pub fn video_screen(screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
-  state.send(Msg::Screen(screen))
+  #[cfg(not(windows))]
+  {
+    "NDI: Windows only".into()
+  }
 }
 
 /// GPU video decoding on / off (Settings → Video), for the videos started from now on
@@ -334,7 +437,10 @@ mod tests {
     assert!(matches!(m, ToOutput::FadeSpec { spec: Fade { stop_when_done: true, .. }, .. }));
     let m: ToOutput = serde_json::from_str(r#"{"t":"duck","target":"window","iid":"a1","gain":0.5,"seconds":1}"#).unwrap();
     assert!(matches!(m, ToOutput::Other));
-    let s = serde_json::to_string(&FromOutput::SliceEnd { target: TARGET, iid: "x".into() }).unwrap();
+    let s = serde_json::to_string(&FromOutput::SliceEnd { target: "window".into(), iid: "x".into() }).unwrap();
+    let b: Vec<BusConfig> = serde_json::from_str(r#"[{"id":"window","name":"Stage","kind":"window"},{"id":"n1","name":"Control","kind":"ndi","width":1920,"height":1080,"fps":25}]"#).unwrap();
+    assert_eq!(b[1].kind, BusKind::Ndi { width: 1920, height: 1080, fps: 25 });
+    assert_eq!(b[0].kind, BusKind::Window);
     assert_eq!(s, r#"{"t":"sliceEnd","target":"window","iid":"x"}"#);
   }
 }

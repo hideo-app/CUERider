@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isWebTarget } from '../../types'
 // Inspector for several selected cues: the properties they share, "—" where the values differ.
 import { computed } from 'vue'
 import { Flag } from 'lucide-vue-next'
@@ -102,7 +103,7 @@ const check = (x: Field<boolean>, e: Event) => x.set((e.target as HTMLInputEleme
 /** "sound inside OBS" only exists for videos on OBS (as in the single-cue inspector) */
 function pickTarget(e: Event) {
   pick(f.value.target, e)
-  for (const c of cues.value) if (c.type === 'video' && c.target === 'window' && c.bus === 'embed') c.bus = 'auto'
+  for (const c of cues.value) if (c.type === 'video' && !isWebTarget(c.target, show.show.settings) && c.bus === 'embed') c.bus = 'auto'
 }
 </script>
 
@@ -210,8 +211,7 @@ function pickTarget(e: Event) {
         <label>{{ t('insp.target') }}</label>
         <select :value="f.target.value ?? ''" @change="pickTarget">
           <option v-if="f.target.mixed" value="" disabled>—</option>
-          <option value="window">{{ t('insp.targetWindow') }}</option>
-          <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
+          <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
         </select>
         <label>{{ t('insp.opacity') }}</label>
         <input type="number" step="0.05" min="0" max="1" class="mono n" :value="f.opacity.value ?? ''" placeholder="—" @change="num(f.opacity, $event, 0, 1)" />

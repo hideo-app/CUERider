@@ -68,7 +68,10 @@ pub enum Source<'a> {
 pub struct Gpu {
   pub device: ID3D11Device,
   ctx: ID3D11DeviceContext,
-  swap: IDXGISwapChain1,
+  /// a window's swap chain, or (offscreen, for NDI) a texture read back each frame
+  swap: Option<IDXGISwapChain1>,
+  target: Option<ID3D11Texture2D>,
+  staging: Option<ID3D11Texture2D>,
   rtv: Option<ID3D11RenderTargetView>,
   vs: ID3D11VertexShader,
   ps: ID3D11PixelShader,
@@ -130,8 +133,26 @@ fn create_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)>
 }
 
 impl Gpu {
+  /// drawing into a window
   pub fn new(hwnd: HWND, w: u32, h: u32) -> windows::core::Result<Gpu> {
+    Self::create(Some(hwnd), w, h)
+  }
+
+  /// drawing into a texture of that size, read back with `read` (NDI)
+  pub fn offscreen(w: u32, h: u32) -> windows::core::Result<Gpu> {
+    Self::create(None, w, h)
+  }
+
+  fn create(hwnd: Option<HWND>, w: u32, h: u32) -> windows::core::Result<Gpu> {
     let (device, ctx) = create_device()?;
+    let swap = match hwnd {
+      Some(hwnd) => Some(Self::swap_chain(&device, hwnd, w, h)?),
+      None => None,
+    };
+    Self::build(device, ctx, swap, w, h)
+  }
+
+  fn swap_chain(device: &ID3D11Device, hwnd: HWND, w: u32, h: u32) -> windows::core::Result<IDXGISwapChain1> {
     unsafe {
       let factory: IDXGIFactory2 = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
       let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -147,10 +168,15 @@ impl Gpu {
         Flags: 0,
         ..Default::default()
       };
-      let swap = factory.CreateSwapChainForHwnd(&device, hwnd, &desc, None, None)?;
+      let swap = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?;
       // full screen is a borderless window: no exclusive mode on Alt+Enter
       let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+      Ok(swap)
+    }
+  }
 
+  fn build(device: ID3D11Device, ctx: ID3D11DeviceContext, swap: Option<IDXGISwapChain1>, w: u32, h: u32) -> windows::core::Result<Gpu> {
+    unsafe {
       let vs_code = compile("vs", "vs_4_0")?;
       let ps_code = compile("ps", "ps_4_0")?;
       let mut vs = None;
@@ -199,6 +225,8 @@ impl Gpu {
         device,
         ctx,
         swap,
+        target: None,
+        staging: None,
         rtv: None,
         vs: vs.unwrap(),
         ps: ps.unwrap(),
@@ -216,12 +244,66 @@ impl Gpu {
 
   fn make_target(&mut self) -> windows::core::Result<()> {
     unsafe {
-      let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+      let back: ID3D11Texture2D = match &self.swap {
+        Some(swap) => swap.GetBuffer(0)?,
+        None => {
+          let desc = D3D11_TEXTURE2D_DESC {
+            Width: self.w,
+            Height: self.h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+          };
+          let mut tex = None;
+          self.device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+          let staging_desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc };
+          let mut staging = None;
+          self.device.CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+          self.staging = staging;
+          let tex = tex.unwrap();
+          self.target = Some(tex.clone());
+          tex
+        }
+      };
       let mut rtv = None;
       self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
       self.rtv = rtv;
     }
     Ok(())
+  }
+
+  /// the frame just drawn, as BGRA rows of `w * 4` bytes (offscreen only), alpha straight
+  pub fn read(&self, out: &mut Vec<u8>) -> bool {
+    let (Some(target), Some(staging)) = (&self.target, &self.staging) else { return false };
+    unsafe {
+      self.ctx.CopyResource(staging, target);
+      let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+      if self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).is_err() {
+        return false;
+      }
+      let row = self.w as usize * 4;
+      out.clear();
+      out.reserve(row * self.h as usize);
+      for y in 0..self.h as usize {
+        out.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), row));
+      }
+      self.ctx.Unmap(staging, 0);
+    }
+    // the compositor works premultiplied; NDI wants straight alpha
+    for px in out.chunks_exact_mut(4) {
+      let a = px[3];
+      if a != 0 && a != 255 {
+        let k = 255.0 / a as f32;
+        for c in &mut px[..3] {
+          *c = (*c as f32 * k).min(255.0) as u8;
+        }
+      }
+    }
+    true
   }
 
   pub fn resize(&mut self, w: u32, h: u32) {
@@ -234,8 +316,10 @@ impl Gpu {
       self.ctx.OMSetRenderTargets(None, None);
       self.ctx.ClearState();
       self.ctx.Flush();
-      if let Err(e) = self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)) {
-        log::error!("video output resize: {e}");
+      if let Some(swap) = &self.swap {
+        if let Err(e) = swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)) {
+          log::error!("video output resize: {e}");
+        }
       }
     }
     self.w = w;
@@ -245,12 +329,12 @@ impl Gpu {
     }
   }
 
-  /// start a frame: black
-  pub fn begin(&self) {
+  /// start a frame: black, or transparent (`clear` alpha 0, NDI with a key)
+  pub fn begin(&self, clear: [f32; 4]) {
     let Some(rtv) = &self.rtv else { return };
     unsafe {
       self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
-      self.ctx.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 1.0]);
+      self.ctx.ClearRenderTargetView(rtv, &clear);
       self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: self.w as f32, Height: self.h as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
       self.ctx.RSSetState(&self.raster);
       self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -308,7 +392,8 @@ impl Gpu {
 
   /// show the frame; false while the window is hidden or covered (nothing waits for vsync)
   pub fn present(&self) -> bool {
-    let hr = unsafe { self.swap.Present(1, DXGI_PRESENT(0)) };
+    let Some(swap) = &self.swap else { return false };
+    let hr = unsafe { swap.Present(1, DXGI_PRESENT(0)) };
     if hr == DXGI_STATUS_OCCLUDED {
       return false;
     }

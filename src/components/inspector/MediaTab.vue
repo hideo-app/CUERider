@@ -21,7 +21,7 @@ const show = useShowStore()
 watch(
   () => props.cue.type === 'video' && props.cue.target,
   (target) => {
-    if (target === 'window' && props.cue.bus === 'embed') props.cue.bus = 'auto'
+    if (target && !isWebTarget(target, show.show.settings) && props.cue.bus === 'embed') props.cue.bus = 'auto'
   },
 )
 
@@ -124,8 +124,7 @@ function sortSlices() {
         <div class="insp-grid">
           <label>{{ t('insp.target') }}</label>
           <select v-model="cue.target">
-            <option value="window">{{ t('insp.targetWindow') }}</option>
-            <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
+            <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
           </select>
           <label>{{ t('insp.fit') }}</label>
           <select v-model="cue.fit">
@@ -149,10 +148,10 @@ function sortSlices() {
         <div class="out-col">
           <BusSelect
             v-model="cue.bus"
-            :auto-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-            :embed-label="cue.type === 'video' && isWebTarget(cue.target) ? t('insp.outputEmbed') : undefined"
+            :auto-label="cue.type === 'video' && isWebTarget(cue.target, show.show.settings) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+            :embed-label="cue.type === 'video' && isWebTarget(cue.target, show.show.settings) ? t('insp.outputEmbed') : undefined"
           />
-          <span v-if="cue.type === 'video' && isWebTarget(cue.target) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
+          <span v-if="cue.type === 'video' && isWebTarget(cue.target, show.show.settings) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
         </div>
         <label>{{ t('insp.volume') }}</label>
         <div class="slider">

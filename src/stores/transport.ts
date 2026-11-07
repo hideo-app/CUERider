@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
-import { busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, QUEUE_BUS, type NativeRouting, type ShowSettings } from '../types'
+import { isWebTarget, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, QUEUE_BUS, type NativeRouting, type ShowSettings } from '../types'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
@@ -54,14 +54,14 @@ function videoKeepsSoundInObs(cue: MediaCue): boolean {
 }
 
 /** where a video cue goes right now: picture output and sound route */
-function videoRoute(cue: VideoCue, list: CueList | null, settings: Pick<ShowSettings, 'buses'>) {
+function videoRoute(cue: VideoCue, list: CueList | null, settings: Pick<ShowSettings, 'buses' | 'windowOutputs' | 'ndiOutputs' | 'webOutputs'>) {
   const target = cue.target
   const bus = busOf(cue, list, settings)
   // The sound of a video on a bus always plays HERE, in the main window, on that bus; the
   // output (window or OBS) only shows the picture, muted. Opening, closing or hiding the
   // output window never touches the sound, and the picture is kept in step with it
   // (VideoProxy.resyncPicture). Only an OBS video set to "inside OBS" keeps its sound there.
-  const separate = target === 'window' || !videoKeepsSoundInObs(cue)
+  const separate = !isWebTarget(target, settings) || !videoKeepsSoundInObs(cue)
   const audio: VideoAudio = separate ? 'none' : 'embed'
   return { target, bus, separate, audio, key: `${target}|${audio}|${separate ? bus : ''}` }
 }
@@ -628,6 +628,20 @@ export const useTransportStore = defineStore('transport', () => {
   )
   // output names in notices ("Ledwall not connected…")
   videoBridge().outputName = (target) => showStore.targetName(target)
+  // the video buses the app draws: output windows and NDI sources (one thread each)
+  watch(
+    () =>
+      JSON.stringify([
+        ...settings.value.windowOutputs.map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'window' })),
+        ...settings.value.ndiOutputs.map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'ndi', width: o.width, height: o.height, fps: o.fps })),
+      ]),
+    (json) => {
+      const buses = JSON.parse(json) as { id: string }[]
+      videoBridge().setNative(buses.map((b) => b.id))
+      if (isTauri) tauriInvoke('video_configure', { buses }).catch((e) => console.warn('video_configure', e))
+    },
+    { immediate: true },
+  )
   // GPU video decoding, for the videos started from then on
   watch(
     () => settings.value.videoHardwareDecode !== false,

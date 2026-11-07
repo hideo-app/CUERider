@@ -170,6 +170,36 @@ describe('migrateShow', () => {
     expect((many.lists[0].cues as VideoCue[]).map((c) => c.target)).toEqual(['out-a', 'out-b'])
   })
 
+  it('keeps the video buses: windows (the old one first), NDI sources, web outputs', () => {
+    const old = migrateShow({ app: 'CueRider', version: 2, name: 'x', lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'v', type: 'video', target: 'window' }] }], settings: {} }, names)
+    expect(old.settings.windowOutputs).toEqual([{ id: 'window', name: '' }])
+    expect(old.settings.ndiOutputs).toEqual([])
+    expect((old.lists[0].cues[0] as VideoCue).target).toBe('window')
+    const many = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'v', type: 'video', target: 'ndi-1' }, { id: 'w', type: 'video', target: 'win-2' }] }],
+        settings: {
+          windowOutputs: [{ id: 'window', name: 'Stage' }, { id: 'win-2', name: 'Ledwall' }],
+          ndiOutputs: [{ id: 'ndi-1', name: 'Control', width: 1280, height: 720, fps: 50 }, { id: 'ndi-2', fps: 33 }, { id: 'window' }],
+          webOutputs: [],
+          videoTarget: 'ndi-1',
+        },
+      },
+      names,
+    )
+    expect(many.settings.windowOutputs.map((o) => o.id)).toEqual(['window', 'win-2'])
+    // a repeated id is dropped; odd values get the defaults
+    expect(many.settings.ndiOutputs).toEqual([
+      { id: 'ndi-1', name: 'Control', width: 1280, height: 720, fps: 50 },
+      { id: 'ndi-2', name: '', width: 1920, height: 1080, fps: 25 },
+    ])
+    expect(many.settings.videoTarget).toBe('ndi-1')
+    expect((many.lists[0].cues as VideoCue[]).map((c) => c.target)).toEqual(['ndi-1', 'win-2'])
+  })
+
   it('rejects other files', () => {
     expect(() => migrateShow({ foo: 1 }, names)).toThrow()
   })

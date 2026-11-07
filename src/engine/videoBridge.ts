@@ -55,8 +55,10 @@ export type FromOutput =
   | ({ t: 'ended' } & Targeted)
   | ({ t: 'sliceEnd' } & Targeted)
   | ({ t: 'error'; message: string } & Targeted)
-  /** the native output window: a window ('') or full screen on that screen */
+  /** a native output window: a window ('') or full screen on that screen */
   | { t: 'screen'; target: VideoTarget; screen: string }
+  /** an NDI bus: receivers watching, or why it cannot send */
+  | { t: 'ndi'; target: VideoTarget; receivers: number; error: string | null }
 
 /** a monitor the output window can fill (desktop app) */
 export interface ScreenInfo {
@@ -105,8 +107,20 @@ class VideoBridge {
   onStatus?: () => void
   /** bumped on every connection / window change: the UI watches it */
   readonly version = ref(0)
-  /** the output window: closed (null), a window ('') or full screen on that screen */
-  windowScreen: string | null = null
+  /** output windows: closed (missing / null), a window ('') or full screen on that screen */
+  windowScreens: Record<VideoTarget, string | null> = {}
+  /** NDI buses: receivers, or why they cannot send */
+  ndi: Record<VideoTarget, { receivers: number; error: string | null }> = {}
+  /** buses the app draws (output windows, NDI): the rest are web outputs */
+  private native = new Set<VideoTarget>(['window'])
+
+  /** output windows and NDI buses of the show (set by the transport store) */
+  setNative(ids: VideoTarget[]) {
+    this.native = new Set(ids)
+  }
+  isNative(target: VideoTarget): boolean {
+    return this.native.has(target)
+  }
 
   constructor() {
     if (this.ch) this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
@@ -140,7 +154,7 @@ class VideoBridge {
     }
     ws.onclose = () => {
       this.ws = null
-      for (const target of Object.keys(this.ready)) if (target !== 'window' && this.ready[target]) this.outputGone(target)
+      for (const target of Object.keys(this.ready)) if (!this.native.has(target) && this.ready[target]) this.outputGone(target)
       setTimeout(() => this.connectWeb(), 2000)
     }
     this.ws = ws
@@ -158,7 +172,7 @@ class VideoBridge {
 
   private outputGone(target: VideoTarget) {
     this.ready[target] = false
-    if (target === 'window') this.windowScreen = null
+    delete this.windowScreens[target]
     // output window closed / OBS source hidden: the show goes on here and is shown
     // again, at its current position, when the output comes back
     ;[...this.linked.values()].filter((p) => p.target === target).forEach((p) => p.remoteLost())
@@ -180,7 +194,11 @@ class VideoBridge {
         this.outputGone(m.target)
         break
       case 'screen':
-        this.windowScreen = m.screen
+        this.windowScreens[m.target] = m.screen
+        this.changed()
+        break
+      case 'ndi':
+        this.ndi[m.target] = { receivers: m.receivers, error: m.error }
         this.changed()
         break
       case 'key':
@@ -212,10 +230,11 @@ class VideoBridge {
     // messages often carry Vue reactive proxies (cue.slices, text style, …), which
     // BroadcastChannel cannot structured-clone → send plain JSON data instead
     const json = JSON.stringify(m)
-    const forWindow = !('target' in m) || m.target === 'window'
+    const targeted = 'target' in m
+    const native = !targeted || this.native.has(m.target)
     if (this.ch) this.ch.postMessage(JSON.parse(json))
-    else if (forWindow && m.t !== 'buses') tauriInvoke('video_post', { msg: JSON.parse(json) }).catch((e) => console.warn('video_post', e))
-    if (this.ws?.readyState === WebSocket.OPEN && !(forWindow && 'target' in m)) this.ws.send(json)
+    else if (native && m.t !== 'buses') tauriInvoke('video_post', { msg: JSON.parse(json) }).catch((e) => console.warn('video_post', e))
+    if (this.ws?.readyState === WebSocket.OPEN && !(native && targeted)) this.ws.send(json)
   }
 
   /** make sure the output for `target` is listening; resolves false on timeout */
@@ -246,9 +265,9 @@ class VideoBridge {
    * show the output window (Output menu) and let it announce itself: '' = a window,
    * else full screen on that screen; an open window just moves
    */
-  async openWindow(screen = '') {
+  async openWindow(target: VideoTarget = 'window', screen = '') {
     try {
-      await openOutputWindow(screen)
+      await openOutputWindow(target, screen)
     } catch (e) {
       console.warn('output window', e)
     }
@@ -256,8 +275,8 @@ class VideoBridge {
   }
 
   /** close (hide) the output window: the cues go on */
-  async closeWindow() {
-    if (isTauri) await tauriInvoke('video_hide').catch(() => {})
+  async closeWindow(target: VideoTarget = 'window') {
+    if (isTauri) await tauriInvoke('video_hide', { target }).catch(() => {})
   }
 
   /** monitors the output window can fill (none in the browser build) */
@@ -286,7 +305,7 @@ class VideoBridge {
 
   /** notice shown when a cue starts while its output is not there */
   waitingMessage(target: VideoTarget): string {
-    if (target === 'window') return t('err.outputWaiting')
+    if (this.native.has(target)) return t('err.outputWaitingNamed', { name: this.outputName(target) })
     return t('err.webWaiting', { name: this.outputName(target), url: this.webUrl(target) || this.webUrl(target, WEB_FALLBACK_PORT) })
   }
 }
@@ -525,7 +544,7 @@ export class VideoProxy implements Handle, LinkedOutput {
    */
   private clockRef(): { id: number; offset: number } | undefined {
     const id = this.companion?.clockId
-    if (this.target !== 'window' || !isTauri || id === undefined) return undefined
+    if (!videoBridge().isNative(this.target) || !isTauri || id === undefined) return undefined
     return { id, offset: this.companionBase - this.elapsedBase }
   }
 

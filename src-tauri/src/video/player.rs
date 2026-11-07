@@ -1,6 +1,6 @@
-//! The output window: a plain Win32 window on its own thread, drawn with Direct3D at the
-//! monitor's refresh rate. Layers (videos, held last frames, texts) follow the same rules
-//! as the web output page (src/output/main.ts).
+//! One video bus: a thread drawing its layers (videos, held last frames, texts, same rules
+//! as the web output page, src/output/main.ts) either into a plain Win32 window at the
+//! monitor's refresh rate, or offscreen into an NDI source at its own frame rate.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -21,25 +21,40 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::decode::{Cmd, Decoder, Frame, Item};
 use super::gpu::{Gpu, Rect, Source, VideoTex};
 use super::text::{parse_color, TextImage, TextRenderer, TextSpec};
-use super::{ClockRef, Fade, Fit, FromOutput, Msg, Opts, Screen, TextStyle, ToOutput, TARGET};
+use super::ndi;
+use super::{ClockRef, Fade, Fit, FromOutput, Msg, Opts, Screen, TextStyle, ToOutput};
 use crate::audio::mixer::{VoiceShared, ST_ENDED, ST_PLAYING};
 
 type Emit = Box<dyn Fn(FromOutput) + Send>;
 type ClockFn = Box<dyn Fn(u32) -> Option<Arc<VoiceShared>> + Send>;
 
-pub fn start(emit: Emit, clock: ClockFn) -> Option<Sender<Msg>> {
+/// what a video bus draws into
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+  Window,
+  Ndi { width: u32, height: u32, fps: u32 },
+}
+
+/// start the thread of a video bus; dropping the sender ends it
+pub fn start(kind: Kind, id: String, name: String, emit: Emit, clock: ClockFn) -> Option<Sender<Msg>> {
   let (tx, rx) = mpsc::channel();
   let (ok_tx, ok_rx) = mpsc::channel();
   thread::Builder::new()
-    .name("cuerider-video".into())
-    .spawn(move || match Window::create() {
-      Ok(win) => {
-        let _ = ok_tx.send(true);
-        Player::new(win, emit, clock).run(rx);
-      }
-      Err(e) => {
-        log::error!("video output window: {e}");
-        let _ = ok_tx.send(false);
+    .name(format!("cuerider-video-{id}"))
+    .spawn(move || {
+      let player = match kind {
+        Kind::Window => Window::create(&name).map(|win| Player::new(Some(win), None, id, name, emit, clock)),
+        Kind::Ndi { width, height, fps } => Ok(Player::new(None, Some(NdiOut::new(width, height, fps)), id, name, emit, clock)),
+      };
+      match player {
+        Ok(p) => {
+          let _ = ok_tx.send(true);
+          p.run(rx);
+        }
+        Err(e) => {
+          log::error!("video output window: {e}");
+          let _ = ok_tx.send(false);
+        }
       }
     })
     .ok()?;
@@ -604,7 +619,7 @@ struct Window {
 }
 
 impl Window {
-  fn create() -> windows::core::Result<Window> {
+  fn create(name: &str) -> windows::core::Result<Window> {
     unsafe {
       let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
       let instance = GetModuleHandleW(None)?;
@@ -627,7 +642,7 @@ impl Window {
       let hwnd = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("CueRiderOutput"),
-        w!("CueRider — Output"),
+        &windows::core::HSTRING::from(format!("CueRider — {name}")),
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -801,10 +816,47 @@ fn down(vk: u16) -> bool {
   unsafe { GetKeyState(vk as i32) < 0 }
 }
 
+// ------------------------------------------------------------------ NDI
+
+/// an NDI bus: the picture drawn offscreen at a fixed size, sent at its frame rate
+struct NdiOut {
+  sender: Option<ndi::Sender>,
+  /// why there is no sender (no runtime…)
+  error: Option<String>,
+  width: u32,
+  height: u32,
+  fps: u32,
+  frame: Vec<u8>,
+  receivers: i32,
+  checked: Instant,
+}
+
+impl NdiOut {
+  fn new(width: u32, height: u32, fps: u32) -> NdiOut {
+    NdiOut { sender: None, error: None, width: width.clamp(16, 7680), height: height.clamp(16, 4320), fps: fps.clamp(1, 120), frame: Vec::new(), receivers: -1, checked: Instant::now() }
+  }
+
+  fn open(&mut self, name: &str) {
+    self.sender = None;
+    match ndi::Sender::new(&format!("CueRider {name}"), self.width, self.height, self.fps) {
+      Ok(s) => {
+        self.sender = Some(s);
+        self.error = None;
+      }
+      Err(e) => self.error = Some(e),
+    }
+    self.receivers = -1;
+  }
+}
+
 // ------------------------------------------------------------------ player
 
 struct Player {
-  win: Window,
+  /// the bus id (cue target) and its name
+  id: String,
+  name: String,
+  win: Option<Window>,
+  ndi: Option<NdiOut>,
   gpu: Option<Gpu>,
   texts_r: Option<TextRenderer>,
   emit: Emit,
@@ -821,11 +873,35 @@ struct Player {
 }
 
 impl Player {
-  fn new(win: Window, emit: Emit, clock: ClockFn) -> Player {
-    let (w, h) = win.client_size();
-    let gpu = Gpu::new(win.hwnd, w, h).map_err(|e| log::error!("video output: Direct3D: {e}")).ok();
+  fn new(win: Option<Window>, mut ndi: Option<NdiOut>, id: String, name: String, emit: Emit, clock: ClockFn) -> Player {
+    let gpu = match (&win, &ndi) {
+      (Some(win), _) => {
+        let (w, h) = win.client_size();
+        Gpu::new(win.hwnd, w, h)
+      }
+      (None, Some(n)) => Gpu::offscreen(n.width, n.height),
+      (None, None) => Err(windows::core::Error::empty()),
+    }
+    .map_err(|e| log::error!("video output: Direct3D: {e}"))
+    .ok();
     let texts_r = gpu.as_ref().and_then(|g| TextRenderer::new(&g.device).map_err(|e| log::error!("video output: Direct2D: {e}")).ok());
-    Player { win, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0 }
+    if let Some(n) = ndi.as_mut() {
+      n.open(&name);
+    }
+    let p = Player { id, name, win, ndi, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0 };
+    p.report_ndi();
+    // an NDI source is there as soon as it exists
+    p.announce();
+    p
+  }
+
+  fn target(&self) -> String {
+    self.id.clone()
+  }
+
+  /// a window shown, or an NDI source (always on)
+  fn visible(&self) -> bool {
+    self.win.as_ref().is_none_or(|w| w.visible)
   }
 
   fn next_z(&mut self) -> u64 {
@@ -838,8 +914,15 @@ impl Player {
   }
 
   fn announce(&self) {
-    if self.win.visible {
-      (self.emit)(FromOutput::Ready { target: TARGET, playing: self.playing() });
+    if self.visible() {
+      (self.emit)(FromOutput::Ready { target: self.target(), playing: self.playing() });
+    }
+  }
+
+  /// receivers / problem of an NDI source, for the UI
+  fn report_ndi(&self) {
+    if let Some(n) = &self.ndi {
+      (self.emit)(FromOutput::Ndi { target: self.target(), receivers: n.receivers.max(0), error: n.error.clone() });
     }
   }
 
@@ -859,19 +942,54 @@ impl Player {
         match rx.try_recv() {
           Ok(m) => self.message(m),
           Err(TryRecvError::Empty) => break,
-          Err(TryRecvError::Disconnected) => return,
+          Err(TryRecvError::Disconnected) => {
+            // the bus was removed
+            if self.visible() {
+              (self.emit)(FromOutput::Closed { target: self.target() });
+            }
+            return;
+          }
         }
       }
       let now = Instant::now();
       self.tick(now);
-      let drawn = self.win.visible && !self.win.minimized() && self.draw(now);
+      if self.ndi.is_some() {
+        self.send_ndi(now);
+        continue;
+      }
+      let shown = self.win.as_ref().is_some_and(|w| w.visible && !w.minimized());
+      let drawn = shown && self.draw(now, [0.0, 0.0, 0.0, 1.0]) && self.gpu.as_ref().is_some_and(|g| g.present());
       if !drawn {
         thread::sleep(Duration::from_millis(8));
       }
     }
   }
 
+  /// one NDI frame: drawn with a transparent background, read back, sent (the SDK waits
+  /// for its slot, which paces the loop at the source's frame rate)
+  fn send_ndi(&mut self, now: Instant) {
+    let mut frame = std::mem::take(&mut self.ndi.as_mut().unwrap().frame);
+    let ok = self.draw(now, [0.0, 0.0, 0.0, 0.0]) && self.gpu.as_ref().is_some_and(|g| g.read(&mut frame));
+    let n = self.ndi.as_mut().unwrap();
+    match (&n.sender, ok) {
+      (Some(s), true) => s.send(&frame),
+      _ => thread::sleep(Duration::from_secs_f64(1.0 / n.fps as f64)),
+    }
+    n.frame = frame;
+    if now.saturating_duration_since(n.checked) >= Duration::from_millis(500) {
+      n.checked = now;
+      let r = n.sender.as_ref().map(|s| s.receivers()).unwrap_or(0);
+      if r != n.receivers {
+        n.receivers = r;
+        self.report_ndi();
+      }
+    }
+  }
+
   fn window_event(&mut self, e: WinEvent) {
+    if self.win.is_none() {
+      return;
+    }
     match e {
       WinEvent::Resize(w, h) => {
         if let Some(g) = self.gpu.as_mut() {
@@ -904,9 +1022,10 @@ impl Player {
       }
       WinEvent::Displays => {
         // a monitor came or went: fit the full screen again
-        if let Some(id) = self.win.fullscreen.clone() {
-          self.win.fullscreen = None;
-          self.win.set_screen(Some(&id));
+        let win = self.win.as_mut().unwrap();
+        if let Some(id) = win.fullscreen.clone() {
+          win.fullscreen = None;
+          win.set_screen(Some(&id));
           self.report_screen();
         }
       }
@@ -915,30 +1034,32 @@ impl Player {
 
   /// closing only hides it; the cues go on and show up again when it is reopened
   fn close(&mut self) {
-    if !self.win.visible {
+    let Some(win) = self.win.as_mut() else { return };
+    if !win.visible {
       return;
     }
+    win.hide();
     self.layers.clear();
     self.retiring.clear();
     self.held.clear();
     self.texts.clear();
     self.ident = None;
-    self.win.hide();
-    (self.emit)(FromOutput::Closed { target: TARGET });
+    (self.emit)(FromOutput::Closed { target: self.target() });
   }
 
   /// tell the UI where the window is: '' = a window, else the screen it fills
   fn report_screen(&self) {
-    if self.win.visible {
-      (self.emit)(FromOutput::Screen { target: TARGET, screen: self.win.fullscreen.clone().unwrap_or_default() });
+    if let Some(win) = self.win.as_ref().filter(|w| w.visible) {
+      (self.emit)(FromOutput::Screen { target: self.target(), screen: win.fullscreen.clone().unwrap_or_default() });
     }
   }
 
   fn toggle_fullscreen(&mut self) {
-    if self.win.fullscreen.is_some() {
-      self.win.set_screen(None);
+    let Some(win) = self.win.as_mut() else { return };
+    if win.fullscreen.is_some() {
+      win.set_screen(None);
     } else {
-      self.win.set_screen(Some(""));
+      win.set_screen(Some(""));
     }
     self.report_screen();
   }
@@ -947,32 +1068,46 @@ impl Player {
     match m {
       Msg::Show(screen) => {
         self.screen = screen;
-        self.win.show();
-        self.apply_screen();
+        if let Some(win) = self.win.as_mut() {
+          win.show();
+          self.apply_screen();
+        }
         self.announce();
         self.report_screen();
       }
       Msg::Screen(screen) => {
         self.screen = screen;
-        if self.win.visible {
+        if self.win.as_ref().is_some_and(|w| w.visible) {
           self.apply_screen();
           self.report_screen();
         }
       }
       Msg::Hide => self.close(),
+      Msg::Rename(name) => {
+        self.name = name;
+        if let Some(win) = &self.win {
+          unsafe {
+            let _ = SetWindowTextW(win.hwnd, &windows::core::HSTRING::from(format!("CueRider — {}", self.name)));
+          }
+        }
+        let name = self.name.clone();
+        if let Some(n) = self.ndi.as_mut() {
+          n.open(&name);
+        }
+        self.report_ndi();
+      }
       Msg::Post(p) => self.post(p),
     }
   }
 
   fn apply_screen(&mut self) {
-    if self.screen.is_empty() {
-      self.win.set_screen(None);
-    } else if monitor_by_id(&self.screen).is_some() {
-      let id = self.screen.clone();
-      self.win.set_screen(Some(&id));
+    let screen = self.screen.clone();
+    let Some(win) = self.win.as_mut() else { return };
+    if screen.is_empty() || monitor_by_id(&screen).is_none() {
+      // a window ('' or a monitor no longer connected)
+      win.set_screen(None);
     } else {
-      // that monitor is not connected: a window on this one
-      self.win.set_screen(None);
+      win.set_screen(Some(&screen));
     }
   }
 
@@ -983,9 +1118,12 @@ impl Player {
   fn post(&mut self, m: ToOutput) {
     let now = Instant::now();
     match m {
-      ToOutput::Ping => self.announce(),
+      ToOutput::Ping => {
+        self.announce();
+        self.report_ndi();
+      }
       ToOutput::Play { iid, file, opts, fit, hold_last_frame, opacity, clock } => {
-        if !self.win.visible {
+        if !self.visible() {
           return;
         }
         if let Some(i) = self.layers.iter().position(|l| l.iid == iid) {
@@ -1008,7 +1146,7 @@ impl Player {
               self.finish(i);
             }
           }
-          None => (self.emit)(FromOutput::Ended { target: TARGET, iid }),
+          None => (self.emit)(FromOutput::Ended { target: self.target(), iid }),
         }
       }
       ToOutput::FadeSpec { iid, spec } => {
@@ -1060,7 +1198,7 @@ impl Player {
         self.held.clear();
       }
       ToOutput::Identify { text, names } => {
-        let name = names.get(TARGET).cloned().unwrap_or_else(|| "Output window".into());
+        let name = names.get(&self.id).cloned().unwrap_or_else(|| self.name.clone());
         let style = TextStyle {
           font: "Segoe UI".into(),
           size: 0.0,
@@ -1080,7 +1218,7 @@ impl Player {
   /// a layer is done: tell the UI; its last frame may stay (hold)
   fn finish(&mut self, i: usize) {
     let l = self.layers.remove(i);
-    (self.emit)(FromOutput::Ended { target: TARGET, iid: l.iid.clone() });
+    (self.emit)(FromOutput::Ended { target: self.target(), iid: l.iid.clone() });
     self.retiring.retain(|r| r.iid != l.iid);
     if l.hold && !l.explicit_stop && l.tex.is_some() {
       self.held.clear();
@@ -1112,12 +1250,12 @@ impl Player {
             self.held.clear();
             self.retiring.retain(|r| r.iid != iid);
           }
-          Event::Status(elapsed, duration) => (self.emit)(FromOutput::Status { target: TARGET, iid: iid.clone(), elapsed, duration }),
-          Event::SliceEnd => (self.emit)(FromOutput::SliceEnd { target: TARGET, iid: iid.clone() }),
+          Event::Status(elapsed, duration) => (self.emit)(FromOutput::Status { target: self.target(), iid: iid.clone(), elapsed, duration }),
+          Event::SliceEnd => (self.emit)(FromOutput::SliceEnd { target: self.target(), iid: iid.clone() }),
           Event::Error(message) => {
             self.retiring.retain(|r| r.iid != iid);
             self.layers[i].explicit_stop = true;
-            (self.emit)(FromOutput::Error { target: TARGET, iid: iid.clone(), message });
+            (self.emit)(FromOutput::Error { target: self.target(), iid: iid.clone(), message });
           }
           Event::Finished => finished = true,
         }
@@ -1135,10 +1273,10 @@ impl Player {
     }
   }
 
-  /// one frame; false if nothing was shown (hidden / covered window)
-  fn draw(&mut self, now: Instant) -> bool {
+  /// draw one frame (on `clear`); false without a device
+  fn draw(&mut self, now: Instant, clear: [f32; 4]) -> bool {
     let (Some(gpu), Some(texts_r)) = (self.gpu.as_ref(), self.texts_r.as_ref()) else { return false };
-    gpu.begin();
+    gpu.begin(clear);
     enum Item {
       Video(usize, u8),
       Text(usize),
@@ -1164,7 +1302,7 @@ impl Player {
       layer.style.size = (gpu.w as f64 * 0.08) * 1080.0 / gpu.h as f64;
       layer.draw(gpu, texts_r, now);
     }
-    gpu.present()
+    true
   }
 }
 
@@ -1220,7 +1358,7 @@ mod tests {
     assert!(made, "ffmpeg");
     let events: Arc<Mutex<Vec<FromOutput>>> = Arc::default();
     let ev = events.clone();
-    let tx = start(Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(|_| None)).expect("window");
+    let tx = start(Kind::Window, "window".into(), "Test".into(), Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(|_| None)).expect("window");
     tx.send(Msg::Show(String::new())).unwrap();
     let play = format!(
       r#"{{"t":"play","target":"window","iid":"v1","file":{},"opts":{{"startAt":0,"endAt":0,"fadeIn":0,"fadeOut":0,"playCount":1}},"fit":"contain","holdLastFrame":true,"opacity":1}}"#,
@@ -1271,7 +1409,7 @@ mod tests {
     let v = voice.clone();
     let events: Arc<Mutex<Vec<FromOutput>>> = Arc::default();
     let ev = events.clone();
-    let tx = start(Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(move |id| (id == 7).then(|| v.clone()))).expect("window");
+    let tx = start(Kind::Window, "window".into(), "Test".into(), Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(move |id| (id == 7).then(|| v.clone()))).expect("window");
     tx.send(Msg::Show(String::new())).unwrap();
     let play = format!(
       r#"{{"t":"play","target":"window","iid":"v1","file":{},"opts":{{"startAt":0,"endAt":0,"fadeIn":0,"fadeOut":0,"playCount":1,"offset":1}},"fit":"contain","holdLastFrame":false,"opacity":1,"clock":{{"id":7,"offset":0}}}}"#,
@@ -1303,5 +1441,46 @@ mod tests {
     let ev = events.lock().unwrap();
     assert!(ev.iter().any(|e| matches!(e, FromOutput::Ended { .. })), "{ev:?}");
     assert!(!ev.iter().any(|e| matches!(e, FromOutput::Error { .. })), "{ev:?}");
+  }
+}
+
+#[cfg(test)]
+mod ndi_tests {
+  use super::*;
+  use std::sync::Mutex;
+
+  /// an NDI bus is on the network: black-transparent when idle, the video when playing.
+  /// Needs the NDI runtime and ffmpeg: `cargo test -- --ignored sends_ndi`
+  #[test]
+  #[ignore]
+  fn sends_ndi() {
+    let file = std::env::temp_dir().join("cuerider-ndi-test.mp4");
+    let made = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x180:r=25:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+      .arg(&file)
+      .status()
+      .is_ok_and(|s| s.success());
+    assert!(made, "ffmpeg");
+    let events: Arc<Mutex<Vec<FromOutput>>> = Arc::default();
+    let ev = events.clone();
+    let name = format!("Test {}", std::process::id());
+    let tx = start(Kind::Ndi { width: 640, height: 360, fps: 25 }, "n1".into(), name.clone(), Box::new(move |m| ev.lock().unwrap().push(m)), Box::new(|_| None)).expect("ndi bus");
+    let (w, h, idle) = ndi::receiver::grab(&name, Duration::from_secs(10)).expect("source on the network");
+    assert_eq!((w, h), (640, 360));
+    assert!(idle.chunks(4).all(|p| p[3] == 0), "idle frame not transparent");
+    let play = format!(
+      r#"{{"t":"play","target":"n1","iid":"v1","file":{},"opts":{{"startAt":0,"endAt":0,"fadeIn":0,"fadeOut":0,"playCount":1}},"fit":"fill","holdLastFrame":false,"opacity":1}}"#,
+      serde_json::to_string(&file.to_string_lossy()).unwrap()
+    );
+    tx.send(Msg::Post(serde_json::from_str(&play).unwrap())).unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    let (_, _, px) = ndi::receiver::grab(&name, Duration::from_secs(5)).expect("frame");
+    let mid = ((180 * 640 + 320) * 4) as usize;
+    let (b, g, r, a) = (px[mid], px[mid + 1], px[mid + 2], px[mid + 3]);
+    assert!(r > 200 && g < 60 && b < 60 && a == 255, "centre pixel {:?}", (b, g, r, a));
+    let ev = events.lock().unwrap();
+    assert!(ev.iter().any(|e| matches!(e, FromOutput::Ready { target, .. } if target == "n1")));
+    assert!(ev.iter().any(|e| matches!(e, FromOutput::Ndi { error: None, .. })), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, FromOutput::Status { .. })));
   }
 }

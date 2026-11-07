@@ -13,7 +13,7 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, isWebTarget, type BusId, type MidiTrigger, type NativeRouting } from '../types'
+import { CART_BUS, FIXED_BUSES, isWebTarget, NDI_RATES, NDI_SIZES, type BusId, type MidiTrigger, type NativeRouting, type NdiOutput } from '../types'
 import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
@@ -156,6 +156,28 @@ function describe(tr: MidiTrigger) {
   return tr.enabled ? describeMidi(tr) : '—'
 }
 
+/** NDI: '' = runtime there, else what is missing */
+const ndiRuntime = ref('')
+if (isTauri)
+  tauriInvoke<string>('video_ndi_runtime')
+    .then((e) => (ndiRuntime.value = e))
+    .catch(() => {})
+function setNdiSize(o: NdiOutput, v: string) {
+  const [w, h] = v.split('x').map(Number)
+  o.width = w
+  o.height = h
+}
+function ndiState(id: string) {
+  void outputsTick.value
+  return bridge.ndi[id]
+}
+function ndiLabel(id: string): string {
+  const st = ndiState(id)
+  if (!st) return ''
+  if (st.error) return st.error
+  return st.receivers ? t('outputMenu.receivers', { n: st.receivers }) : t('outputMenu.noReceivers')
+}
+
 /** the graphics card hardware decoding uses ('' = none) */
 const gpu = ref<string | null>(null)
 if (isTauri)
@@ -164,8 +186,8 @@ if (isTauri)
     .catch(() => (gpu.value = ''))
 
 function identify() {
-  const names: Record<string, string> = { window: show.targetName('window') }
-  for (const o of s.value.webOutputs) names[o.id] = show.targetName(o.id)
+  const names: Record<string, string> = {}
+  for (const o of show.videoOutputs) names[o.id] = o.name
   bridge.post({ t: 'identify', text: show.show.name, names })
 }
 
@@ -434,8 +456,7 @@ function onToggle(sec: Section, e: Event) {
             <label>{{ t('settings.videoTarget') }}</label>
             <div class="col">
               <select v-model="s.videoTarget">
-                <option value="window">{{ t('insp.targetWindow') }}</option>
-                <option v-for="o in show.show.settings.webOutputs" :key="o.id" :value="o.id">{{ show.targetName(o.id) }}</option>
+                <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
               </select>
               <span class="muted small">{{ t('settings.videoTargetHint') }}</span>
             </div>
@@ -445,15 +466,43 @@ function onToggle(sec: Section, e: Event) {
             <div class="col">
               <BusSelect
                 v-model="s.videoBus"
-                :auto-label="isWebTarget(s.videoTarget) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-                :embed-label="isWebTarget(s.videoTarget) ? t('insp.outputEmbed') : undefined"
+                :auto-label="isWebTarget(s.videoTarget, s) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+                :embed-label="isWebTarget(s.videoTarget, s) ? t('insp.outputEmbed') : undefined"
               />
               <span class="muted small">{{ t('settings.videoBusHint') }}</span>
             </div>
           </div>
           <div class="field wide">
-            <label>{{ t('settings.webOutputs') }}</label>
+            <label>{{ t('settings.videoBuses') }}</label>
             <div class="col">
+              <!-- output windows (drawn by the app) -->
+              <div class="bus-kind">{{ t('settings.windowOutputs') }}</div>
+              <div v-for="(o, i) in s.windowOutputs" :key="o.id" class="web-out">
+                <input v-model="o.name" class="web-name" :placeholder="i === 0 ? t('insp.targetWindow') : t('out.windowN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
+                <span class="muted small">{{ t('settings.windowHint') }}</span>
+                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <!-- NDI sources (drawn by the app, sent on the network) -->
+              <div v-if="isTauri || s.ndiOutputs.length" class="bus-kind">{{ t('settings.ndiOutputs') }}</div>
+              <span v-if="ndiRuntime" class="warn small">{{ ndiRuntime }}</span>
+              <div v-for="(o, i) in s.ndiOutputs" :key="o.id" class="web-out">
+                <input v-model="o.name" class="web-name" :placeholder="t('out.ndiN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
+                <select :value="`${o.width}x${o.height}`" :aria-label="t('settings.ndiSize')" @change="setNdiSize(o, ($event.target as HTMLSelectElement).value)">
+                  <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
+                </select>
+                <select v-model.number="o.fps" :aria-label="t('settings.ndiFps')">
+                  <option v-for="f in NDI_RATES" :key="f" :value="f">{{ f === 29 ? '29.97' : f === 59 ? '59.94' : f }} fps</option>
+                </select>
+                <span class="dot" :class="{ on: !!ndiState(o.id)?.receivers }"></span>
+                <span class="small" :class="ndiState(o.id)?.receivers ? 'ok' : 'muted'">{{ ndiLabel(o.id) }}</span>
+                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <!-- web outputs (pages for OBS, other screens or PCs) -->
+              <div class="bus-kind">{{ t('settings.webOutputs') }}</div>
               <div v-for="(o, i) in s.webOutputs" :key="o.id" class="web-out">
                 <input v-model="o.name" class="web-name" :placeholder="t('webOut.default', { n: i + 1 })" :aria-label="t('settings.webOutputName')" />
                 <template v-if="webUrl(o.id)">
@@ -462,15 +511,18 @@ function onToggle(sec: Section, e: Event) {
                   <span class="dot" :class="{ on: webConnected(o.id) }"></span>
                   <span class="small" :class="webConnected(o.id) ? 'ok' : 'muted'">{{ webConnected(o.id) ? t('settings.connected') : t('settings.notConnected') }}</span>
                 </template>
-                <button type="button" class="icon remove" :title="t('settings.removeWebOutput')" :aria-label="t('settings.removeWebOutput')" @click="show.removeWebOutput(o.id)">
+                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeWebOutput')" :aria-label="t('settings.removeWebOutput')" @click="show.removeVideoOutput(o.id)">
                   <Trash2 :size="14" />
                 </button>
               </div>
               <div class="row">
+                <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addWindowOutput()"><Plus :size="13" /> {{ t('settings.addWindow') }}</button>
+                <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addNdiOutput()"><Plus :size="13" /> {{ t('settings.addNdi') }}</button>
                 <button type="button" class="small-btn add-web" @click="show.addWebOutput()"><Plus :size="13" /> {{ t('settings.addWebOutput') }}</button>
                 <span v-if="!webUrl(s.webOutputs[0]?.id ?? 'x') && !isTauri" class="muted small">{{ t('settings.desktopOnly') }}</span>
               </div>
               <span class="muted small">{{ t('settings.webHint') }}</span>
+              <span v-if="isTauri" class="muted small">{{ t('settings.ndiHint') }}</span>
             </div>
           </div>
           <div v-if="isTauri" class="field">
@@ -687,6 +739,19 @@ details > :not(summary) {
 }
 .add-web {
   gap: 6px;
+}
+.bus-kind {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  margin-top: 6px;
+}
+.bus-kind:first-child {
+  margin-top: 0;
+}
+.warn {
+  color: var(--warn);
 }
 .add-bus {
   margin-top: 10px;
