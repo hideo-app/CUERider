@@ -103,6 +103,9 @@ pub struct Fade {
   pub rate: Option<f64>,
   /// position, scale, rotation, crop
   pub geometry: Option<geometry::GeoFade>,
+  /// the Fade cue's curve: "scurve", "linear", "parametric" (none: the usual shape)
+  pub curve: Option<String>,
+  pub intensity: Option<f64>,
   pub stop_when_done: bool,
 }
 

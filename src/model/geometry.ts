@@ -29,6 +29,8 @@ export interface GeoFade {
   scaleY?: number
   rotation?: number
   crop?: Crop
+  /** changes at once */
+  layer?: number
 }
 
 export const NO_CROP: Crop = { l: 0, r: 0, t: 0, b: 0 }
@@ -95,5 +97,12 @@ export function fadeGeometry(cur: Geometry, f: GeoFade, relative: boolean): Geom
   if (f.scaleY !== undefined) g.scaleY = relative ? (g.scaleY ?? g.scale) * f.scaleY : f.scaleY
   if (f.rotation !== undefined) g.rotation = add(g.rotation, f.rotation)
   if (f.crop) g.crop = { l: add(g.crop.l, f.crop.l), r: add(g.crop.r, f.crop.r), t: add(g.crop.t, f.crop.t), b: add(g.crop.b, f.crop.b) }
-  return { ...geometryOf(cleanGeometry(g) ?? DEFAULT_GEOMETRY), layer: cur.layer ?? 0 }
+  const layer = f.layer !== undefined ? Math.max(0, Math.min(99, Math.round(f.layer))) : (cur.layer ?? 0)
+  return { ...geometryOf(cleanGeometry({ ...g, layer: 0 }) ?? DEFAULT_GEOMETRY), layer }
+}
+
+/** a geometry as a fade that sets all of it (an edit while the cue is on air) */
+export function setAll(g: Geometry | undefined): GeoFade {
+  const v = geometryOf(g)
+  return { x: v.x, y: v.y, scale: v.scale, scaleY: v.scaleY ?? v.scale, rotation: v.rotation, crop: { ...v.crop }, layer: v.layer }
 }

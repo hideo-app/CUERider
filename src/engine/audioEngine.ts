@@ -99,6 +99,16 @@ export class AudioBus {
     this.fx.set(list)
   }
 
+  /** a Fade cue on the bus's effects */
+  fadeFx(list: { slot: string; param: string; value: number }[], seconds: number, curve: string, intensity: number) {
+    this.fx.fade(list, seconds, curve, intensity)
+  }
+
+  /** gain reduction per effect since the last read (meters) */
+  fxGr(): number[] {
+    return this.fx.takeGr()
+  }
+
   setVolume(db: number) {
     const now = this.ctx.currentTime
     this.gain.gain.cancelScheduledValues(now)

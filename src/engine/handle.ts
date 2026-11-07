@@ -20,6 +20,8 @@ export interface Handle {
   duck?(gain: number, seconds: number): void
   /** optional: the cue's effects changed while it plays (Web Audio voices) */
   setEffects?(list: FxSlot[] | undefined): void
+  /** optional: gain reduction per effect since the last read (Web Audio voices) */
+  fxGr?(): number[]
   /** native engine voice id: a video picture on the output window follows its clock */
   readonly clockId?: number
   /** current values, for "relative" fades and "set from target" */
@@ -44,7 +46,7 @@ export interface FadeSpec {
   /** crosspoints and output levels to fade to (dB) */
   matrix?: { matrix: (number | null)[][]; outLevels: number[] }
   /** effect parameters to fade (the target's slots by id) */
-  fx?: { slot: string; param: string; value: number }[]
+  fx?: { slot: string; param: string; value: number; owner?: string }[]
   /** picture position, scale, rotation, crop (relative: added, scale multiplied) */
   geometry?: GeoFade
   stopWhenDone: boolean

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { gainCurve, shape } from './curves'
+import { cssEasing, gainCurve, shape } from './curves'
+import { fadeGeometry, geometryOf, setAll } from '../model/geometry'
 
 describe('fade curves', () => {
   it('start and end exactly at the requested values', () => {
@@ -22,5 +23,20 @@ describe('fade curves', () => {
   it('linear is a straight line', () => {
     const c = gainCurve(0, 1, 'linear', 0.5, 5)
     expect(Array.from(c)).toEqual([0, 0.25, 0.5, 0.75, 1])
+  })
+})
+
+describe('picture fades', () => {
+  it('a linear curve stays linear; others become an easing', () => {
+    expect(cssEasing('linear')).toBe('linear')
+    expect(cssEasing(undefined)).toBe('linear')
+    // no CSS in the test runner: the closest built-in easing
+    expect(cssEasing('scurve')).toBe('ease-in-out')
+  })
+
+  it('an edit on air sets every part, the layer at once', () => {
+    const g = geometryOf({ x: 10, y: -5, scale: 0.5, rotation: 30, crop: { l: 5, r: 0, t: 0, b: 0 }, layer: 4 })
+    const back = fadeGeometry(geometryOf(undefined), setAll(g), false)
+    expect(back).toEqual({ ...g, scaleY: 0.5 })
   })
 })

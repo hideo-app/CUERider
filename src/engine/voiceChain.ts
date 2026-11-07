@@ -100,6 +100,11 @@ export class VoiceChain {
     this.fx.set(list)
   }
 
+  /** gain reduction per effect since the last read */
+  fxGr(): number[] {
+    return this.fx.takeGr()
+  }
+
   duck(gain: number, seconds: number) {
     const now = this.ctx.currentTime
     const g = this.duckNode.gain

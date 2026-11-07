@@ -16,6 +16,7 @@ import { ensurePlatformReady, mediaUrl } from '../platform'
 import './output.css'
 import { startBusAudio } from './busAudio'
 import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
+import { cssEasing } from '../engine/curves'
 
 const params = new URLSearchParams(location.search)
 const wsPort = params.get('ws')
@@ -56,11 +57,13 @@ function handle(m: ToOutput) {
     case 'fadeSpec': {
       const box = texts.get(m.iid)
       if (box) {
-        if (m.spec.opacity !== undefined) setOpacity(box, m.spec.opacity, m.spec.duration)
+        const easing = m.spec.curve ? cssEasing(m.spec.curve, m.spec.intensity) : 'ease'
+        if (m.spec.opacity !== undefined) setOpacity(box, m.spec.opacity, m.spec.duration, m.spec.curve ? cssEasing(m.spec.curve, m.spec.intensity, m.spec.opacity > Number(box.style.opacity || 0)) : 'ease')
         if (m.spec.geometry) {
           const g = fadeGeometry(textGeo.get(m.iid) ?? geometryOf(undefined), m.spec.geometry, m.spec.relative)
+          if (g.layer !== textGeo.get(m.iid)?.layer) box.style.zIndex = zOf(g)
           textGeo.set(m.iid, g)
-          applyGeometry(box, g, m.spec.duration, 'ease', false)
+          applyGeometry(box, g, m.spec.duration, easing, false)
         }
         break
       }
@@ -68,8 +71,10 @@ function handle(m: ToOutput) {
       if (!l) break
       l.voice.fade(m.spec)
       if (m.spec.geometry) {
+        const before = l.geo.layer
         l.geo = fadeGeometry(l.geo, m.spec.geometry, m.spec.relative)
-        applyGeometry(l.el, l.geo, m.spec.duration, 'linear', true)
+        if (l.geo.layer !== before) l.el.style.zIndex = zOf(l.geo)
+        applyGeometry(l.el, l.geo, m.spec.duration, cssEasing(m.spec.curve, m.spec.intensity), true)
       }
       break
     }
@@ -265,8 +270,8 @@ addEventListener('resize', () => layers.forEach((l) => applyGeometry(l.el, l.geo
 const texts = new Map<string, HTMLDivElement>()
 const textGeo = new Map<string, Geometry>()
 
-function setOpacity(el: HTMLElement, value: number, seconds: number) {
-  setTransition(el, ['opacity'], seconds, 'ease')
+function setOpacity(el: HTMLElement, value: number, seconds: number, easing = 'ease') {
+  setTransition(el, ['opacity'], seconds, easing)
   // next frame so the transition runs from the current value
   requestAnimationFrame(() => (el.style.opacity = String(value)))
 }
@@ -395,8 +400,8 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   const voice = new MediaVoice(out.ctx, out.master, el, { ...m.opts, url: resolveUrl(m.file) })
   voice.unloadOnEnd = !m.holdLastFrame
   voice.opacity = m.opacity ?? 1
-  voice.onOpacity = (value, seconds) => {
-    setTransition(el, ['opacity'], seconds, 'linear')
+  voice.onOpacity = (value, seconds, easing) => {
+    setTransition(el, ['opacity'], seconds, easing ?? 'linear')
     el.style.opacity = String(value)
   }
   const layer: Layer = { el, voice, explicitStop: false, geo }

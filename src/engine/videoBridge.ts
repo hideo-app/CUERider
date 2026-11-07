@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
+import { fadeGeometry, geometryOf, setAll, type Geometry } from '../model/geometry'
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
 import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
@@ -667,6 +667,13 @@ export class VideoProxy implements Handle, LinkedOutput {
     // the companion follows level / pan / rate / matrix; opacity is the video's alone
     if (this.companion && (spec.level !== undefined || spec.pan !== undefined || spec.rate !== undefined || spec.matrix))
       this.companion.fade?.({ ...spec, opacity: undefined, stopWhenDone: false })
+  }
+
+  /** the cue's geometry was edited while it plays: the output follows at once */
+  setGeometry(g: Geometry | undefined) {
+    if (this.finished) return
+    this.geometry = g ? geometryOf(g) : undefined
+    this.send({ t: 'fadeSpec', spec: { duration: 0, curve: 'linear', intensity: 0.5, relative: false, geometry: setAll(g), stopWhenDone: false } })
   }
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {

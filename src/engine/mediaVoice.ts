@@ -3,6 +3,7 @@ import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
 import { VoiceChain } from './voiceChain'
+import { cssEasing } from './curves'
 import type { CueRouting } from '../model/matrix'
 import type { FxSlot } from '../types'
 
@@ -58,7 +59,7 @@ export class MediaVoice implements Handle {
   onEnded?: () => void
   onError?: (msg: string) => void
   /** video output hook for opacity fades */
-  onOpacity?: (value: number, seconds: number) => void
+  onOpacity?: (value: number, seconds: number, easing?: string) => void
   /** when false the element keeps its source after ending (video "hold last frame") */
   unloadOnEnd = true
 
@@ -209,6 +210,10 @@ export class MediaVoice implements Handle {
     this.chain.setEffects(list)
   }
 
+  fxGr(): number[] {
+    return this.chain.fxGr()
+  }
+
   fade(spec: FadeSpec) {
     if (this.finished) return
     this.manualFade = true
@@ -220,8 +225,9 @@ export class MediaVoice implements Handle {
     }
     if (spec.opacity !== undefined) {
       const to = Math.max(0, Math.min(1, spec.relative ? this.opacity * spec.opacity : spec.opacity))
+      const easing = cssEasing(spec.curve, spec.intensity, to > this.opacity)
       this.opacity = to
-      this.onOpacity?.(to, spec.duration)
+      this.onOpacity?.(to, spec.duration, easing)
     }
     if (spec.stopWhenDone) this.chain.scheduleFinish(spec.duration, () => this.finish())
   }

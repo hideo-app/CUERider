@@ -511,6 +511,8 @@ export interface GeoFadeParams {
 /** one effect parameter a Fade cue moves: the target's slot (id), its parameter (built-in
  * key or CLAP id) and the value it goes to */
 export interface FxFadeTarget {
+  /** whose chain: none = the target cue's; "bus:<id>", "input:<id>" */
+  owner?: string
   slot: string
   param: string
   value: number

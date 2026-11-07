@@ -563,7 +563,7 @@ function onToggle(sec: Section, e: Event) {
             <span class="muted small bus-info">
               <span class="in-meter" role="meter" :aria-label="t('mic.level')" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(inputMeter(inp))"><span :style="{ width: inputMeter(inp) + '%' }"></span></span>
               <span class="mono">{{ inputStatus(inp) }}</span>
-              <button v-if="!inp.device.startsWith('virtual:daw-in:')" type="button" class="small-btn fx-btn" :class="{ has: inp.effects?.length }" @click="fxDialog = { owner: `input:${inp.id}`, target: inp, title: show.inputName(inp.id) }">
+              <button type="button" class="small-btn fx-btn" :class="{ has: inp.effects?.length }" @click="fxDialog = { owner: `input:${inp.id}`, target: inp, title: show.inputName(inp.id) }">
                 {{ t('fx.button', { n: inp.effects?.length ?? 0 }) }}
               </button>
             </span>

@@ -103,7 +103,7 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
       targets: (Array.isArray(e.targets) ? e.targets : [])
         .filter(isObj)
         .filter((x) => typeof x.slot === 'string' && typeof x.param === 'string' && typeof x.value === 'number' && Number.isFinite(x.value))
-        .map((x) => ({ slot: x.slot, param: x.param, value: x.value })),
+        .map((x) => ({ ...(typeof x.owner === 'string' && /^(bus|input):/.test(x.owner) ? { owner: x.owner } : {}), slot: x.slot, param: x.param, value: x.value })),
     }
   }
 

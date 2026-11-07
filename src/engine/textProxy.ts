@@ -6,7 +6,7 @@ import type { FadeSpec, Handle } from './handle'
 import { Timer } from './handle'
 import { videoBridge, type LinkedOutput } from './videoBridge'
 import type { TextCue } from '../types'
-import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
+import { fadeGeometry, geometryOf, setAll, type Geometry } from '../model/geometry'
 
 export class TextProxy implements Handle, LinkedOutput {
   readonly iid: string
@@ -116,6 +116,13 @@ export class TextProxy implements Handle, LinkedOutput {
       this.send({ t: 'fadeSpec', spec: { ...spec, opacity: spec.opacity !== undefined ? this.opacity : undefined, geometry, relative: false } })
     }
     if (spec.stopWhenDone) this.stop(spec.duration)
+  }
+
+  /** the cue's geometry was edited while it is shown: the output follows at once */
+  setGeometry(g: Geometry | undefined) {
+    if (this.finished) return
+    this.geometry = g ? geometryOf(g) : undefined
+    this.send({ t: 'fadeSpec', spec: { duration: 0, curve: 'linear', intensity: 0.5, relative: false, geometry: setAll(g), stopWhenDone: false } })
   }
 
   pause() {

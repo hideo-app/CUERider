@@ -11,8 +11,8 @@ import { InputVoice, isLocalPath, nativeAudio, NativeVoice, planOf,
  type LiveVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
 import { elapsedNow, parentsFirst, readLiveState, restartOffset, writeLiveState, type LiveKind, type SavedInstance } from '../engine/liveState'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
-import { TimerHandle, type Handle } from '../engine/handle'
-import { fxResend, fxSet, onFxEvent } from '../engine/effects'
+import { TimerHandle, type FadeSpec, type Handle } from '../engine/handle'
+import { fx as fxStore, fxResend, fxSet, onFxEvent } from '../engine/effects'
 import type { VoiceOptions } from '../engine/mediaVoice'
 import { BUFFER_MAX_SECONDS, preloadBuffer } from '../engine/bufferVoice'
 import { GroupHandle, Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
@@ -331,6 +331,7 @@ export const useTransportStore = defineStore('transport', () => {
       notify(text, msg === 'fade-no-target' ? 'info' : 'error')
     },
     track: (o) => reactive(o) as typeof o,
+    fadeChainFx: (owner, list, spec) => fadeChainFx(owner, list, spec),
     onAir: (inst, cue) => {
       const now = new Date()
       const day = dayKey(now)
@@ -785,6 +786,26 @@ export const useTransportStore = defineStore('transport', () => {
     return out
   }
 
+  /** Mic cues in standby or on carts whose chain has plugins (their input's or their own) */
+  function plugMics(): MicCue[] {
+    const has = (c: MicCue) => [...(c.effects ?? []), ...(settings.value.inputs.find((i) => i.id === c.input)?.effects ?? [])].some((s) => s.kind === 'clap')
+    const out: MicCue[] = []
+    const list = showStore.activeList
+    let cur = showStore.playheadCue
+    for (let guard = 0; cur && guard < 50 && out.length < 4; guard++) {
+      walk([cur], (c) => {
+        if (c.type === 'mic' && c.input && has(c)) out.push(c)
+      })
+      if (cur.continueMode === 'none') break
+      const loc = locate(list.cues, cur.id)
+      cur = (loc && loc.siblings[loc.index + 1]) || null
+    }
+    for (const l of showStore.lists) if (l.kind === 'cart') walk(l.cues, (c) => {
+      if (c.type === 'mic' && c.input && has(c) && out.length < 16) out.push(c)
+    })
+    return out
+  }
+
   function prepareItem(cue: MediaCue): PrepareItem {
     return { bus: audioBusFor(cue, false), path: cue.file, plan: planOf(cue), channels: cue.fileChannels, effects: cue.effects ?? [], fxOwner: `cue:${cue.id}` }
   }
@@ -808,13 +829,21 @@ export const useTransportStore = defineStore('transport', () => {
         }
       }
       keepPreloaded(keep)
-      if (nativeAudio().available) nativeAudio().prepare(native)
+      if (nativeAudio().available) {
+        nativeAudio().prepare(native)
+        const mics = plugMics().map((c) => ({ bus: micBus(c, false), input: c.input, fxOwner: `cue:${c.id}`, effects: c.effects ?? [] }))
+        void tauriInvoke('audio_prepare_inputs', { items: mics }).catch(() => {})
+      }
     }, 150)
   }
   watch(
     () =>
       [...standbyAudio(), ...cartAudio()]
-        .map((c) => `${c.file}|${JSON.stringify(planOf(c))}|${wantsBuffer(c)}|${wantsNative(c)}|${audioBusFor(c, false)}`)
+        .map((c) => `${c.file}|${JSON.stringify(planOf(c))}|${wantsBuffer(c)}|${wantsNative(c)}|${audioBusFor(c, false)}|${JSON.stringify(c.effects ?? [])}`)
+        .join('|') +
+      // Mic cues whose plugins start ahead
+      plugMics()
+        .map((c) => `${c.id}|${c.input}|${JSON.stringify(c.effects ?? [])}`)
         .join('|'),
     preloadStandby,
     { immediate: true },
@@ -935,6 +964,46 @@ export const useTransportStore = defineStore('transport', () => {
     // its voices on the Web Audio engine
     for (const i of runtime.running(cue.id)) runtime.handleOf(i.iid)?.setEffects?.(cue.effects)
   }
+  /** a video's / text's geometry was edited: what it has on air follows at once */
+  function cueGeometryChanged(cue: Cue) {
+    if (cue.type !== 'video' && cue.type !== 'text') return
+    for (const i of runtime.running(cue.id)) {
+      const h = runtime.handleOf(i.iid)
+      if (h instanceof VideoProxy || h instanceof TextProxy) h.setGeometry(cue.geometry)
+    }
+  }
+
+  /** gain reduction of an owner's chain in the Web Audio engine (meters; slots in the
+   * Web list, CLAP ones left out) */
+  function webFxGr(owner: string): number[] {
+    if (owner.startsWith('bus:')) return audioEngine().existing(owner.slice(4))?.fxGr() ?? []
+    if (owner.startsWith('cue:')) {
+      let out: number[] = []
+      for (const i of runtime.running(owner.slice(4))) {
+        const g = runtime.handleOf(i.iid)?.fxGr?.() ?? []
+        out = g.map((v, k) => Math.max(v, out[k] ?? 0))
+      }
+      return out
+    }
+    return []
+  }
+
+  /** a Fade cue on a bus's or an input's effects (the engines move them) */
+  function fadeChainFx(owner: string, list: { slot: string; param: string; value: number }[], spec: FadeSpec) {
+    if (nativeAudio().available) {
+      const fx = list.map((f) => {
+        const s = fxSlotOf(owner, f.slot)
+        // a plugin's value is not known in the engine: where it is now
+        let from: number | null = null
+        if (s?.kind === 'clap') from = typeof s.params[f.param] === 'number' ? s.params[f.param] : (fxStore.info[owner]?.[f.slot]?.params.find((p) => String(p.id) === f.param)?.value ?? null)
+        return { slot: f.slot, key: f.param, to: f.value, from }
+      })
+      void tauriInvoke('audio_fx_fade', { owner, fx, duration: spec.duration, curve: spec.curve, intensity: spec.intensity }).catch((e) => console.warn('audio_fx_fade', e))
+    }
+    // the Web Audio side of a bus
+    if (owner.startsWith('bus:')) audioEngine().existing(owner.slice(4))?.fadeFx(list, spec.duration, spec.curve, spec.intensity)
+  }
+
   /** the effect slot `slot` of `owner` in the show */
   function fxSlotOf(owner: string, slot: string): FxSlot | undefined {
     const [kind, id] = [owner.slice(0, owner.indexOf(':')), owner.slice(owner.indexOf(':') + 1)]
@@ -1084,5 +1153,7 @@ export const useTransportStore = defineStore('transport', () => {
     stopRef,
     resetWorkspace,
     cueFxChanged,
+    webFxGr,
+    cueGeometryChanged,
   }
 })

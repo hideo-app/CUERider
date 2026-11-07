@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useShowStore } from '../../stores/show'
+import { useTransportStore } from '../../stores/transport'
 import { computed } from 'vue'
 import type { TextCue, TextPosition } from '../../types'
 import { t, type MessageKey } from '../../i18n'
 const show = useShowStore()
+const transport = useTransportStore()
 import TimeInput from '../TimeInput.vue'
 import GeometryEditor from './GeometryEditor.vue'
 
@@ -93,7 +95,7 @@ const previewStyle = computed(() => {
         <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
       </select>
       <label>{{ t('geo.title') }}</label>
-      <GeometryEditor :target="cue" />
+      <GeometryEditor :target="cue" @change="transport.cueGeometryChanged(cue)" />
     </div>
   </div>
 </template>

@@ -1113,6 +1113,19 @@ pub struct AudioEngine {
   input_fx: Mutex<HashMap<String, Vec<FxSpec>>>,
   /// effects started ahead for prepared sources (with plugins)
   prepared_fx: Mutex<HashMap<PrepKey, (Vec<FxSpec>, Parts, Box<Chain>)>>,
+  /// Mic cues in standby / on carts with plugins: their chains started ahead, by
+  /// (bus, input, owner); kept while asked for
+  prepared_mic: Mutex<(Vec<MicPrep>, Vec<(MicPrep, Vec<FxSpec>, Parts, Box<Chain>)>)>,
+}
+
+/// a Mic cue whose plugins are started ahead
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MicPrep {
+  pub bus: String,
+  pub input: String,
+  pub fx_owner: String,
+  pub effects: Vec<FxSpec>,
 }
 
 impl AudioEngine {
@@ -1166,6 +1179,7 @@ impl AudioEngine {
       bus_fx: Mutex::new(HashMap::new()),
       input_fx: Mutex::new(HashMap::new()),
       prepared_fx: Mutex::new(HashMap::new()),
+      prepared_mic: Mutex::new((Vec::new(), Vec::new())),
     });
     let e = engine.clone();
     thread::Builder::new().name("cuerider-audio-state".into()).spawn(move || e.report_loop(emit)).expect("audio state thread");
@@ -1315,6 +1329,37 @@ impl AudioEngine {
     self.fx_host.update(owner, &specs);
   }
 
+  /// a Fade cue on the effects of a bus or an input (every Mic cue of it playing now)
+  fn fx_fade(&self, owner: &str, fx: &[FxFadeReq], duration: f64, curve: curves::Curve, intensity: f32) {
+    let make = |parts: &Parts, rate: u32| -> Vec<mixer::FxFadeRt> {
+      fx.iter()
+        .filter_map(|f| {
+          let i = parts.find(&f.slot)?;
+          let param = fx::param_number(parts.kind_of(i)?, &f.key)?;
+          Some(mixer::FxFadeRt { slot: i as u16, param, from: f.from.unwrap_or(f32::NAN), to: f.to, frames: (duration.max(0.0) * rate as f64) as u64, curve, intensity })
+        })
+        .collect()
+    };
+    if let Some(bus) = owner.strip_prefix("bus:") {
+      let Ok(i) = self.shared.slot(bus) else { return };
+      let slot = &self.shared.buses[i];
+      let fades = self.bus_fx.lock().unwrap().get(bus).map(|p| make(p, slot.rate())).unwrap_or_default();
+      if !fades.is_empty() {
+        let _ = slot.send(Cmd::FxFade { id: BUS_ID, fades: fades.into_boxed_slice() });
+      }
+      return;
+    }
+    let voices = self.voices.lock().unwrap();
+    for (id, v) in voices.iter().filter(|(_, v)| !v.gone) {
+      let Some(parts) = v.fx.as_ref().filter(|p| p.has(owner)) else { continue };
+      let slot = &self.shared.buses[v.bus];
+      let fades = make(parts, slot.rate());
+      if !fades.is_empty() {
+        let _ = slot.send(Cmd::FxFade { id: *id, fades: fades.into_boxed_slice() });
+      }
+    }
+  }
+
   /// gain reduction per slot of each owner's chain since the last read (its newest voice),
   /// and the chain's latency
   fn fx_meters(&self, owners: &[String]) -> HashMap<String, FxMeter> {
@@ -1418,6 +1463,33 @@ impl AudioEngine {
     slot.send(Cmd::Add(voice))
   }
 
+  /// the chain of a Mic cue (its input's effects, then its own) on `bus`
+  fn mic_chain(&self, m: &MicPrep, channels: usize) -> Option<(Vec<FxSpec>, Parts, Box<Chain>)> {
+    let i = self.shared.slot(&m.bus).ok()?;
+    let slot = &self.shared.buses[i];
+    let input_fx = self.input_fx.lock().unwrap().get(&m.input).cloned().unwrap_or_default();
+    let all: Vec<FxSpec> = input_fx.iter().chain(m.effects.iter()).cloned().collect();
+    let mut parts = Parts::new(vec![(format!("input:{}", m.input), input_fx), (m.fx_owner.clone(), m.effects.clone())], channels.max(1), slot.rate(), slot.block());
+    let chain = parts.build(Some(&self.fx_host))?;
+    Some((all, parts, chain))
+  }
+
+  /// Mic cues with plugins in standby / on carts: their plugins start now, not at GO
+  fn prepare_mics(&self, items: Vec<MicPrep>) {
+    let mut p = self.prepared_mic.lock().unwrap();
+    p.1.retain(|(m, _, _, _)| items.contains(m));
+    for m in &items {
+      if p.1.iter().any(|(x, _, _, _)| x == m) {
+        continue;
+      }
+      let Some((_, pick)) = self.inputs.lock().unwrap().get(&m.input) else { continue };
+      if let Some((all, parts, chain)) = self.mic_chain(m, pick.len()) {
+        p.1.push((m.clone(), all, parts, chain));
+      }
+    }
+    p.0 = items;
+  }
+
   /// a Mic cue: an audio input on a bus, until stopped
   fn play_input(&self, r: InputReq) -> Result<(), String> {
     let (tap, pick) = self.inputs.lock().unwrap().get(&r.input).ok_or_else(|| "input not available".to_string())?;
@@ -1426,9 +1498,27 @@ impl AudioEngine {
     let rate = slot.rate();
     let source = Box::new(Source::live(tap, &pick, rate));
     let current = source.shared.clone();
-    // the input's effects, then the cue's
+    // the input's effects, then the cue's (started ahead when it was prepared)
     let input_fx = self.input_fx.lock().unwrap().get(&r.input).cloned().unwrap_or_default();
-    let (fx, chain) = if input_fx.is_empty() && r.effects.is_empty() {
+    let want = MicPrep { bus: r.bus.clone(), input: r.input.clone(), fx_owner: r.fx_owner.clone(), effects: r.effects.clone() };
+    let all: Vec<FxSpec> = input_fx.iter().chain(r.effects.iter()).cloned().collect();
+    let ready = {
+      let mut p = self.prepared_mic.lock().unwrap();
+      let at = p.1.iter().position(|(m, specs, parts, _)| *m == want && *specs == all && parts.ch == pick.len().max(1) && parts.rate == rate);
+      at.map(|i| p.1.swap_remove(i))
+    };
+    if ready.is_some() {
+      // the next start of the same cue (carts) gets its own
+      let again = self.prepared_mic.lock().unwrap().0.contains(&want);
+      if again {
+        if let Some((a, b, c)) = self.mic_chain(&want, pick.len()) {
+          self.prepared_mic.lock().unwrap().1.push((want.clone(), a, b, c));
+        }
+      }
+    }
+    let (fx, chain) = if let Some((_, _, parts, chain)) = ready {
+      (Some(parts), Some(chain))
+    } else if input_fx.is_empty() && r.effects.is_empty() {
       (None, None)
     } else {
       let mut parts = Parts::new(vec![(format!("input:{}", r.input), input_fx), (r.fx_owner.clone(), r.effects.clone())], pick.len().max(1), rate, slot.block());
@@ -1786,10 +1876,22 @@ pub fn audio_inputs_status(engine: EngineState<'_>) -> Vec<inputs::InputStatus> 
   engine.inputs_status()
 }
 
+/// Mic cues whose plugins are started ahead (standby, carts)
+#[tauri::command]
+pub fn audio_prepare_inputs(items: Vec<MicPrep>, engine: EngineState<'_>) {
+  engine.prepare_mics(items);
+}
+
 /// a bus's, an input's or a cue's effects ("bus:<id>", "input:<id>", "cue:<id>")
 #[tauri::command]
 pub fn audio_fx_set(owner: String, effects: Vec<FxSpec>, engine: EngineState<'_>) {
   engine.fx_set(&owner, effects);
+}
+
+/// a Fade cue on a bus's or an input's effects
+#[tauri::command]
+pub fn audio_fx_fade(owner: String, fx: Vec<FxFadeReq>, duration: f64, curve: curves::Curve, intensity: f32, engine: EngineState<'_>) {
+  engine.fx_fade(&owner, &fx, duration, curve, intensity);
 }
 
 /// gain reduction per effect of each owner's chain (meters)
@@ -2033,6 +2135,11 @@ mod tests {
     let m = engine.fx_meters(&["bus:queue".into()]);
     assert!(m["bus:queue"].gr[0] > 5.0);
     assert!(m["bus:queue"].latency_ms > 1.0);
+    // a Fade cue on the bus's limiter: its ceiling down to -20 dB
+    engine.fx_fade("bus:queue", &[serde_json::from_str(r#"{"slot":"l","key":"ceiling","to":-20}"#).unwrap()], 0.05, curves::Curve::Linear, 0.5);
+    got.lock().unwrap().clear();
+    let l = level(0.5);
+    assert!(l <= 0.1001, "faded ceiling: {l}");
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
   }

@@ -6,7 +6,7 @@ import type { MediaCue } from '../../types'
 import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { isWebTarget } from '../../types'
-import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
+import { TRANSITION_MODES, transitionLabel, useTransportStore } from '../../stores/transport'
 import { formatDb, formatTime } from '../../utils/format'
 import { pickMediaFiles } from '../../platform'
 import { t } from '../../i18n'
@@ -21,6 +21,7 @@ import { cueChannels, cueMatrix, isDefaultRouting } from '../../model/matrix'
 
 const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
+const transport = useTransportStore()
 
 // "embedded in OBS" only exists for videos on OBS: moving the video to the window resets it
 watch(
@@ -182,7 +183,7 @@ function sortSlices() {
           <label></label>
           <label class="check"><input type="checkbox" v-model="cue.holdLastFrame" /> {{ t('insp.holdLastFrame') }}</label>
           <label>{{ t('geo.title') }}</label>
-          <GeometryEditor :target="cue" crop />
+          <GeometryEditor :target="cue" crop @change="transport.cueGeometryChanged(cue)" />
         </div>
         <h4>{{ t('insp.sectionAudio') }}</h4>
       </template>

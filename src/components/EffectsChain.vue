@@ -10,6 +10,8 @@ import { fx, fxGui, fxMeters, fxRefreshInfo, fxRelease, scanPlugins, visiblePara
 import { nativeAudio } from '../engine/nativeAudio'
 import { t, type MessageKey } from '../i18n'
 import EqEditor from './EqEditor.vue'
+import { applyPreset, deletePreset, presetsFor, savePreset } from '../engine/fxPresets'
+import { useTransportStore } from '../stores/transport'
 
 const props = defineProps<{
   /** "bus:<id>", "input:<id>", "cue:<id>" */
@@ -19,6 +21,7 @@ const props = defineProps<{
 const emit = defineEmits<{ change: [] }>()
 
 const native = nativeAudio()
+const transport = useTransportStore()
 const list = computed(() => props.target.effects ?? [])
 const expanded = reactive(new Set<string>())
 const BUILTIN: Exclude<FxKind, 'clap'>[] = ['eq', 'comp', 'limiter', 'gate', 'delay']
@@ -86,6 +89,30 @@ function drop(i: number) {
   changed()
 }
 
+// ---------- presets (this computer)
+const presetName = reactive<Record<string, string>>({})
+function loadPreset(s: FxSlot, sel: HTMLSelectElement) {
+  const p = presetsFor(s)[Number(sel.value)]
+  sel.value = ''
+  if (!p) return
+  applyPreset(s, p)
+  if (!p.factory) presetName[s.id] = p.name
+  changed()
+}
+function keepPreset(s: FxSlot) {
+  const n = presetName[s.id]?.trim()
+  if (n) savePreset(s, n)
+}
+/** the name typed is one of the presets saved here */
+function ownPreset(s: FxSlot): boolean {
+  const n = presetName[s.id]?.trim()
+  return !!n && presetsFor(s).some((p) => !p.factory && p.name === n)
+}
+function dropPreset(s: FxSlot) {
+  deletePreset(s, presetName[s.id] ?? '')
+  presetName[s.id] = ''
+}
+
 // ---------- built-in parameters
 function setParam(s: FxSlot, key: string, v: number) {
   s.params[key] = v
@@ -140,13 +167,18 @@ let meterTimer: ReturnType<typeof setInterval> | null = null
 const hasGr = (s: FxSlot) => s.kind === 'comp' || s.kind === 'limiter' || s.kind === 'gate'
 
 onMounted(() => {
+  meterTimer0()
   if (!native.available) return
   if (!fx.scanned) void scanPlugins()
   if (list.value.some((s) => s.kind === 'clap')) void fxRefreshInfo(props.owner)
   meterTimer = setInterval(async () => {
     if (!list.value.length) return
     const m = (await fxMeters([props.owner]))[props.owner]
-    gr.value = m?.gr ?? []
+    // the Web Audio engine's (its list has no CLAP slots: spread back over the chain)
+    const web = transport.webFxGr(props.owner)
+    let wi = 0
+    const webAll = list.value.map((s) => (s.kind === 'clap' ? 0 : (web[wi++] ?? 0)))
+    gr.value = list.value.map((_, i) => Math.max(m?.gr[i] ?? 0, webAll[i] ?? 0))
     latency.value = m && m.latencyMs > 0.05 ? { ms: m.latencyMs, compensated: m.compensated } : null
   }, 120)
 })
@@ -158,6 +190,15 @@ watch(
     if (list.value.some((s) => s.kind === 'clap')) void fxRefreshInfo(now)
   },
 )
+/** in the browser (no desktop engine): the Web Audio engine's meters only */
+function meterTimer0() {
+  if (native.available) return
+  meterTimer = setInterval(() => {
+    const web = transport.webFxGr(props.owner)
+    let wi = 0
+    gr.value = list.value.map((s) => (s.kind === 'clap' ? 0 : (web[wi++] ?? 0)))
+  }, 120)
+}
 onBeforeUnmount(() => {
   if (meterTimer) clearInterval(meterTimer)
   // a cue's editor instances (opened for its windows) are let go
@@ -192,6 +233,15 @@ onBeforeUnmount(() => {
           <button type="button" class="icon remove" :title="t('fx.remove')" :aria-label="t('fx.remove')" @click="remove(i)"><Trash2 :size="14" /></button>
         </div>
         <div v-if="expanded.has(s.id)" class="body">
+          <div class="presets">
+            <select :aria-label="t('fx.presets')" @change="loadPreset(s, ($event.target as HTMLSelectElement))">
+              <option value="">{{ t('fx.presets') }}</option>
+              <option v-for="(p, pi) in presetsFor(s)" :key="pi" :value="pi">{{ p.factory ? t(p.name as MessageKey) : p.name }}</option>
+            </select>
+            <input v-model="presetName[s.id]" :placeholder="t('fx.presetName')" @keydown.enter="keepPreset(s)" />
+            <button type="button" class="small-btn" :disabled="!presetName[s.id]?.trim()" @click="keepPreset(s)">{{ t('fx.presetSave') }}</button>
+            <button v-if="ownPreset(s)" type="button" class="small-btn" @click="dropPreset(s)">{{ t('fx.presetDelete') }}</button>
+          </div>
           <EqEditor v-if="s.kind === 'eq'" :slot="s" @change="changed" />
           <div v-else-if="s.kind !== 'clap'" class="params">
             <template v-for="d in FX_PARAMS[s.kind]" :key="d.key">
@@ -352,6 +402,19 @@ onBeforeUnmount(() => {
 .body {
   padding: 6px 10px 10px 30px;
   border-top: 1px solid var(--line);
+}
+.presets {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.presets select {
+  max-width: 180px;
+}
+.presets input {
+  width: 130px;
 }
 .params {
   display: grid;

@@ -73,33 +73,81 @@ pub fn start(kind: Kind, id: String, name: String, emit: Emit, clock: ClockFn) -
 
 // ------------------------------------------------------------------ ramps
 
+/// the shape of a picture ramp: as the Fade cue's curves (src/engine/curves.ts)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Shape {
+  Linear,
+  /// S-curve (CSS "ease" for text fades in and out)
+  Smooth,
+  /// parametric: intensity 0…1 (0.5 ≈ equal power)
+  Param(f64),
+}
+
+impl Shape {
+  /// a Fade cue's curve ("scurve", "linear", "parametric")
+  pub(crate) fn of(curve: Option<&str>, intensity: Option<f64>, default: Shape) -> Shape {
+    match curve {
+      Some("linear") => Shape::Linear,
+      Some("scurve") => Shape::Smooth,
+      Some("parametric") => Shape::Param(intensity.unwrap_or(0.5).clamp(0.0, 1.0)),
+      _ => default,
+    }
+  }
+
+  fn at(self, k: f64, rising: bool) -> f64 {
+    match self {
+      Shape::Linear => k,
+      Shape::Smooth => k * k * (3.0 - 2.0 * k),
+      Shape::Param(i) => {
+        let p = 2f64.powf((0.5 - i) * 4.0);
+        let half = std::f64::consts::FRAC_PI_2;
+        let base = if rising { (k * half).sin() } else { 1.0 - (k * half).cos() };
+        base.max(0.0).powf(p)
+      }
+    }
+  }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Ramp {
   from: f64,
   to: f64,
   start: Instant,
   secs: f64,
-  /// CSS "ease" (text) rather than linear (video)
-  ease: bool,
+  shape: Shape,
 }
 
 impl Ramp {
   fn fixed(v: f64) -> Ramp {
-    Ramp { from: v, to: v, start: Instant::now(), secs: 0.0, ease: false }
+    Ramp { from: v, to: v, start: Instant::now(), secs: 0.0, shape: Shape::Linear }
   }
+  /// `ease`: its own fades (in, out) are smooth (text) rather than linear (video)
   pub(crate) fn fixed_ease(v: f64, ease: bool) -> Ramp {
-    Ramp { from: v, to: v, start: Instant::now(), secs: 0.0, ease }
+    Ramp { from: v, to: v, start: Instant::now(), secs: 0.0, shape: if ease { Shape::Smooth } else { Shape::Linear } }
   }
   pub(crate) fn value(&self, now: Instant) -> f64 {
     if self.secs <= 0.0 {
       return self.to;
     }
     let k = (now.saturating_duration_since(self.start).as_secs_f64() / self.secs).clamp(0.0, 1.0);
-    let k = if self.ease { k * k * (3.0 - 2.0 * k) } else { k };
-    self.from + (self.to - self.from) * k
+    self.from + (self.to - self.from) * self.shape.at(k, self.to > self.from)
   }
+  /// to `to` in `secs` with the ramp's own shape
   pub(crate) fn go(&mut self, to: f64, secs: f64, now: Instant) {
-    *self = Ramp { from: self.value(now), to, start: now, secs: secs.max(0.0), ease: self.ease };
+    let shape = self.base_shape();
+    self.go_shaped(to, secs, now, shape);
+  }
+  /// to `to` in `secs` along `shape` (a Fade cue's curve)
+  pub(crate) fn go_shaped(&mut self, to: f64, secs: f64, now: Instant, shape: Shape) {
+    let base = self.base_shape();
+    *self = Ramp { from: self.value(now), to, start: now, secs: secs.max(0.0), shape };
+    // its own later fades keep their usual shape
+    if secs <= 0.0 {
+      self.shape = base;
+    }
+  }
+  fn base_shape(&self) -> Shape {
+    if self.shape == Shape::Smooth { Shape::Smooth } else { Shape::Linear }
   }
 }
 
@@ -378,7 +426,7 @@ impl VideoLayer {
         out.push(Event::FirstFrame);
         if self.fade_in_pending {
           self.fade_in_pending = false;
-          self.opacity = Ramp { from: 0.0, to: self.nominal, start: now, secs: self.opts.fade_in, ease: false };
+          self.opacity = Ramp { from: 0.0, to: self.nominal, start: now, secs: self.opts.fade_in, shape: Shape::Linear };
         }
       }
     }
@@ -448,14 +496,15 @@ impl VideoLayer {
   fn fade(&mut self, spec: &Fade, now: Instant) {
     self.manual_fade = true;
     self.end_fading = false;
+    let shape = Shape::of(spec.curve.as_deref(), spec.intensity, Shape::Linear);
     if let Some(g) = &spec.geometry {
-      self.geo.fade(g, spec.relative, spec.duration, now);
+      self.geo.fade(g, spec.relative, spec.duration, now, shape);
     }
     if let Some(o) = spec.opacity {
       let to = (if spec.relative { self.nominal * o } else { o }).clamp(0.0, 1.0);
       self.nominal = to;
       self.fade_in_pending = false;
-      self.opacity.go(to, spec.duration, now);
+      self.opacity.go_shaped(to, spec.duration, now, shape);
     }
     if let Some(r) = spec.rate {
       // only the picture's own clock: a picture following its sound follows its rate too
@@ -1250,11 +1299,12 @@ impl Player {
       }
       ToOutput::FadeSpec { iid, spec } => {
         if let Some(t) = self.texts.iter_mut().find(|t| t.iid == iid && t.remove_at.is_none()) {
+          let shape = Shape::of(spec.curve.as_deref(), spec.intensity, Shape::Smooth);
           if let Some(o) = spec.opacity {
-            t.opacity.go(o.clamp(0.0, 1.0), spec.duration, now);
+            t.opacity.go_shaped(o.clamp(0.0, 1.0), spec.duration, now, shape);
           }
           if let Some(g) = &spec.geometry {
-            t.geo.fade(g, spec.relative, spec.duration, now);
+            t.geo.fade(g, spec.relative, spec.duration, now, shape);
           }
           return;
         }
@@ -1286,7 +1336,7 @@ impl Player {
       ToOutput::Text { iid, text, style, fade_in, opacity, geometry } => {
         self.texts.retain(|t| t.iid != iid);
         let z = self.next_z();
-        let opacity = Ramp { from: 0.0, to: opacity.clamp(0.0, 1.0), start: now, secs: fade_in.max(0.0), ease: true };
+        let opacity = Ramp { from: 0.0, to: opacity.clamp(0.0, 1.0), start: now, secs: fade_in.max(0.0), shape: Shape::Smooth };
         self.texts.push(TextLayer { iid, z, text, style, opacity, geo: GeoRamps::new(geometry, true), image: None, made_for: (0, 0), remove_at: None });
       }
       ToOutput::Clear => {

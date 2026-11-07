@@ -183,3 +183,38 @@ export function formatFx(v: number, unit: FxUnit): string {
       return v >= 0.5 ? 'on' : 'off'
   }
 }
+
+// ---------------------------------------------------------------- presets
+
+/** a saved setting of an effect: built-in values, or a plugin's values and state */
+export interface FxPreset {
+  name: string
+  params: Record<string, number>
+  state?: string
+  /** comes with CueRider (cannot be deleted; `name` is its text key) */
+  factory?: boolean
+}
+
+/** what presets of a slot are filed under: its kind, or its plugin */
+export function presetKey(s: FxSlot): string {
+  return s.kind === 'clap' ? `clap:${s.clap?.pluginId ?? ''}` : s.kind
+}
+
+/** a few starting points for the built-in effects */
+export const FACTORY_PRESETS: Record<string, FxPreset[]> = {
+  eq: [
+    { name: 'fx.preset.voiceClean', params: { hpOn: 1, hpFreq: 100, p2On: 1, p2Freq: 300, p2Gain: -2, p2Q: 1.2, p4On: 1, p4Freq: 4500, p4Gain: 2, p4Q: 0.8 }, factory: true },
+    { name: 'fx.preset.phone', params: { hpOn: 1, hpFreq: 400, hpQ: 1, lpOn: 1, lpFreq: 3200, lpQ: 1, p2On: 1, p2Freq: 1500, p2Gain: 4 }, factory: true },
+    { name: 'fx.preset.rumble', params: { hpOn: 1, hpFreq: 80 }, factory: true },
+  ],
+  comp: [
+    { name: 'fx.preset.voiceComp', params: { threshold: -24, ratio: 3, knee: 6, attack: 8, release: 120, makeup: 4 }, factory: true },
+    { name: 'fx.preset.musicLight', params: { threshold: -18, ratio: 2, knee: 10, attack: 30, release: 250, makeup: 2, rms: 1 }, factory: true },
+  ],
+  limiter: [
+    { name: 'fx.preset.broadcast', params: { ceiling: -1, release: 50 }, factory: true },
+    { name: 'fx.preset.podcast', params: { ceiling: -2, release: 80 }, factory: true },
+  ],
+  gate: [{ name: 'fx.preset.speechGate', params: { threshold: -45, range: -30, attack: 1, hold: 120, release: 200 }, factory: true }],
+  delay: [{ name: 'fx.preset.slapback', params: { time: 110, feedback: 0, mix: 20 }, factory: true }],
+}

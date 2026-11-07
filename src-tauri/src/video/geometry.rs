@@ -13,7 +13,7 @@ use serde::Deserialize;
 #[cfg(windows)]
 use super::gpu::Rect;
 #[cfg(windows)]
-use super::player::Ramp;
+use super::player::{Ramp, Shape};
 #[cfg(windows)]
 use std::time::Instant;
 
@@ -55,6 +55,8 @@ pub struct GeoFade {
   pub scale_y: Option<f64>,
   pub rotation: Option<f64>,
   pub crop: Option<Crop>,
+  /// the layer changes at once (not faded)
+  pub layer: Option<i32>,
 }
 
 /// a layer's geometry as it moves
@@ -100,7 +102,7 @@ impl GeoRamps {
     }
   }
 
-  pub fn fade(&mut self, f: &GeoFade, relative: bool, secs: f64, now: Instant) {
+  pub fn fade(&mut self, f: &GeoFade, relative: bool, secs: f64, now: Instant, shape: Shape) {
     let t = &mut self.target;
     let add = |cur: f64, v: f64| if relative { cur + v } else { v };
     if let Some(v) = f.x {
@@ -126,15 +128,19 @@ impl GeoRamps {
     if let Some(c) = f.crop {
       t.crop = Crop { l: add(t.crop.l, c.l), r: add(t.crop.r, c.r), t: add(t.crop.t, c.t), b: add(t.crop.b, c.b) };
     }
+    if let Some(l) = f.layer {
+      t.layer = l.clamp(0, 99);
+      self.layer = t.layer;
+    }
     let g = clean(*t);
     *t = g;
-    self.x.go(g.x, secs, now);
-    self.y.go(g.y, secs, now);
-    self.sx.go(g.scale, secs, now);
-    self.sy.go(g.scale_y.unwrap_or(g.scale), secs, now);
-    self.rot.go(g.rotation, secs, now);
+    self.x.go_shaped(g.x, secs, now, shape);
+    self.y.go_shaped(g.y, secs, now, shape);
+    self.sx.go_shaped(g.scale, secs, now, shape);
+    self.sy.go_shaped(g.scale_y.unwrap_or(g.scale), secs, now, shape);
+    self.rot.go_shaped(g.rotation, secs, now, shape);
     for (r, v) in self.crop.iter_mut().zip([g.crop.l, g.crop.r, g.crop.t, g.crop.b]) {
-      r.go(v, secs, now);
+      r.go_shaped(v, secs, now, shape);
     }
   }
 
@@ -225,12 +231,28 @@ mod tests {
   fn fades_move_from_where_they_are() {
     let mut g = GeoRamps::new(Geometry { x: 10.0, rotation: 90.0, scale: 2.0, ..Default::default() }, false);
     let t0 = Instant::now();
-    g.fade(&GeoFade { x: Some(5.0), scale: Some(0.5), rotation: Some(-90.0), ..Default::default() }, true, 0.0, t0);
+    g.fade(&GeoFade { x: Some(5.0), scale: Some(0.5), rotation: Some(-90.0), ..Default::default() }, true, 0.0, t0, Shape::Linear);
     let n = g.at(t0);
     assert_eq!((n.x, n.sx, n.sy, n.rot), (15.0, 1.0, 1.0, 0.0));
-    g.fade(&GeoFade { crop: Some(Crop { l: 80.0, r: 80.0, ..Default::default() }), ..Default::default() }, false, 0.0, t0);
+    g.fade(&GeoFade { crop: Some(Crop { l: 80.0, r: 80.0, ..Default::default() }), ..Default::default() }, false, 0.0, t0, Shape::Linear);
     let n = g.at(t0);
     // something always stays
     assert!(n.crop[0] + n.crop[1] <= 99.0 + 1e-4);
+  }
+
+  #[test]
+  fn picture_fades_follow_the_fade_curve() {
+    let t0 = Instant::now();
+    let mut lin = Ramp::fixed_ease(0.0, false);
+    let mut s = Ramp::fixed_ease(0.0, false);
+    lin.go_shaped(1.0, 10.0, t0, Shape::Linear);
+    s.go_shaped(1.0, 10.0, t0, Shape::Smooth);
+    let q = t0 + std::time::Duration::from_secs_f64(2.5);
+    assert!((lin.value(q) - 0.25).abs() < 1e-6);
+    // an S-curve is slower at the start
+    assert!((s.value(q) - 0.15625).abs() < 1e-6);
+    let mut p = Ramp::fixed_ease(0.0, false);
+    p.go_shaped(1.0, 10.0, t0, Shape::Param(0.5));
+    assert!((p.value(q) - (std::f64::consts::FRAC_PI_2 * 0.25).sin()).abs() < 1e-6);
   }
 }

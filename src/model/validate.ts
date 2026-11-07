@@ -44,7 +44,9 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
     if (c.slices.length && counts.every((n) => n === 0)) out.push({ key: 'warn.badSlices' })
   }
 
-  if (hasTarget(c) && !(c.type === 'stop' || c.type === 'pause')) {
+  // a fade of only a bus's / an input's effects needs no target cue
+  const chainOnly = c.type === 'fade' && c.effects.enabled && c.effects.targets.some((x) => x.owner)
+  if (hasTarget(c) && !(c.type === 'stop' || c.type === 'pause') && !chainOnly) {
     if (!c.targetId) out.push({ key: 'warn.noTarget' })
   }
   if (hasTarget(c) && c.targetId) {

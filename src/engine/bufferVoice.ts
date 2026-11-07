@@ -201,6 +201,10 @@ export class BufferVoice implements Handle {
     this.chain.setEffects(list)
   }
 
+  fxGr(): number[] {
+    return this.chain.fxGr()
+  }
+
   fade(spec: FadeSpec) {
     if (this.finished) return
     this.manualFade = true

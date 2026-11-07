@@ -84,6 +84,8 @@ export interface RuntimeDeps {
   onAir?(inst: Instance, cue: Cue): void
   /** an instance reported by onAir is gone; `stopped` = by a stop / panic, not by its end */
   offAir?(inst: Instance, stopped: boolean): void
+  /** a Fade cue on the effects of a bus or an input ("bus:<id>", "input:<id>") */
+  fadeChainFx?(owner: string, fx: { slot: string; param: string; value: number }[], spec: FadeSpec): void
   /** reactive wrapper for new instances (Vue `reactive`), identity in tests */
   track<T extends object>(o: T): T
   random?(): number
@@ -433,12 +435,17 @@ export class Runtime {
           rate: cue.rate.enabled ? cue.rate.value : undefined,
           opacity: cue.opacity.enabled ? cue.opacity.value : undefined,
           matrix: cue.matrix.enabled ? { matrix: cue.matrix.matrix, outLevels: cue.matrix.outLevels } : undefined,
-          fx: cue.effects?.enabled && cue.effects.targets.length ? cue.effects.targets.map((x) => ({ ...x })) : undefined,
+          fx: cue.effects?.enabled ? cue.effects.targets.filter((x) => !x.owner).map((x) => ({ ...x })) : undefined,
           geometry: geoFadeOf(cue),
           stopWhenDone: cue.stopWhenDone,
         }
+        if (!spec.fx?.length) delete spec.fx
+        // a bus's / an input's effects: once, whatever plays
+        const chains = new Map<string, { slot: string; param: string; value: number }[]>()
+        for (const x of cue.effects?.enabled ? cue.effects.targets : []) if (x.owner) chains.set(x.owner, [...(chains.get(x.owner) ?? []), { slot: x.slot, param: x.param, value: x.value }])
+        for (const [owner, fx] of chains) this.d.fadeChainFx?.(owner, fx, spec)
         const target = this.d.targetOf(cue)
-        if (!target) this.d.notify('fade-no-target', cue)
+        if (!target && !chains.size) this.d.notify('fade-no-target', cue)
         for (const t of target ? this.targetInstances(target, iid) : []) this.applyFade(t.iid, spec)
         return new TimerHandle(cue.duration)
       }

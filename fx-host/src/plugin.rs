@@ -35,6 +35,8 @@ use serde_json::{json, Value};
 pub const MAX_BLOCK: usize = 1024;
 /// channels a segment has at most
 pub const MAXC: usize = 16;
+/// audio ports of a plugin it is given (main + sidechains, extra outputs)
+const MAX_PORTS: usize = 8;
 
 pub static MAIN_TID: AtomicU32 = AtomicU32::new(0);
 pub static AUDIO_TID: AtomicU32 = AtomicU32::new(0);
@@ -656,12 +658,12 @@ impl Plug {
           }
         }
       }
-      let mut in_ptrs: [[*mut f32; MAXC]; 4] = [[std::ptr::null_mut(); MAXC]; 4];
-      let mut out_ptrs: [[*mut f32; MAXC]; 4] = [[std::ptr::null_mut(); MAXC]; 4];
-      let mut in_bufs: [clap_audio_buffer; 4] = std::mem::zeroed();
-      let mut out_bufs: [clap_audio_buffer; 4] = std::mem::zeroed();
-      let ni = self.in_ports.len().min(4);
-      let no = self.out_ports.len().min(4);
+      let mut in_ptrs: [[*mut f32; MAXC]; MAX_PORTS] = [[std::ptr::null_mut(); MAXC]; MAX_PORTS];
+      let mut out_ptrs: [[*mut f32; MAXC]; MAX_PORTS] = [[std::ptr::null_mut(); MAXC]; MAX_PORTS];
+      let mut in_bufs: [clap_audio_buffer; MAX_PORTS] = std::mem::zeroed();
+      let mut out_bufs: [clap_audio_buffer; MAX_PORTS] = std::mem::zeroed();
+      let ni = self.in_ports.len().min(MAX_PORTS);
+      let no = self.out_ports.len().min(MAX_PORTS);
       for (p, &cc) in self.in_ports.iter().take(ni).enumerate() {
         for c in 0..cc as usize {
           in_ptrs[p][c] = if p == 0 { work.a[c.min(ch - 1)].as_mut_ptr() } else { work.silence.as_mut_ptr() };

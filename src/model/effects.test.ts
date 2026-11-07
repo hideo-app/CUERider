@@ -75,3 +75,13 @@ describe('effects', () => {
     expect(a.effects[0].params.time).toBeUndefined()
   })
 })
+
+describe('effect presets', () => {
+  it('factory presets use known parameters', async () => {
+    const { FACTORY_PRESETS, FX_PARAMS } = await import('./effects')
+    for (const [kind, list] of Object.entries(FACTORY_PRESETS)) {
+      const keys = FX_PARAMS[kind as keyof typeof FX_PARAMS].map((d) => d.key)
+      for (const p of list) for (const k of Object.keys(p.params)) expect(keys, `${kind} ${p.name} ${k}`).toContain(k)
+    }
+  })
+})

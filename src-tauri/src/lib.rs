@@ -161,6 +161,8 @@ pub fn run() {
       audio::audio_play_input,
       audio::audio_inputs_status,
       audio::audio_fx_set,
+      audio::audio_fx_fade,
+      audio::audio_prepare_inputs,
       audio::audio_fx_meters,
       audio::fx_scan,
       audio::fx_gui,
