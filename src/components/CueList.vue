@@ -8,11 +8,22 @@ import CueTypeMenu from './CueTypeMenu.vue'
 import CueRow from './CueRow.vue'
 import CueTypeIcon from './CueTypeIcon.vue'
 import BusSelect from './BusSelect.vue'
+import { openContextMenu } from '../utils/contextMenu'
+import { cueRowMenu, listMenu } from '../utils/menus'
 
 const show = useShowStore()
 const emit = defineEmits<{ renumber: [] }>()
 
 const selectedSet = computed(() => new Set(show.selectedIds))
+
+/** right-click: a row's menu (the row is selected on mousedown), else the list's */
+function onContextMenu(e: MouseEvent) {
+  const el = e.target as HTMLElement
+  if (el.closest('thead, input, textarea, select')) return
+  const id = (el.closest('tr[data-id]') as HTMLElement | null)?.dataset.id
+  const cue = id ? show.cueById(id) : undefined
+  openContextMenu(e, cue ? cueRowMenu(cue) : listMenu())
+}
 
 // ---------- pointer-based reordering (HTML5 DnD conflicts with OS file drop in WebView2) ----------
 const body = ref<HTMLElement>()
@@ -132,7 +143,7 @@ watch(
       </button>
     </div>
 
-    <div class="scroll">
+    <div class="scroll" @contextmenu="onContextMenu">
       <table :class="{ editable }">
         <thead>
           <tr>

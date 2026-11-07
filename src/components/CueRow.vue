@@ -114,7 +114,8 @@ const status = computed<Status | null>(() => {
 function onRowDown(e: MouseEvent) {
   const mod = e.shiftKey || e.ctrlKey || e.metaKey
   const onControl = !!(e.target as HTMLElement).closest('input, select, textarea, button, [contenteditable]')
-  if (e.button !== 0 || onControl || mod || !props.selected) {
+  const menuOnSelection = e.button === 2 && !mod && props.selected
+  if (!menuOnSelection && (e.button !== 0 || onControl || mod || !props.selected)) {
     show.select(props.cue.id, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'single')
   }
   if (e.button === 0 && !onControl) emit('rowPress', e, !mod && props.selected)

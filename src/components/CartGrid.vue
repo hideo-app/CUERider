@@ -11,6 +11,8 @@ import { formatTime } from '../utils/format'
 import CueTypeIcon from './CueTypeIcon.vue'
 import { pickMediaFiles } from '../platform'
 import { t } from '../i18n'
+import { openContextMenu } from '../utils/contextMenu'
+import { cartMenu } from '../utils/menus'
 
 const props = withDefaults(defineProps<{ list: CueList; compact?: boolean }>(), { compact: false })
 const show = useShowStore()
@@ -37,6 +39,13 @@ function length(cue: Cue) {
 
 function ensureActive() {
   if (show.activeList.id !== props.list.id) show.setActiveList(props.list.id)
+}
+
+/** right-click on a slot: its cue is selected, then its menu */
+function onCellMenu(e: MouseEvent, cell: { r: number; c: number; cue?: Cue | null }) {
+  ensureActive()
+  if (cell.cue && !show.selectedIds.includes(cell.cue.id)) show.select(cell.cue.id)
+  openContextMenu(e, cartMenu(props.list, cell))
 }
 
 // press = play (show mode, or anywhere with the ▶ button); release = second trigger if "on release"
@@ -149,6 +158,7 @@ function resize(rows: number, cols: number) {
         }"
         :style="{ '--c': cell.cue?.color || '#3a3f4b', '--p': cell.cue ? frac(cell.run) : 0 }"
         @mousedown="onCellDown($event, cell)"
+        @contextmenu="onCellMenu($event, cell)"
         @mouseup="onCellUp()"
         @mouseleave="onCellUp()"
         :title="cell.cue ? (show.isArmed(cell.cue) ? '' : t('cart.disarmed') + ' — ') + (cell.cue.notes || cell.cue.name) : show.canEdit ? t('cart.emptyTitle') : ''"

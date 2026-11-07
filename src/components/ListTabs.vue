@@ -3,6 +3,8 @@ import { nextTick, ref } from 'vue'
 import { LayoutGrid, List, Plus, X } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { t } from '../i18n'
+import { openContextMenu } from '../utils/contextMenu'
+import { tabMenu } from '../utils/menus'
 
 const show = useShowStore()
 const renaming = ref<string | null>(null)
@@ -92,6 +94,7 @@ function onTabClick(id: string) {
       @click="onTabClick(l.id)"
       @keydown.enter.stop.prevent="show.setActiveList(l.id)"
       @dblclick="startRename(l.id, l.name)"
+      @contextmenu="openContextMenu($event, tabMenu(l, i, () => startRename(l.id, l.name)))"
       :title="l.name + ' · ' + t(l.kind === 'cart' ? 'tabs.cartTitle' : 'tabs.listTitle') + ' · ' + t('tabs.moveHint')"
     >
       <component :is="l.kind === 'cart' ? LayoutGrid : List" class="ico" :size="14" />

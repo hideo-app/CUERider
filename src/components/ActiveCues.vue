@@ -6,6 +6,8 @@ import { t } from '../i18n'
 import { useShowStore } from '../stores/show'
 import type { AudioCue } from '../types'
 import OnAirWave from './OnAirWave.vue'
+import { openContextMenu } from '../utils/contextMenu'
+import { onAirMenu } from '../utils/menus'
 
 const transport = useTransportStore()
 const show = useShowStore()
@@ -45,6 +47,7 @@ function warn(r: RunningCue) {
         class="item"
         :class="[r.state, { warn: warn(r), child: !!r.parentIid }]"
         :style="{ '--p': instanceProgress(r), '--c': r.color || 'var(--accent)' }"
+        @contextmenu="openContextMenu($event, onAirMenu(r))"
       >
         <div class="bar"></div>
         <OnAirWave v-if="audioOf(r)" :file="audioOf(r)!.file" :start-at="audioOf(r)!.startAt" :end-at="audioOf(r)!.endAt" />

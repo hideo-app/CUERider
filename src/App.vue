@@ -27,10 +27,18 @@ import SearchPalette from './components/dialogs/SearchPalette.vue'
 import RelinkDialog from './components/dialogs/RelinkDialog.vue'
 import CollectDialog from './components/dialogs/CollectDialog.vue'
 import AsRunDialog from './components/dialogs/AsRunDialog.vue'
+import ContextMenu from './components/ContextMenu.vue'
+import { dialogRequest } from './utils/menus'
 
 const show = useShowStore()
 const transport = useTransportStore()
 const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | 'asrun' | null>(null)
+// a right-click menu asks for one of these
+watch(dialogRequest, (d) => {
+  if (!d) return
+  dialog.value = d
+  dialogRequest.value = null
+})
 const dropping = ref(false)
 const inspectorOpen = ref(true)
 
@@ -436,6 +444,7 @@ onBeforeUnmount(() => {
     <RelinkDialog v-if="dialog === 'relink'" @close="dialog = null" />
     <CollectDialog v-if="dialog === 'collect'" @close="dialog = null" />
     <AsRunDialog v-if="dialog === 'asrun'" @close="dialog = null" />
+    <ContextMenu />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 
