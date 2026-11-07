@@ -823,6 +823,8 @@ struct VoiceEntry {
   seen_splices: u32,
   /// state already reported as ended
   gone: bool,
+  /// what the UI said the voice is (its instance): a reloaded page finds its voices by it
+  tag: String,
 }
 
 #[derive(Deserialize)]
@@ -849,6 +851,9 @@ pub struct PlayReq {
   /// the file's channels if known (0 = not known)
   #[serde(default)]
   pub channels: u32,
+  /// opaque, for the UI (see `audio_voices`)
+  #[serde(default)]
+  pub tag: String,
 }
 
 fn one() -> f64 {
@@ -866,6 +871,30 @@ pub struct LtcReq {
   /// timecode label number it starts on
   pub start_frame: u64,
   pub level_db: f32,
+  /// opaque, for the UI (see `audio_voices`)
+  #[serde(default)]
+  pub tag: String,
+}
+
+/// a voice still in the engine, for a reloaded page
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoice {
+  pub id: u32,
+  pub tag: String,
+  pub bus: String,
+  pub path: String,
+  pub state: &'static str,
+  pub elapsed: f64,
+  pub duration: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoices {
+  pub voices: Vec<LiveVoice>,
+  /// highest voice id the engine has seen: new ids start above it
+  pub max_id: u32,
 }
 
 #[derive(Deserialize)]
@@ -946,6 +975,8 @@ pub struct AudioEngine {
   voices: Mutex<HashMap<u32, VoiceEntry>>,
   prepared: Mutex<(Vec<PrepItem>, HashMap<PrepKey, Box<Source>>)>,
   status: Arc<Mutex<Vec<DeviceStatus>>>,
+  /// highest voice id played: a reloaded page starts its ids above it
+  max_id: AtomicU32,
 }
 
 impl AudioEngine {
@@ -979,7 +1010,14 @@ impl AudioEngine {
         control.run(rx)
       })
       .expect("audio control thread");
-    let engine = Arc::new(AudioEngine { shared, ctl: Mutex::new(tx), voices: Mutex::new(HashMap::new()), prepared: Mutex::new((Vec::new(), HashMap::new())), status });
+    let engine = Arc::new(AudioEngine {
+      shared,
+      ctl: Mutex::new(tx),
+      voices: Mutex::new(HashMap::new()),
+      prepared: Mutex::new((Vec::new(), HashMap::new())),
+      status,
+      max_id: AtomicU32::new(0),
+    });
     let e = engine.clone();
     thread::Builder::new().name("cuerider-audio-state".into()).spawn(move || e.report_loop(emit)).expect("audio state thread");
     engine
@@ -1064,7 +1102,8 @@ impl AudioEngine {
       no_duck: false,
     };
     let (voice, shared) = Voice::new(init, source, rate);
-    let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false };
+    self.max_id.fetch_max(r.id, Ordering::Relaxed);
+    let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false, tag: r.tag };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
   }
@@ -1089,21 +1128,53 @@ impl AudioEngine {
       no_duck: true,
     };
     let (voice, shared) = Voice::new(init, source, rate);
-    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_splices: 0, gone: false };
+    self.max_id.fetch_max(r.id, Ordering::Relaxed);
+    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_splices: 0, gone: false, tag: r.tag };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
   }
 
   /// stops every voice (a new page: the voices of the old one have no owner any more)
-  fn reset(&self) -> usize {
+  /// stops every voice but those in `keep` (a reloaded page took those over)
+  fn reset(&self, keep: &[u32]) -> usize {
     let mut voices = self.voices.lock().unwrap();
-    let n = voices.values().filter(|v| !v.gone).count();
+    let mut n = 0;
     for (id, v) in voices.iter() {
+      if keep.contains(id) {
+        continue;
+      }
+      if !v.gone {
+        n += 1;
+      }
       let _ = self.shared.buses[v.bus].send(Cmd::Stop { id: *id, fade: 0.0 });
     }
-    // their ids may come back from the new page: forget them now
-    voices.clear();
+    voices.retain(|id, _| keep.contains(id));
     n
+  }
+
+  /// the voices playing now, with what the UI tagged them with
+  fn live_voices(&self) -> LiveVoices {
+    let names = self.shared.names.lock().unwrap().clone();
+    let voices = self
+      .voices
+      .lock()
+      .unwrap()
+      .iter()
+      .filter(|(_, e)| !e.gone && e.shared.state.load(Ordering::Acquire) != ST_ENDED)
+      .map(|(id, e)| {
+        let total = e.pending.as_ref().map_or(&e.current, |p| &p.0).total();
+        LiveVoice {
+          id: *id,
+          tag: e.tag.clone(),
+          bus: names.get(e.bus).cloned().flatten().unwrap_or_default(),
+          path: e.path.clone(),
+          state: if e.shared.state.load(Ordering::Acquire) == ST_PAUSED { "paused" } else { "playing" },
+          elapsed: e.shared.elapsed(),
+          duration: total.map_or(0.0, |t| t / e.speed),
+        }
+      })
+      .collect();
+    LiveVoices { voices, max_id: self.max_id.load(Ordering::Relaxed) }
   }
 
   fn volume(&self, bus: &str, db: f32) -> Result<(), String> {
@@ -1303,14 +1374,21 @@ pub fn audio_play_ltc(req: LtcReq, engine: EngineState<'_>) -> Result<(), String
   engine.play_ltc(req)
 }
 
-/// the UI (re)loaded: stops what an earlier page left playing; returns how many voices
+/// the UI (re)loaded: stops what an earlier page left playing, but the voices it took
+/// over (`keep`); returns how many voices were stopped
 #[tauri::command]
-pub fn audio_reset(engine: EngineState<'_>) -> usize {
-  let n = engine.reset();
+pub fn audio_reset(keep: Option<Vec<u32>>, engine: EngineState<'_>) -> usize {
+  let n = engine.reset(&keep.unwrap_or_default());
   if n > 0 {
     log::info!("audio: {n} voices of an earlier page stopped");
   }
   n
+}
+
+/// the voices playing now (a reloaded page takes them over)
+#[tauri::command]
+pub fn audio_voices(engine: EngineState<'_>) -> LiveVoices {
+  engine.live_voices()
 }
 
 /// a bus volume as the fader moves (straight to the mixer, with a short ramp)
@@ -1407,9 +1485,17 @@ mod tests {
         speed: 1.0,
         matrix: None,
         channels: 0,
+        tag: "i1".into(),
       })
       .unwrap();
     thread::sleep(Duration::from_millis(800));
+    // a reloaded page sees the voice by its tag, and keeps it
+    let live = engine.live_voices();
+    assert!(live.max_id >= 1);
+    if let Some(v) = live.voices.iter().find(|v| v.id == 1) {
+      assert_eq!((v.tag.as_str(), v.bus.as_str()), ("i1", "queue"));
+    }
+    assert_eq!(engine.reset(&[1]), 0);
     let s = got.lock().unwrap();
     // ~0.8 s at 48 kHz stereo, the 0.5 s sine in it
     assert!(s.len() > 48000 * 2 / 2, "{} samples", s.len());
@@ -1479,8 +1565,10 @@ mod tests {
       speed: 1.0,
       matrix: None,
       channels: 0,
+      tag: String::new(),
     };
     engine.play(req(1, plain)).unwrap();
+
     // an endless 0.2 s loop, devamped after a while: it plays its pass to the end and stops
     engine.play(req(2, PlanSpec { play_count: 0, ..PlanSpec::plain(0.0, 0.2) })).unwrap();
     thread::sleep(Duration::from_millis(700));

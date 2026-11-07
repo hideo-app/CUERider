@@ -1,18 +1,19 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
-import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
-import { isWebTarget, busEnabled, outputEnabled, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings } from '../types'
+import type { BusId, Cue, CueList, MediaCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
+import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings } from '../types'
 import type { CueRouting } from '../model/matrix'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
 import { audioEngine, keepPreloaded, listOutputDevices, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
-import { isLocalPath, nativeAudio, NativeVoice, planOf, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
+import { isLocalPath, nativeAudio, NativeVoice, planOf, type LiveVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
+import { elapsedNow, parentsFirst, readLiveState, restartOffset, writeLiveState, type LiveKind, type SavedInstance } from '../engine/liveState'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type Handle } from '../engine/handle'
 import type { VoiceOptions } from '../engine/mediaVoice'
 import { BUFFER_MAX_SECONDS, preloadBuffer } from '../engine/bufferVoice'
-import { Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
+import { GroupHandle, Runtime, type Instance, type MediaStartOptions } from '../engine/runtime/runtime'
 import { isSkipped, locate, playheadAfterGo, walk } from '../model/tree'
 import { useShowStore } from './show'
 import { TextProxy } from '../engine/textProxy'
@@ -145,20 +146,48 @@ export const useTransportStore = defineStore('transport', () => {
    * the sound of a video played here on a bus: through the native engine when it can read
    * the file, else Web Audio (other containers, rate changes that keep the pitch)
    */
-  function videoSound(bus: EngineBusId, cue: VideoCue, opts: VoiceOptions): Handle {
+  function videoSound(bus: EngineBusId, cue: VideoCue, opts: VoiceOptions, tag: string): Handle {
     const native = nativeAudio().available && isLocalPath(cue.file) && NATIVE_VIDEO.test(cue.file) && !(cue.preservePitch && (cue.rate || 1) !== 1)
-    return native ? new NativeVoice(bus, cue.file, opts, cue.fileDuration) : audioEngine().bus(bus).createVoice(opts)
+    if (!native) return audioEngine().bus(bus).createVoice(opts)
+    const nv = new NativeVoice(bus, cue.file, opts, cue.fileDuration)
+    nv.tag = tag
+    return nv
   }
 
-  /** a media cue on a bus that is off: its timing only (loops: until stopped) */
-  function silentFor(cue: MediaCue): Handle {
+  /** how long a media cue on a bus that is off keeps its timing (loops: until stopped) */
+  function silentLength(cue: MediaCue): number {
     const passes = cue.playCount === 0 ? Infinity : Math.max(1, cue.playCount || 1)
-    return new TimerHandle((mediaLength(cue) / (cue.rate || 1)) * passes)
+    return (mediaLength(cue) / (cue.rate || 1)) * passes
+  }
+  function silentFor(cue: MediaCue): Handle {
+    return new TimerHandle(silentLength(cue))
   }
 
   /** a preview plays on the preview output when there is one, never on air */
   function audioBusFor(cue: MediaCue, preview: boolean): EngineBusId {
     return preview && settings.value.audition.enabled ? 'audition' : busOf(cue, showStore.listOfCue(cue.id), settings.value)
+  }
+
+  /** a Timecode cue's generator and clock; `ltcVoice`: the LTC voice an earlier page started */
+  function timecodeHandle(cue: TimecodeCue, iid: string, ltcVoice?: number): TimecodeHandle {
+    if (cue.mode === 'ltc') {
+      const list = showStore.listOfCue(cue.id)
+      const bus = isBusId(cue.bus, settings.value) ? cue.bus : list && isBusId(list.bus, settings.value) ? list.bus : QUEUE_BUS
+      if (!nativeAudio().available) throw new Error(t('tc.ltcDesktop'))
+      const gen = new LtcGenerator(cue.fps, bus, cue.level, (m) => notify(cueMsg(cue, m)), iid)
+      if (ltcVoice !== undefined) gen.attach(ltcVoice)
+      return new TimecodeHandle(cue, gen)
+    }
+    let out: MIDIOutput | null = null
+    const gen = new MtcGenerator(
+      cue.fps,
+      (bytes, at) => out?.send(bytes, at > 0 ? at : undefined),
+      () => (out as (MIDIOutput & { clear?: () => void }) | null)?.clear?.(),
+      async () => {
+        out = await midiOutput(cue.outputId || settings.value.midi.outputId)
+      },
+    )
+    return new TimecodeHandle(cue, gen)
   }
 
   // ---------------------------------------------------------------- as-run log
@@ -200,6 +229,8 @@ export const useTransportStore = defineStore('transport', () => {
           if (busId !== 'audition' && !busEnabled(settings.value, busId)) return silentFor(cue)
           if (wantsNative(cue)) {
             const nv = new NativeVoice(busId, cue.file, voiceOpts(cue, o, busId), cue.fileDuration)
+            // a reloaded page finds the voice by its instance
+            nv.tag = iid
             nv.onError = (m) => notify(cueMsg(cue, m))
             return nv
           }
@@ -214,8 +245,8 @@ export const useTransportStore = defineStore('transport', () => {
           const { url: _url, ...opts } = voiceOpts(cue, o, route.bus)
           const soundOn = busEnabled(settings.value, route.bus)
           // video bus off: no picture; the sound (if its bus is on) or the timing only
-          if (!outputEnabled(settings.value, route.target)) return soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus)) : silentFor(cue)
-          const companion = route.separate && soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus)) : null
+          if (!outputEnabled(settings.value, route.target)) return soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus), iid) : silentFor(cue)
+          const companion = route.separate && soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus), `${iid}:sound`) : null
           const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
@@ -247,24 +278,7 @@ export const useTransportStore = defineStore('transport', () => {
         notify(cueMsg(cue, String((e as Error).message ?? e))),
       )
     },
-    timecode: (cue) => {
-      if (cue.mode === 'ltc') {
-        const list = showStore.listOfCue(cue.id)
-        const bus = isBusId(cue.bus, settings.value) ? cue.bus : list && isBusId(list.bus, settings.value) ? list.bus : QUEUE_BUS
-        if (!nativeAudio().available) throw new Error(t('tc.ltcDesktop'))
-        return new TimecodeHandle(cue, new LtcGenerator(cue.fps, bus, cue.level, (m) => notify(cueMsg(cue, m))))
-      }
-      let out: MIDIOutput | null = null
-      const gen = new MtcGenerator(
-        cue.fps,
-        (bytes, at) => out?.send(bytes, at > 0 ? at : undefined),
-        () => (out as (MIDIOutput & { clear?: () => void }) | null)?.clear?.(),
-        async () => {
-          out = await midiOutput(cue.outputId || settings.value.midi.outputId)
-        },
-      )
-      return new TimecodeHandle(cue, gen)
-    },
+    timecode: (cue, iid) => timecodeHandle(cue, iid),
     played: (cue) => {
       if (settings.value.autoRemovePlayed && showStore.listOfCue(cue.id)?.kind === 'list') showStore.removeCue(cue.id)
     },
@@ -458,6 +472,203 @@ export const useTransportStore = defineStore('transport', () => {
     }
   }
 
+  // ---------------------------------------------------------------- page reload
+  // The native engine, the output windows and the web outputs outlive the page. What is on
+  // air is kept in sessionStorage; after a reload `resume` takes it over (same instances,
+  // the sound never stops) instead of leaving it out of reach.
+
+  /** how an instance plays (what a new page needs to get it back) */
+  function kindOf(h: Handle | null, cue: Cue): LiveKind {
+    if (!h) return 'prewait'
+    if (h instanceof GroupHandle) return 'group'
+    if (h instanceof NativeVoice) return 'native'
+    if (h instanceof VideoProxy) return 'video'
+    if (h instanceof TextProxy) return 'text'
+    if (h instanceof TimecodeHandle) return 'timecode'
+    if (h instanceof TimerHandle) return 'timer'
+    return isMediaCue(cue) ? 'web' : 'timer'
+  }
+
+  /** set once `resume` has run: before that the saved state must not be overwritten */
+  let resumed = false
+
+  function saveLive() {
+    if (!resumed) return
+    const instances: SavedInstance[] = []
+    for (const i of runtime.instances) {
+      if (i.state === 'stopping') continue
+      const cue = showStore.cueById(i.cueId)
+      if (!cue) continue
+      const h = runtime.handleOf(i.iid)
+      const kind = kindOf(h, cue)
+      instances.push({
+        iid: i.iid,
+        cueId: i.cueId,
+        parentIid: i.parentIid,
+        kind,
+        preview: i.preview,
+        paused: i.state === 'paused',
+        elapsed: kind === 'prewait' ? i.prewaitElapsed : (h?.elapsed ?? i.elapsed),
+        postWaitLeft: runtime.postWaitLeft(i.iid),
+        playlist: kind === 'group' ? runtime.playlistState(i.iid) : undefined,
+        video: h instanceof VideoProxy ? h.liveState() : undefined,
+        opacity: h instanceof TextProxy ? h.currentOpacity : undefined,
+        asrunDay: asrunDayOf.get(i.iid),
+      })
+    }
+    writeLiveState({
+      v: 1,
+      savedAt: Date.now(),
+      pausedAll: runtime.paused,
+      armOverride: { ...showStore.armOverride },
+      targetOverride: { ...showStore.targetOverride },
+      instances,
+    })
+  }
+  setInterval(saveLive, 250)
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', saveLive)
+
+  /** one saved instance back in the runtime; false = it is gone (ended while the page was away) */
+  async function adoptOne(s: SavedInstance, cue: Cue, elapsed: number, live: LiveVoice[], outputs: Record<string, Set<string>>, keepVoices: Set<number>, keepItems: Set<string>): Promise<boolean> {
+    const voice = (tag: string) => live.find((v) => v.tag === tag)
+    const base = { cue, iid: s.iid, parentIid: s.parentIid, paused: s.paused, preview: s.preview, onAir: !!s.asrunDay, postWaitLeft: s.postWaitLeft }
+    const o: MediaStartOptions = { fadeIn: 0, offset: 0, preview: s.preview }
+    let handle: Handle
+    let at = elapsed
+    switch (s.kind) {
+      case 'prewait':
+        return !!runtime.adopt({ ...base, handle: null, elapsed: 0, prewait: elapsed })
+      case 'group':
+        return !!runtime.adopt({ ...base, handle: null, elapsed, playlist: s.playlist })
+      case 'native': {
+        // still in the engine, or it ended while the page was away
+        const v = voice(s.iid)
+        if (!v || !isMediaCue(cue)) return false
+        keepVoices.add(v.id)
+        const nv = new NativeVoice(v.bus, cue.file, voiceOpts(cue, o, v.bus), cue.fileDuration, v.id)
+        nv.tag = s.iid
+        nv.onError = (m) => notify(cueMsg(cue, m))
+        await nv.attach(v)
+        handle = nv
+        at = v.elapsed
+        break
+      }
+      case 'web': {
+        // Web Audio died with the page: again from where it was (a short gap)
+        if (!isMediaCue(cue) || elapsed >= silentLength(cue)) return false
+        const offset = restartOffset(elapsed, cue.rate || 1, mediaEnd(cue) - cue.startAt)
+        handle = runtime.handleFor(cue, s.iid, { ...o, offset })
+        await handle.start()
+        break
+      }
+      case 'video': {
+        if (cue.type !== 'video') return false
+        const route = videoRoute(cue, showStore.listOfCue(cue.id), settings.value)
+        const onOutput = outputs[route.target]?.has(s.iid) ?? false
+        const sv = voice(`${s.iid}:sound`)
+        // its output is there and no longer shows it, nor plays its sound: it ended
+        if (!onOutput && !sv && videoBridge().ready[route.target]) return false
+        const full = voiceOpts(cue, o, route.bus)
+        const { url: _url, ...opts } = full
+        let companion: Handle | null = null
+        if (sv) {
+          keepVoices.add(sv.id)
+          const nv = new NativeVoice(sv.bus, cue.file, full, cue.fileDuration, sv.id)
+          nv.tag = sv.tag
+          await nv.attach(sv)
+          companion = nv
+        } else if (route.separate && busEnabled(settings.value, route.bus)) {
+          const offset = restartOffset(elapsed, cue.rate || 1, mediaEnd(cue) - cue.startAt)
+          companion = videoSound(route.bus, cue, { ...full, offset, fadeIn: 0 }, `${s.iid}:sound`)
+        }
+        const p = new VideoProxy(s.iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
+        p.onError = (m) => notify(cueMsg(cue, m))
+        p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
+        liveVideos.set(s.iid, { cueId: cue.id, proxy: p, o, key: route.key })
+        const vs = s.video ?? { levelDb: cue.volume, opacity: cue.opacity, elapsedBase: 0, companionBase: 0, shown: false }
+        if (sv) at = sv.elapsed + vs.companionBase
+        p.adopt({ ...vs, elapsed: at, paused: s.paused, onOutput, companionAttached: !!sv })
+        if (onOutput) keepItems.add(s.iid)
+        handle = p
+        break
+      }
+      case 'text': {
+        if (cue.type !== 'text' || (cue.duration > 0 && elapsed >= cue.duration + cue.fadeOut)) return false
+        const onOutput = outputs[cue.target]?.has(s.iid) ?? false
+        const tp = new TextProxy(s.iid, cue, 0, elapsed)
+        tp.onNotice = (m) => notify(cueMsg(cue, m), 'info')
+        tp.adopt(s.opacity ?? cue.opacity, onOutput, s.paused)
+        if (onOutput) keepItems.add(s.iid)
+        handle = tp
+        break
+      }
+      case 'timecode': {
+        if (cue.type !== 'timecode' || (cue.duration > 0 && elapsed >= cue.duration)) return false
+        const v = cue.mode === 'ltc' ? voice(s.iid) : undefined
+        if (v) keepVoices.add(v.id)
+        const th = timecodeHandle(cue, s.iid, v?.id)
+        await th.adopt(elapsed, s.paused, !!v)
+        handle = th
+        break
+      }
+      case 'timer': {
+        const dur =
+          cue.type === 'wait' || cue.type === 'fade' ? cue.duration : cue.type === 'midi' ? (cue.duration > 0 ? cue.duration : Infinity) : isMediaCue(cue) ? silentLength(cue) : 0
+        const off = cue.type === 'midi' ? () => void sendMidiBytes(cue.outputId || settings.value.midi.outputId, midiCueBytes(cue, true)).catch(() => {}) : undefined
+        if (elapsed >= dur) {
+          // a held MIDI note still gets its release
+          off?.()
+          return false
+        }
+        handle = new TimerHandle(dur, off, elapsed)
+        await handle.start()
+        break
+      }
+    }
+    return !!runtime.adopt({ ...base, handle, elapsed: at })
+  }
+
+  /**
+   * after a page reload (call once the show is loaded): takes over what the engine and the
+   * outputs still play for the instances the earlier page saved; stops what nobody takes
+   */
+  async function resume() {
+    if (resumed) return
+    const saved = readLiveState()
+    const now = Date.now()
+    const live = nativeAudio().available ? await nativeAudio().liveVoices().catch(() => [] as LiveVoice[]) : []
+    const outputs = await videoBridge().whatIsPlaying(saved ? 500 : 250)
+    const keepVoices = new Set<number>()
+    const keepItems = new Set<string>()
+    let lost = 0
+    if (saved) {
+      runtime.paused = saved.pausedAll
+      Object.assign(showStore.armOverride, saved.armOverride)
+      Object.assign(showStore.targetOverride, saved.targetOverride)
+      for (const s of parentsFirst(saved.instances)) {
+        const cue = showStore.cueById(s.cueId)
+        try {
+          if (cue && (await adoptOne(s, cue, elapsedNow(s, saved.savedAt, now), live, outputs, keepVoices, keepItems))) {
+            if (s.asrunDay) asrunDayOf.set(s.iid, s.asrunDay)
+          } else if (s.kind !== 'group' && s.kind !== 'prewait') lost++
+        } catch (e) {
+          console.warn('resume', s.cueId, e)
+          lost++
+        }
+      }
+    }
+    // what an earlier page left and nobody took over (another show, a cue removed meanwhile)
+    const stopped = nativeAudio().available ? await nativeAudio().reset([...keepVoices]).catch(() => 0) : 0
+    videoBridge().dropUnknown(keepItems)
+    resumed = true
+    saveLive()
+    version.value++
+    const taken = runtime.instances.length
+    if (taken) notify(t('resume.taken', { n: taken }), 'info')
+    if (stopped) notify(t('resume.orphans', { n: stopped }), 'info')
+    else if (lost && !taken) notify(t('resume.ended', { n: lost }), 'info')
+  }
+
   // ---------------------------------------------------------------- live video rerouting
   // changing a playing video's destination or sound output takes effect at once
   watch(
@@ -478,7 +689,8 @@ export const useTransportStore = defineStore('transport', () => {
         if (route.key === v.key) continue
         v.key = route.key
         const make = route.separate
-          ? (offset: number, playCount: number) => videoSound(route.bus, cue, { ...voiceOpts(cue, v.o, route.bus), offset, playCount, fadeIn: 0 })
+          ? (offset: number, playCount: number) => videoSound(route.bus, cue, { ...voiceOpts(cue, v.o, route.bus), offset, playCount, fadeIn: 0 }, `${iid}:sound`)
+
           : null
         v.proxy.reroute(route.target, route.audio, make)
       }
@@ -722,7 +934,9 @@ export const useTransportStore = defineStore('transport', () => {
   )
 
   return {
+    resume,
     runtime,
+
     running,
     runningByRef,
     toasts,

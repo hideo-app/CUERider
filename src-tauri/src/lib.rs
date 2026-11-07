@@ -157,6 +157,7 @@ pub fn run() {
       audio::audio_control,
       audio::audio_volume,
       audio::audio_reset,
+      audio::audio_voices,
       audio::audio_play_ltc,
       video::video_post,
       video::video_show,

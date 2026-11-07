@@ -389,3 +389,50 @@ describe('transport cues', () => {
     expect(played).toEqual([])
   })
 })
+
+describe('taking over after a page reload', () => {
+  it('adopts a playing cue: it stops, pauses and ends with its auto-follow, without starting again', async () => {
+    const a = audio('A', 10, { continueMode: 'auto-follow' })
+    const b = audio('B', 1)
+    setup([a, b])
+    const h = new FakeMedia(10, undefined, 6)
+    await h.start()
+    const inst = rt.adopt({ cue: a, iid: 'iOld1', parentIid: null, elapsed: 6, paused: false, preview: false, handle: h as unknown as Handle, onAir: true, postWaitLeft: null })!
+    expect(inst.iid).toBe('iOld1')
+    expect(started).toEqual([])
+    rt.pause('iOld1')
+    expect(inst.state).toBe('paused')
+    rt.resume('iOld1')
+    await advance(4100)
+    // its end went to the as-run log (its start was written by the earlier page)
+    expect(onAir).toEqual(['-A', '+B'])
+    expect(started).toEqual(['B'])
+  })
+
+  it('keeps a playlist going from the item that was playing', async () => {
+    const one = audio('one', 1)
+    const two = audio('two', 1)
+    const three = audio('three', 1)
+    const g = make('group', 'G', { mode: 'playlist', children: [one, two, three] }) as GroupCue
+    setup([g])
+    rt.adopt({ cue: g, iid: 'gOld', parentIid: null, elapsed: 1.5, paused: false, preview: false, handle: null, onAir: false, postWaitLeft: null, playlist: { order: [one.id, two.id, three.id], index: 1 } })
+    const h = new FakeMedia(1, undefined, 0.5)
+    await h.start()
+    rt.adopt({ cue: two, iid: 'tOld', parentIid: 'gOld', elapsed: 0.5, paused: false, preview: false, handle: h as unknown as Handle, onAir: true, postWaitLeft: null })
+    expect(names()).toEqual(['G', 'two'])
+    await advance(600)
+    expect(started).toEqual(['three'])
+    await advance(1100)
+    expect(names()).toEqual([])
+  })
+
+  it('carries on a pre-wait that had begun', async () => {
+    const a = audio('A', 1, { preWait: 2 })
+    setup([a])
+    rt.adopt({ cue: a, iid: 'pOld', parentIid: null, elapsed: 0, prewait: 1.5, paused: false, preview: false, handle: null, onAir: false, postWaitLeft: null })
+    await advance(400)
+    expect(started).toEqual([])
+    await advance(200)
+    expect(started).toEqual(['A'])
+  })
+})

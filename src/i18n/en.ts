@@ -846,6 +846,9 @@ const en: Record<keyof typeof it, string> = {
   'settings.timecodeWaiting': 'Waiting for MIDI Time Code…',
   'settings.timecodeHint': 'Cues with a timecode trigger start when the incoming MIDI Time Code reaches their time.',
   'top.timecodeTitle': 'Incoming timecode (green: running)',
+  'resume.taken': 'Taken over after the reload: {n} cues on air',
+  'resume.orphans': '{n} sounds of an earlier page stopped (cues no longer in the show)',
+  'resume.ended': '{n} cues ended while the page reloaded',
 }
 
 

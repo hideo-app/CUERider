@@ -61,7 +61,7 @@ export interface RuntimeDeps {
   /** MIDI cue: its message ('on') or the matching release of a held Note On / CC ('off') */
   sendMidi?(cue: Cue, phase: 'on' | 'off'): void
   /** Timecode cue: the generator (MTC / LTC), running until stopped or its duration */
-  timecode?(cue: TimecodeCue): Handle
+  timecode?(cue: TimecodeCue, iid: string): Handle
   /** a top-level list cue finished playing (auto-remove) */
   played(cue: Cue): void
   notify(msg: string, cue?: Cue): void
@@ -94,6 +94,32 @@ interface Control {
 let seq = 0
 const newIid = () => `i${Date.now().toString(36)}${(seq++).toString(36)}`
 
+/** a playlist group's place: its order (cue ids) and the item playing */
+export interface PlaylistState {
+  order: string[]
+  index: number
+}
+
+/** an instance a reloaded page takes over (see Runtime.adopt) */
+export interface AdoptSpec {
+  cue: Cue
+  iid: string
+  parentIid: string | null
+  /** seconds into its action (into its pre-wait, with `prewait`) */
+  elapsed: number
+  paused: boolean
+  preview: boolean
+  /** its handle, already running (media, text, timecode, timers); none for groups */
+  handle: Handle | null
+  /** still in its pre-wait: seconds of it gone by */
+  prewait?: number
+  /** was on the as-run log (its end gets written when it ends) */
+  onAir: boolean
+  /** auto-continue post-wait still to come, in seconds (null = none) */
+  postWaitLeft: number | null
+  playlist?: PlaylistState
+}
+
 export class Runtime {
   readonly instances: Instance[] = []
   private controls = new Map<string, Control>()
@@ -120,6 +146,95 @@ export class Runtime {
 
   handleOf(iid: string): Handle | null {
     return this.controls.get(iid)?.handle ?? null
+  }
+
+  /** a media / text cue's handle, as the runtime would make it (a reloaded page restarts Web Audio cues with it) */
+  handleFor(cue: Cue, iid: string, opts: MediaStartOptions): Handle {
+    return this.d.createHandle(cue, iid, opts)
+  }
+
+  /** where a playlist group is (to be taken over after a page reload) */
+  playlistState(iid: string): PlaylistState | undefined {
+    return this.playlists.get(iid)?.()
+  }
+
+  /** post-wait still to come for an instance, seconds (null = none pending) */
+  postWaitLeft(iid: string): number | null {
+    const t = [...(this.controls.get(iid)?.timers ?? [])][0]
+    return t ? Math.max(0, t.duration - t.elapsed) : null
+  }
+
+  // ---------------------------------------------------------------- taking over
+  /**
+   * An instance that kept running while the page reloaded (its sound in the native
+   * engine, its picture in an output): it joins the runtime as if it had been started
+   * here, without starting its action again. Parents must be adopted before children.
+   */
+  adopt(a: AdoptSpec): Instance | null {
+    const { cue } = a
+    const list = this.d.listOf(cue.id)
+    if (!list || this.controls.has(a.iid)) return null
+    const parent = a.parentIid ? this.controls.get(a.parentIid) : undefined
+    const parentIid = parent ? a.parentIid : null
+    const via: FireVia = a.preview ? 'preview' : parentIid ? 'child' : 'trigger'
+    const inst: Instance = this.d.track({
+      iid: a.iid,
+      cueId: cue.id,
+      listId: list.id,
+      parentIid,
+      type: cue.type,
+      number: cue.number,
+      name: cue.name,
+      color: cue.color,
+      state: a.prewait !== undefined ? 'prewait' : 'running',
+      elapsed: a.prewait !== undefined ? 0 : a.elapsed,
+      duration: 0,
+      prewaitElapsed: a.prewait ?? 0,
+      prewaitDuration: cue.preWait,
+      loop: isMediaCue(cue) ? cue.playCount === 0 : false,
+      seekable: isMediaCue(cue) || cue.type === 'timecode',
+      fromCart: list.kind === 'cart',
+      preview: a.preview,
+      videoTarget: isVisualCue(cue) ? cue.target : undefined,
+    } satisfies Instance)
+    const ctl: Control = { inst, handle: null, prewait: null, timers: new Set(), children: new Set(), ended: false, stopped: false }
+    this.controls.set(inst.iid, ctl)
+    this.instances.push(inst)
+    parent?.children.add(inst.iid)
+
+    if (a.prewait !== undefined) {
+      ctl.prewait = new Timer(cue.preWait, () => this.startAction(cue, ctl, via, this.d.isArmed(cue)), a.prewait)
+      ctl.prewait.start()
+      if (a.paused) {
+        ctl.prewait.pause()
+        inst.state = 'paused'
+      }
+      this.onChange?.()
+      return inst
+    }
+    if (a.postWaitLeft !== null && cue.continueMode === 'auto-continue' && !a.preview) this.schedulePostWait(ctl, cue, via, a.postWaitLeft)
+    let handle = a.handle
+    if (isGroupCue(cue)) {
+      handle = this.groupHandle(cue, ctl, { elapsed: a.elapsed, playlist: a.playlist })
+      void handle.start()
+    }
+    if (!handle) {
+      this.remove(inst.iid)
+      return null
+    }
+    ctl.handle = handle
+    handle.onEnded = () => this.finish(ctl, cue, via)
+    if (cue.triggers.duck.enabled && !a.preview) {
+      this.duckers.set(inst.iid, { listId: inst.listId, gain: dbToGain(-Math.abs(cue.triggers.duck.amount)), fade: cue.triggers.duck.fadeTime })
+      this.applyDucking(inst.listId)
+    } else if (handle.duck) this.applyDuckTo(inst, handle, 0)
+    if (a.onAir && !a.preview) this.onAirIds.add(inst.iid)
+    if (a.paused) {
+      handle.pause()
+      inst.state = 'paused'
+    }
+    this.onChange?.()
+    return inst
   }
 
   // ---------------------------------------------------------------- firing
@@ -374,7 +489,7 @@ export class Runtime {
         return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity, () => this.d.sendMidi?.(cue, 'off'))
       }
       case 'timecode':
-        return this.d.timecode?.(cue) ?? new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
+        return this.d.timecode?.(cue, iid) ?? new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
       case 'memo':
         return null
     }
@@ -489,7 +604,9 @@ export class Runtime {
     const i = this.instances.findIndex((x) => x.iid === iid)
     if (i >= 0) this.instances.splice(i, 1)
     this.controls.delete(iid)
+    this.playlists.delete(iid)
     this.onChange?.()
+
   }
 
   // ---------------------------------------------------------------- ducking
@@ -530,7 +647,7 @@ export class Runtime {
   private pending = new Map<string, number>()
   private allPostWaits = new Set<Timer>()
 
-  private schedulePostWait(ctl: Control, cue: Cue, via: FireVia) {
+  private schedulePostWait(ctl: Control, cue: Cue, via: FireVia, delay = cue.postWait) {
     const parent = ctl.inst.parentIid
     if (parent) this.pending.set(parent, (this.pending.get(parent) ?? 0) + 1)
     const done = () => {
@@ -542,11 +659,11 @@ export class Runtime {
       if (parent) this.pending.set(parent, (this.pending.get(parent) ?? 1) - 1)
       this.maybeEndGroup(parent)
     }
-    if (cue.postWait <= 0) {
+    if (delay <= 0) {
       queueMicrotask(() => (ctl.stopped ? cancel() : done()))
       return
     }
-    const t: Timer = new Timer(cue.postWait, () => {
+    const t: Timer = new Timer(delay, () => {
       ctl.timers.delete(t)
       this.allPostWaits.delete(t)
       done()
@@ -581,12 +698,13 @@ export class Runtime {
   /** extra "still busy" checks per group (e.g. playlist with more items) */
   private groupBusy = new Map<string, () => boolean>()
 
-  private groupHandle(group: GroupCue, ctl: Control): Handle {
+  /** `resume`: a group taken over after a reload (its children are adopted, not fired) */
+  private groupHandle(group: GroupCue, ctl: Control, resume?: { elapsed: number; playlist?: PlaylistState }): Handle {
     const kids = () => group.children.filter((c) => !isSkipped(c) && this.d.isArmed(c))
     const iid = ctl.inst.iid
     const h = new GroupHandle(() => {
       for (const child of [...ctl.children]) this.stop(child, 0)
-    })
+    }, resume?.elapsed ?? 0)
     h.fadeAll = (fade) => {
       for (const child of [...ctl.children]) this.stop(child, fade)
     }
@@ -595,6 +713,12 @@ export class Runtime {
 
     h.begin = () => {
       const children = kids()
+      if (resume) {
+        // its children come back by themselves; a playlist carries on from where it was
+        if (group.mode === 'playlist' && resume.playlist) this.runPlaylist(group, ctl, h, children, resume.playlist)
+        queueMicrotask(() => this.maybeEndGroup(iid))
+        return
+      }
       if (!children.length) return h.complete()
       switch (group.mode) {
         case 'timeline':
@@ -629,12 +753,23 @@ export class Runtime {
     return h
   }
 
-  private runPlaylist(group: GroupCue, ctl: Control, h: GroupHandle, children: Cue[]) {
+  /** playlist groups: where each one is */
+  private playlists = new Map<string, () => PlaylistState>()
+
+  private runPlaylist(group: GroupCue, ctl: Control, h: GroupHandle, children: Cue[], resume?: PlaylistState) {
     const iid = ctl.inst.iid
     let order = group.shuffle ? shuffle(children, this.d.random ?? Math.random) : children
     let index = 0
     let crossfadeStarted = false
     let current: Instance | null = null
+    if (resume) {
+      const byId = new Map(children.map((c) => [c.id, c]))
+      order = resume.order.map((id) => byId.get(id)).filter((c): c is Cue => !!c)
+      index = Math.min(resume.index, Math.max(0, order.length - 1))
+    }
+    /** the item playing: after a reload, the adopted child of that cue */
+    const playing = () => (current ??= this.instances.find((x) => x.parentIid === iid && x.cueId === order[index]?.id) ?? null)
+    this.playlists.set(iid, () => ({ order: order.map((c) => c.id), index }))
     const playAt = (i: number, fadeIn?: number) => {
       if (i >= order.length) {
         if (!group.loop) return false
@@ -650,20 +785,23 @@ export class Runtime {
     }
     this.groupBusy.set(iid, () => index < order.length - 1 || group.loop)
     ctl.onChildEnd = (child) => {
-      if (child !== current) return
+      // an adopted item may never have been looked up: it is the one of that cue
+      const cur = playing()
+      if (cur ? child !== cur : child.cueId !== order[index]?.id) return
       if (!crossfadeStarted && !h.stopped) playAt(index + 1)
     }
     // crossfade: start the next one before the current ends
     h.onTick = () => {
-      if (!group.crossfade || !current || crossfadeStarted || h.stopped) return
-      const left = current.duration > 0 ? current.duration - current.elapsed : Infinity
-      if (current.state === 'running' && left <= group.crossfadeTime) {
+      const now = playing()
+      if (!group.crossfade || !now || crossfadeStarted || h.stopped) return
+      const left = now.duration > 0 ? now.duration - now.elapsed : Infinity
+      if (now.state === 'running' && left <= group.crossfadeTime) {
         crossfadeStarted = true
-        const prev = current
+        const prev = now
         if (playAt(index + 1, group.crossfadeTime)) this.stop(prev.iid, Math.max(0.05, left))
       }
     }
-    playAt(0)
+    if (!resume) playAt(0)
   }
 
   // ---------------------------------------------------------------- transport
@@ -839,7 +977,7 @@ export class Runtime {
 
 /** container handle for a Group cue: elapsed runs while any child does */
 export class GroupHandle implements Handle {
-  private watch = new Timer(Infinity, () => {})
+  private watch: Timer
   private done = false
   stopped = false
   onEnded?: () => void
@@ -850,8 +988,9 @@ export class GroupHandle implements Handle {
   resumeAll?: () => void
   private readonly stopChildren: () => void
 
-  constructor(stopChildren: () => void) {
+  constructor(stopChildren: () => void, already = 0) {
     this.stopChildren = stopChildren
+    this.watch = new Timer(Infinity, () => {}, already)
   }
 
   get elapsed() {

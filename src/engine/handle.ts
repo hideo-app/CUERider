@@ -53,9 +53,11 @@ export class Timer {
   readonly duration: number
   private readonly cb: () => void
 
-  constructor(duration: number, cb: () => void) {
+  /** `already`: seconds counted before start (a timer taken over after a page reload) */
+  constructor(duration: number, cb: () => void, already = 0) {
     this.duration = duration
     this.cb = cb
+    this.accumulated = Math.max(0, already)
   }
 
   get elapsed(): number {
@@ -111,9 +113,9 @@ export class TimerHandle implements Handle {
   /** runs once when the timer ends or is stopped (e.g. a held MIDI cue sends its "off") */
   private onFinish?: () => void
 
-  /** `duration`: seconds; Infinity = runs until stopped */
-  constructor(duration: number, onFinish?: () => void) {
-    this.timer = new Timer(duration, () => this.finish())
+  /** `duration`: seconds; Infinity = runs until stopped; `already`: seconds gone by (taken over) */
+  constructor(duration: number, onFinish?: () => void, already = 0) {
+    this.timer = new Timer(duration, () => this.finish(), already)
     this.onFinish = onFinish
   }
 

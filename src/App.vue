@@ -333,7 +333,8 @@ let unlistenDrop: (() => void) | null = null
 let unlistenClose: (() => void) | null = null
 
 function onBeforeUnload(e: BeforeUnloadEvent) {
-  if (show.dirty) e.preventDefault()
+  // unsaved changes, or something on air (a reload takes it over, but ask first)
+  if (show.dirty || transport.running.length) e.preventDefault()
 }
 
 watch(
@@ -358,6 +359,8 @@ watch(
 
 onMounted(async () => {
   await show.restoreAutosave()
+  // what an earlier page (before a reload) still has on air: taken over, not stopped
+  await transport.resume()
   startOscControl(show, transport)
   startMidi(show, transport)
   startWallClock(show, transport)

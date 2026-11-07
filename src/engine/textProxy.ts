@@ -20,14 +20,34 @@ export class TextProxy implements Handle, LinkedOutput {
   /** non-fatal information for the operator (e.g. OBS not connected yet) */
   onNotice?: (msg: string) => void
 
-  constructor(iid: string, cue: TextCue, fadeIn: number) {
+  /** `already`: seconds it has been on (taken over after a page reload) */
+  constructor(iid: string, cue: TextCue, fadeIn: number, already = 0) {
     this.iid = iid
     this.cue = JSON.parse(JSON.stringify(cue))
     this.fadeIn = fadeIn
     this.opacity = cue.opacity
     // 0 = until stopped; the end fade-out happens inside the duration
-    this.timer = new Timer(cue.duration > 0 ? cue.duration : Infinity, () => this.stop(this.cue.fadeOut))
+    this.timer = new Timer(cue.duration > 0 ? cue.duration : Infinity, () => this.stop(this.cue.fadeOut), already)
   }
+
+  get currentOpacity() {
+    return this.opacity
+  }
+
+  /**
+   * takes over a title an earlier page showed, instead of `start`: its time goes on from
+   * `already`; `onOutput` = the output still shows it (else it is shown again, no fade)
+   */
+  adopt(opacity: number, onOutput: boolean, paused: boolean) {
+    this.opacity = opacity
+    this.timer.start()
+    if (paused) this.timer.pause()
+    this.started = true
+    const b = videoBridge()
+    b.link(this)
+    if (!onOutput && b.ready[this.cue.target]) this.show(0)
+  }
+
 
   get target() {
     return this.cue.target

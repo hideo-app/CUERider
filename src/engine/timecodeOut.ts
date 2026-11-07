@@ -81,6 +81,21 @@ export class TimecodeHandle implements Handle {
     this.go(0)
   }
 
+  /**
+   * taken over after a page reload, instead of `start`: the clock goes on from `elapsed`.
+   * `live` = the generator still runs (LTC in the engine); otherwise it starts again there
+   * (MTC: a full frame, then the quarter frames)
+   */
+  async adopt(elapsed: number, paused: boolean, live: boolean) {
+    await this.gen.prepare?.()
+    if (live) {
+      this.started = true
+      this.startedAt = performance.now() - elapsed * 1000
+      this.armEnd()
+    } else this.go(elapsed)
+    if (paused) this.pause()
+  }
+
   tick() {}
 
   pause() {
@@ -188,12 +203,20 @@ export class LtcGenerator implements TcGenerator {
   private bus: EngineBusId
   private levelDb: number
   private onError: (msg: string) => void
+  /** the instance it belongs to, told to the engine (a reloaded page finds the voice by it) */
+  private tag: string
 
-  constructor(fps: TcFps, bus: EngineBusId, levelDb: number, onError: (msg: string) => void) {
+  constructor(fps: TcFps, bus: EngineBusId, levelDb: number, onError: (msg: string) => void, tag = '') {
     this.fps = fps
     this.bus = bus
     this.levelDb = levelDb
     this.onError = onError
+    this.tag = tag
+  }
+
+  /** the LTC voice an earlier page started, still playing */
+  attach(id: number) {
+    this.id = id
   }
 
   run(frame: number) {
@@ -201,7 +224,7 @@ export class LtcGenerator implements TcGenerator {
     const id = nextVoiceId()
     this.id = id
     nativeAudio()
-      .playLtc({ id, bus: this.bus, fps: this.fps, startFrame: frame, levelDb: this.levelDb })
+      .playLtc({ id, bus: this.bus, fps: this.fps, startFrame: frame, levelDb: this.levelDb, tag: this.tag })
       .catch((e) => this.onError(String((e as Error)?.message ?? e)))
   }
 

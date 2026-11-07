@@ -139,12 +139,28 @@ class NativeAudio {
     if (!this.listening) {
       this.listening = import('@tauri-apps/api/event').then(async ({ listen }) => {
         await listen<StatePayload>('audio-state', (e) => this.onState(e.payload))
-        // the engine outlives the page: after a reload it may still play voices nobody here
-        // knows (they could not be stopped, and their ids would clash with the new ones)
-        await tauriInvoke('audio_reset').catch((e) => console.warn('audio_reset', e))
+        // after a reload the engine may still play an earlier page's voices: new ids above theirs
+        await tauriInvoke<{ maxId: number }>('audio_voices')
+          .then((r) => seedVoiceIds(r.maxId))
+          .catch(() => {})
       })
     }
     return this.listening
+  }
+
+  /**
+   * what the engine still plays (it outlives the page: after a reload the new page takes
+   * these voices over); new ids start above the ones it has used
+   */
+  async liveVoices(): Promise<LiveVoice[]> {
+    const r = await tauriInvoke<{ voices: LiveVoice[]; maxId: number }>('audio_voices')
+    seedVoiceIds(r.maxId)
+    return r.voices
+  }
+
+  /** stops every voice but those taken over (`keep`); returns how many were stopped */
+  reset(keep: number[]): Promise<number> {
+    return tauriInvoke<number>('audio_reset', { keep })
   }
 
   private onState(p: StatePayload) {
@@ -211,7 +227,8 @@ class NativeAudio {
   }
 
   /** a Timecode cue's LTC on a bus, from a timecode label number */
-  async playLtc(req: { id: number; bus: EngineBusId; fps: number; startFrame: number; levelDb: number }): Promise<void> {
+  async playLtc(req: { id: number; bus: EngineBusId; fps: number; startFrame: number; levelDb: number; tag?: string }): Promise<void> {
+
     await this.listen()
     return tauriInvoke('audio_play_ltc', { req })
   }
@@ -239,10 +256,28 @@ let nextId = 1
 export function nextVoiceId(): number {
   return nextId++
 }
+/** new ids start above `used` (the voices an earlier page left in the engine) */
+export function seedVoiceIds(used: number) {
+  nextId = Math.max(nextId, used + 1)
+}
+
+/** a voice still in the engine (`audio_voices`) */
+export interface LiveVoice {
+  id: number
+  /** what the page that started it said it is: `<instance id>` or `<instance id>:sound` */
+  tag: string
+  bus: string
+  path: string
+  state: 'playing' | 'paused'
+  elapsed: number
+  duration: number
+}
 
 /** an audio cue playing in the native engine */
 export class NativeVoice implements Handle {
-  readonly id = nextId++
+  readonly id: number
+  /** told to the engine with the voice: the instance it belongs to (see audio_voices) */
+  tag = ''
   get clockId() {
     return this.id
   }
@@ -265,11 +300,30 @@ export class NativeVoice implements Handle {
   /** file length known to the show (s), until the engine reports it */
   private fileDuration: number
 
-  constructor(bus: EngineBusId, path: string, opts: VoiceOptions, fileDuration: number) {
+  /** `id`: an engine voice already playing (taken over with `attach`) */
+  constructor(bus: EngineBusId, path: string, opts: VoiceOptions, fileDuration: number, id?: number) {
+    this.id = id ?? nextId++
     this.bus = bus
     this.path = path
     this.opts = opts
     this.fileDuration = fileDuration
+  }
+
+  /**
+   * takes over a voice an earlier page started (instead of `start`): it keeps playing,
+   * this handle follows and controls it
+   */
+  async attach(live: Pick<LiveVoice, 'state' | 'elapsed'>): Promise<void> {
+    await this.engine.listen()
+    this.engine.register(this)
+    this.latencyNoted = true
+    this._paused = live.state === 'paused'
+    // until the first report
+    this.opts = { ...this.opts, offset: live.elapsed }
+    // the engine reports a playing voice ~30 times a second: none at all = it ended meanwhile
+    setTimeout(() => {
+      if (!this.snap) this.finish()
+    }, 2000)
   }
 
   private get engine() {
@@ -326,6 +380,7 @@ export class NativeVoice implements Handle {
         pan: this.opts.pan || 0,
         fadeIn: this.opts.fadeIn,
         fadeOut: this.opts.fadeOut,
+        tag: this.tag,
         matrix: this.opts.routing ? cueGains(this.opts.routing, this.opts.routing.outputs) : null,
         channels: this.opts.routing?.fileChannels ?? 0,
       })

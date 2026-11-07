@@ -844,6 +844,9 @@ export default {
   'settings.timecodeWaiting': 'In attesa di MIDI Time Code…',
   'settings.timecodeHint': 'Le cue con un trigger timecode partono quando il MIDI Time Code in ingresso arriva al loro tempo.',
   'top.timecodeTitle': 'Timecode in ingresso (verde: in corsa)',
+  'resume.taken': 'Ripreso dopo il ricaricamento: {n} cue in onda',
+  'resume.orphans': '{n} suoni di una pagina precedente fermati (cue non più nello show)',
+  'resume.ended': '{n} cue sono finite mentre la pagina si ricaricava',
 }
 
 

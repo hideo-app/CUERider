@@ -99,6 +99,21 @@ class VideoBridge {
   private lastBuses: ToOutput | null = null
   /** outputs that answered (window, web output ids) */
   ready: Record<VideoTarget, boolean> = {}
+  /** what each output said it shows (item ids), at its last 'ready' */
+  readonly playing: Record<VideoTarget, Set<string>> = {}
+
+  /** asks every output what it shows; answers that come within `ms` */
+  async whatIsPlaying(ms = 500): Promise<Record<VideoTarget, Set<string>>> {
+    this.post({ t: 'ping' })
+    await new Promise((r) => setTimeout(r, ms))
+    return { ...this.playing }
+  }
+
+  /** an earlier page's items that nobody here took over: off the outputs */
+  dropUnknown(keep: Set<string>) {
+    for (const [target, ids] of Object.entries(this.playing))
+      for (const iid of ids) if (!keep.has(iid) && !this.linked.has(iid)) this.post({ t: 'stop', fade: 0, target, iid } as ToOutput)
+  }
   /** port of the local web output server (0 = not available) */
   webPort = 0
   /** keyboard shortcuts pressed while the output window has focus */
@@ -122,18 +137,14 @@ class VideoBridge {
     return this.native.has(target)
   }
 
-  private webCleared = false
-
   constructor() {
     if (this.ch) this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
     if (isTauri) {
       import('@tauri-apps/api/event')
         .then(({ listen }) => listen<FromOutput>('video-output', (e) => this.receive(e.payload)))
-        .then(() => {
-          // the outputs outlive the page: after a reload nothing here plays what they still show
-          this.post({ t: 'clear' })
-          this.post({ t: 'ping' })
-        })
+        // the outputs outlive the page: after a reload they say what they still show
+        // (`playing`), and the new page takes it over (transport resume)
+        .then(() => this.post({ t: 'ping' }))
         .catch(() => {})
       this.connectWeb()
     } else this.post({ t: 'ping' })
@@ -150,13 +161,7 @@ class VideoBridge {
       if (!this.webPort) return
     }
     const ws = new WebSocket(`ws://127.0.0.1:${this.webPort}/ws`)
-    ws.onopen = () => {
-      // first connection of this page: the web outputs may still show what an earlier page
-      // played (a later reconnection during the show keeps what is on screen)
-      if (!this.webCleared) ws.send(JSON.stringify({ t: 'clear' } satisfies ToOutput))
-      this.webCleared = true
-      ws.send(JSON.stringify({ t: 'ping' } satisfies ToOutput))
-    }
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'ping' } satisfies ToOutput))
     ws.onmessage = (ev) => {
       try {
         this.receive(JSON.parse(ev.data))
@@ -198,6 +203,7 @@ class VideoBridge {
         ;(this.waiters[m.target] ?? []).splice(0).forEach((f) => f())
         if (this.lastBuses) this.post(this.lastBuses)
         const playing = new Set(m.playing ?? [])
+        this.playing[m.target] = playing
         ;[...this.linked.values()].filter((p) => p.target === m.target).forEach((p) => p.remoteReady(playing))
         this.changed()
         break
@@ -337,7 +343,20 @@ const RESYNC_DRIFT_S = 0.2
 /** …at most this often (a seek is a small visible jump) */
 const RESYNC_EVERY_MS = 3000
 
+/** how a playing video stands, kept across a page reload */
+export interface VideoLiveState {
+  levelDb: number
+  opacity: number
+  /** seconds of whole passes the output's own count leaves out */
+  elapsedBase: number
+  /** same for the companion voice */
+  companionBase: number
+  /** the output was showing it */
+  shown: boolean
+}
+
 export class VideoProxy implements Handle, LinkedOutput {
+
   readonly iid: string
   /** can change while playing (reroute) */
   target: VideoTarget
@@ -491,6 +510,37 @@ export class VideoProxy implements Handle, LinkedOutput {
       if (!this.passLen && this.opts.playCount >= 1) this.passLen = (duration * this.rate) / this.opts.playCount
     }
     this.lastUpdate = performance.now()
+  }
+
+  /** what a reloaded page needs to take this video over (see `adopt`) */
+  liveState(): VideoLiveState {
+    return { levelDb: this.levelNow, opacity: this.opacity, elapsedBase: this.elapsedBase, companionBase: this.companionBase, shown: this.connected }
+  }
+
+  /**
+   * takes over a video an earlier page started, instead of `start`. `onOutput`: the output
+   * still shows it (same iid), so nothing is sent; otherwise it is sent at its position.
+   * A companion already playing in the engine (attached) keeps being the clock; one that
+   * died with the page (Web Audio) starts again here, made at the right offset by the caller.
+   */
+  adopt(s: VideoLiveState & { elapsed: number; paused: boolean; onOutput: boolean; companionAttached: boolean }) {
+    const b = videoBridge()
+    this.started = true
+    this._paused = s.paused
+    this.levelNow = s.levelDb
+    this.opacity = s.opacity
+    this.elapsedBase = s.onOutput ? s.elapsedBase : 0
+    this._elapsed = s.elapsed
+    this.lastUpdate = performance.now()
+    if (this.companion) {
+      if (s.companionAttached) {
+        this.companionBase = s.companionBase
+        this.companionLive = true
+      } else this.startCompanion()
+    }
+    b.register(this)
+    if (s.onOutput) this.connected = true
+    else if (b.ready[this.target]) this.sendPlay()
   }
 
   async start() {
