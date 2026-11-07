@@ -5,7 +5,7 @@
  * Timing: pre-wait → action. The post-wait starts with the action; auto-continue fires
  * the next cue after the post-wait, auto-follow when the action ends.
  */
-import type { Cue, CueList, GroupCue, ShowSettings, TransitionMode, VideoTarget } from '../../types'
+import type { Cue, CueList, GroupCue, ShowSettings, TimecodeCue, TransitionMode, VideoTarget } from '../../types'
 import { isGroupCue, isMediaCue, isVisualCue, mediaEnd } from '../../types'
 import { Timer, TimerHandle, type FadeSpec, type Handle } from '../handle'
 import { isSkipped, locate } from '../../model/tree'
@@ -60,6 +60,8 @@ export interface RuntimeDeps {
   sendNetwork(cue: Cue): void
   /** MIDI cue: its message ('on') or the matching release of a held Note On / CC ('off') */
   sendMidi?(cue: Cue, phase: 'on' | 'off'): void
+  /** Timecode cue: the generator (MTC / LTC), running until stopped or its duration */
+  timecode?(cue: TimecodeCue): Handle
   /** a top-level list cue finished playing (auto-remove) */
   played(cue: Cue): void
   notify(msg: string, cue?: Cue): void
@@ -186,7 +188,7 @@ export class Runtime {
       prewaitElapsed: 0,
       prewaitDuration: cue.preWait,
       loop: isMediaCue(cue) ? cue.playCount === 0 : false,
-      seekable: isMediaCue(cue),
+      seekable: isMediaCue(cue) || cue.type === 'timecode',
       fromCart: list.kind === 'cart',
       // the children of a previewed group are previews too
       preview: via === 'preview' || !!(parentIid && this.controls.get(parentIid)?.inst.preview),
@@ -300,6 +302,7 @@ export class Runtime {
           pan: cue.pan.enabled ? cue.pan.value : undefined,
           rate: cue.rate.enabled ? cue.rate.value : undefined,
           opacity: cue.opacity.enabled ? cue.opacity.value : undefined,
+          matrix: cue.matrix.enabled ? { matrix: cue.matrix.matrix, outLevels: cue.matrix.outLevels } : undefined,
           stopWhenDone: cue.stopWhenDone,
         }
         const target = this.d.targetOf(cue)
@@ -370,6 +373,8 @@ export class Runtime {
         // held: running until stopped / its duration, then the "off" goes out
         return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity, () => this.d.sendMidi?.(cue, 'off'))
       }
+      case 'timecode':
+        return this.d.timecode?.(cue) ?? new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
       case 'memo':
         return null
     }

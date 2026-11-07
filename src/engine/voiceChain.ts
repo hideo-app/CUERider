@@ -1,28 +1,68 @@
 import type { FadeSpec } from './handle'
 import { dbToGain, gainToDb } from '../utils/format'
 import { gainCurve, rampParam, valueCurve } from './curves'
+import { fadeGains, matrixGains, cueMatrix, type CueRouting, type MatrixGains } from '../model/matrix'
 
 /**
- * Shared output chain of a voice: input → StereoPanner → level → duck → trim → destination.
- * Owns the level / pan / duck ramps and the "stop when done" timer.
+ * a matrix as the Web Audio engine plays it (two channels in, two out):
+ * [L→L, L→R, R→L, R→R]; a single cue output goes to both sides
+ */
+export function webGains(m: MatrixGains): [number, number, number, number] {
+  const g = (r: number, c: number) => (r < m.rows && c < m.cols ? m.gains[r * m.cols + c] : 0)
+  const row = (r: number): [number, number] => (m.cols === 1 ? [g(r, 0), g(r, 0)] : [g(r, 0), g(r, 1)])
+  return m.rows === 1 ? [...row(0), 0, 0] : [...row(0), ...row(1)]
+}
+
+function routingGains(r: CueRouting | undefined): [number, number, number, number] {
+  return r ? webGains(matrixGains(cueMatrix(r, r.outputs), r.outLevels, r.outputs)) : [1, 0, 0, 1]
+}
+
+/**
+ * Shared output chain of a voice: input → crosspoint matrix (2×2) → StereoPanner → level →
+ * duck → trim → destination. Owns the level / pan / matrix / duck ramps and the "stop
+ * when done" timer.
  */
 export class VoiceChain {
   readonly level: GainNode
   readonly duckNode: GainNode
   readonly trimNode: GainNode
-  /** chain input */
+  /** chain input (a mono source is heard on both sides before the matrix) */
+  readonly input: GainNode
   readonly panner: StereoPannerNode
+  /** L→L, L→R, R→L, R→R */
+  private cross: GainNode[]
+  private splitter: ChannelSplitterNode
+  private merger: ChannelMergerNode
+  private routing: CueRouting | undefined
   private ctx: AudioContext
   private stopTimeout: ReturnType<typeof setTimeout> | null = null
 
-  constructor(ctx: AudioContext, destination: AudioNode, opts: { trimDb?: number; pan: number }) {
+  constructor(ctx: AudioContext, destination: AudioNode, opts: { trimDb?: number; pan: number; routing?: CueRouting }) {
     this.ctx = ctx
+    this.routing = opts.routing
+    this.input = ctx.createGain()
+    this.input.channelCount = 2
+    this.input.channelCountMode = 'explicit'
+    this.input.channelInterpretation = 'speakers'
+    this.splitter = ctx.createChannelSplitter(2)
+    this.merger = ctx.createChannelMerger(2)
+    this.input.connect(this.splitter)
+    const g = routingGains(opts.routing)
+    this.cross = [0, 1, 2, 3].map((i) => {
+      const n = ctx.createGain()
+      n.gain.value = g[i]
+      // input channel i >> 1 → output channel i & 1
+      this.splitter.connect(n, i >> 1)
+      n.connect(this.merger, 0, i & 1)
+      return n
+    })
     this.level = ctx.createGain()
     this.duckNode = ctx.createGain()
     this.trimNode = ctx.createGain()
     this.trimNode.gain.value = dbToGain(opts.trimDb ?? 0)
     this.panner = ctx.createStereoPanner()
     this.panner.pan.value = Math.max(-1, Math.min(1, opts.pan || 0))
+    this.merger.connect(this.panner)
     this.panner.connect(this.level).connect(this.duckNode).connect(this.trimNode).connect(destination)
   }
 
@@ -43,6 +83,10 @@ export class VoiceChain {
     if (spec.pan !== undefined) {
       const to = Math.max(-1, Math.min(1, spec.relative ? this.panner.pan.value + spec.pan : spec.pan))
       rampParam(this.panner.pan, this.ctx, valueCurve(this.panner.pan.value, to, spec.curve, spec.intensity), spec.duration)
+    }
+    if (spec.matrix && this.routing) {
+      const to = webGains(fadeGains(this.routing, spec.matrix))
+      this.cross.forEach((n, i) => rampParam(n.gain, this.ctx, valueCurve(n.gain.value, to[i], spec.curve, spec.intensity), spec.duration))
     }
   }
 
@@ -70,5 +114,9 @@ export class VoiceChain {
     this.duckNode.disconnect()
     this.trimNode.disconnect()
     this.panner.disconnect()
+    this.input.disconnect()
+    this.splitter.disconnect()
+    this.merger.disconnect()
+    for (const n of this.cross) n.disconnect()
   }
 }

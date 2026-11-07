@@ -19,6 +19,7 @@ import {
   Timer,
   TrendingDown,
   Type,
+  Clock,
 } from 'lucide-vue-next'
 import type { CueType } from '../types'
 
@@ -43,4 +44,5 @@ export const TYPE_ICON: Record<CueType, Component> = {
   memo: StickyNote,
   network: Network,
   midi: SlidersVertical,
+  timecode: Clock,
 }

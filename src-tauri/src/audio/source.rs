@@ -1,14 +1,14 @@
 //! A media file streamed into a lock-free ring buffer by its own decoder thread.
 //!
 //! The thread follows the cue's play plan (slices and loops, see `plan`), decodes with
-//! symphonia, turns the audio into stereo, resamples it to the output rate (rubato, FFT)
+//! symphonia, keeps its channels (up to `MAXC`), resamples it to the output rate (rubato, FFT)
 //! and keeps the ring full, so the audio thread only copies samples. Loops are joined
 //! sample-accurately inside the stream. A prepared (preloaded) source has its ring
 //! already full: starting it costs nothing but the next audio block.
 
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
+use super::matrix::MAXC;
 use super::plan::{PlanSpec, SegmentPlan};
 
 /// seconds of audio a source keeps decoded ahead
@@ -67,6 +68,8 @@ pub struct SourceShared {
   lead: AtomicU64,
   /// output frames the audio thread has read from this source
   pub read: AtomicU64,
+  /// channels of each frame in the ring: set before the first frame is written
+  channels: AtomicU32,
   pub marks: Mutex<Vec<PassMark>>,
   pub error: Mutex<Option<String>>,
 }
@@ -90,6 +93,13 @@ impl SourceShared {
   pub fn lead(&self) -> f64 {
     load_f64(&self.lead)
   }
+  /// channels per frame (2 until the file is open)
+  pub fn channels(&self) -> usize {
+    (self.channels.load(Ordering::Acquire) as usize).clamp(1, MAXC)
+  }
+  fn set_channels(&self, n: usize) {
+    self.channels.store(n.clamp(1, MAXC) as u32, Ordering::Release);
+  }
   /// the pass being heard
   pub fn current_mark(&self) -> Option<PassMark> {
     let read = self.read.load(Ordering::Relaxed);
@@ -99,7 +109,7 @@ impl SourceShared {
 }
 
 pub struct Source {
-  /// interleaved stereo at `rate`
+  /// interleaved frames of `shared.channels()` samples at `rate`
   pub rx: rtrb::Consumer<f32>,
   pub shared: Arc<SourceShared>,
   pub rate: u32,
@@ -112,12 +122,14 @@ impl Drop for Source {
 }
 
 impl Source {
-  /// plays `path` following `spec` from `start`, decoded at `rate`
-  pub fn open(path: &str, spec: &PlanSpec, start: Start, rate: u32) -> Source {
-    let cap = ((rate as f64 * RING_SECONDS) as usize).max(START_FRAMES * 2) * 2;
+  /// plays `path` following `spec` from `start`, decoded at `rate`; `channels` = the file's
+  /// channels if known (sizes the ring: 0 = assume stereo)
+  pub fn open(path: &str, spec: &PlanSpec, start: Start, rate: u32, channels: usize) -> Source {
+    let cap = ((rate as f64 * RING_SECONDS) as usize).max(START_FRAMES * 2) * channels.clamp(2, MAXC);
     let (tx, rx) = rtrb::RingBuffer::new(cap);
     let shared = Arc::new(SourceShared::default());
     store_f64(&shared.total, -1.0);
+    shared.set_channels(2);
     let sh = shared.clone();
     let (p, spec) = (path.to_string(), spec.clone());
     let spawned = thread::Builder::new().name("cuerider-decode".into()).spawn(move || {
@@ -134,24 +146,55 @@ impl Source {
     Source { rx, shared, rate }
   }
 
-  /// stereo frames ready to play
+  /// LTC timecode from frame `start` on, mono at `rate`, endless (Timecode cue)
+  pub fn ltc(fps: f64, start: u64, rate: u32) -> Source {
+    let cap = ((rate as f64 * 0.5) as usize).max(START_FRAMES * 2);
+    let (mut tx, rx) = rtrb::RingBuffer::new(cap);
+    let shared = Arc::new(SourceShared::default());
+    store_f64(&shared.total, -1.0);
+    shared.set_channels(1);
+    let sh = shared.clone();
+    let spawned = thread::Builder::new().name("cuerider-ltc".into()).spawn(move || {
+      let mut enc = super::ltc::LtcEncoder::new(super::ltc::LtcRate(fps), start, rate);
+      let mut block = vec![0f32; 1024];
+      loop {
+        enc.fill(&mut block);
+        if !push_all(&mut tx, &block, 1, &sh) {
+          return;
+        }
+      }
+    });
+    if let Err(e) = spawned {
+      *shared.error.lock().unwrap() = Some(e.to_string());
+      shared.eof.store(true, Ordering::Release);
+    }
+    Source { rx, shared, rate }
+  }
+
+  /// frames ready to play
   pub fn frames_ready(&self) -> usize {
-    self.rx.slots() / 2
+    self.rx.slots() / self.shared.channels()
+  }
+
+  /// frames the ring holds when full
+  pub fn capacity_frames(&self) -> usize {
+    self.rx.buffer().capacity() / self.shared.channels()
   }
 
   pub fn finished(&self) -> bool {
-    self.shared.eof.load(Ordering::Acquire) && self.rx.slots() < 2
+    self.shared.eof.load(Ordering::Acquire) && self.rx.slots() < self.shared.channels()
   }
 }
 
-/// writes all of `data` to the ring, waiting while it is full; false = source dropped
-fn push_all(tx: &mut rtrb::Producer<f32>, mut data: &[f32], sh: &SourceShared) -> bool {
+/// writes all of `data` (frames of `ch` samples) to the ring, waiting while it is full;
+/// false = source dropped
+fn push_all(tx: &mut rtrb::Producer<f32>, mut data: &[f32], ch: usize, sh: &SourceShared) -> bool {
   while !data.is_empty() {
     if sh.stop.load(Ordering::Relaxed) {
       return false;
     }
     // whole frames only, so the reader never sees half a frame
-    let n = (tx.slots().min(data.len())) & !1;
+    let n = tx.slots().min(data.len()) / ch * ch;
     if n == 0 {
       thread::sleep(Duration::from_millis(8));
       continue;
@@ -163,9 +206,10 @@ fn push_all(tx: &mut rtrb::Producer<f32>, mut data: &[f32], sh: &SourceShared) -
   true
 }
 
-/// streaming FFT resampler (stereo), with its delay trimmed off and its tail flushed
+/// streaming FFT resampler (`ch` channels), with its delay trimmed off and its tail flushed
 struct Stream {
   rs: Fft<f32>,
+  ch: usize,
   pending: Vec<f32>,
   out: Vec<f32>,
   trim: usize,
@@ -174,34 +218,35 @@ struct Stream {
 }
 
 impl Stream {
-  fn new(from: u32, to: u32) -> Result<Self, String> {
-    let rs = Fft::<f32>::new(from as usize, to as usize, 1024, 2, 2, FixedSync::Input).map_err(|e| e.to_string())?;
-    let out = vec![0.0; rs.output_frames_max() * 2];
+  fn new(from: u32, to: u32, ch: usize) -> Result<Self, String> {
+    let rs = Fft::<f32>::new(from as usize, to as usize, 1024, 2, ch, FixedSync::Input).map_err(|e| e.to_string())?;
+    let out = vec![0.0; rs.output_frames_max() * ch];
     let trim = rs.output_delay();
-    Ok(Stream { rs, pending: Vec::with_capacity(8192), out, trim, frames_in: 0, frames_out: 0 })
+    Ok(Stream { rs, ch, pending: Vec::with_capacity(8192), out, trim, frames_in: 0, frames_out: 0 })
   }
 
   fn run(&mut self, partial: Option<usize>, emit: &mut dyn FnMut(&[f32]) -> bool) -> Result<bool, String> {
     let frames = partial.unwrap_or_else(|| self.rs.input_frames_next());
-    let input = InterleavedSlice::new(&self.pending[..frames * 2], 2, frames).map_err(|e| e.to_string())?;
-    let out_frames = self.out.len() / 2;
-    let mut output = InterleavedSlice::new_mut(&mut self.out[..], 2, out_frames).map_err(|e| e.to_string())?;
+    let ch = self.ch;
+    let input = InterleavedSlice::new(&self.pending[..frames * ch], ch, frames).map_err(|e| e.to_string())?;
+    let out_frames = self.out.len() / ch;
+    let mut output = InterleavedSlice::new_mut(&mut self.out[..], ch, out_frames).map_err(|e| e.to_string())?;
     let idx = Indexing { input_offset: 0, output_offset: 0, partial_len: partial, active_channels_mask: None };
     let (nin, nout) = self.rs.process_into_buffer(&input, &mut output, Some(&idx)).map_err(|e| e.to_string())?;
-    self.pending.drain(..nin.min(frames) * 2);
+    self.pending.drain(..nin.min(frames) * ch);
     let skip = self.trim.min(nout);
     self.trim -= skip;
     // never emit more than the input length calls for (the flush pads with silence)
     let want = (self.frames_in as f64 * self.rs.resample_ratio()).ceil() as u64;
     let n = ((nout - skip) as u64).min(want.saturating_sub(self.frames_out)) as usize;
     self.frames_out += n as u64;
-    Ok(emit(&self.out[skip * 2..(skip + n) * 2]))
+    Ok(emit(&self.out[skip * ch..(skip + n) * ch]))
   }
 
-  fn push(&mut self, stereo: &[f32], emit: &mut dyn FnMut(&[f32]) -> bool) -> Result<bool, String> {
-    self.pending.extend_from_slice(stereo);
-    self.frames_in += (stereo.len() / 2) as u64;
-    while self.pending.len() / 2 >= self.rs.input_frames_next() {
+  fn push(&mut self, frames: &[f32], emit: &mut dyn FnMut(&[f32]) -> bool) -> Result<bool, String> {
+    self.pending.extend_from_slice(frames);
+    self.frames_in += (frames.len() / self.ch) as u64;
+    while self.pending.len() / self.ch >= self.rs.input_frames_next() {
       if !self.run(None, emit)? {
         return Ok(false);
       }
@@ -210,7 +255,7 @@ impl Stream {
   }
 
   fn finish(&mut self, emit: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), String> {
-    let left = self.pending.len() / 2;
+    let left = self.pending.len() / self.ch;
     if left > 0 && !self.run(Some(left), emit)? {
       return Ok(());
     }
@@ -226,7 +271,7 @@ impl Stream {
   }
 }
 
-/// decoded stereo frames of the file, read range by range (with seeks for loops)
+/// decoded frames of the file, read range by range (with seeks for loops)
 struct Reader {
   format: Box<dyn FormatReader>,
   decoder: Box<dyn Decoder>,
@@ -235,7 +280,9 @@ struct Reader {
   /// seconds per timestamp unit
   ts_secs: f64,
   sb: Option<SampleBuffer<f32>>,
-  /// decoded stereo frames not used yet, and the file frame of the first one
+  /// channels kept per frame (the file's, at most MAXC); 0 = not known before the first packet
+  ch: usize,
+  /// decoded frames not used yet, and the file frame of the first one
   buf: Vec<f32>,
   buf_at: u64,
   used: usize,
@@ -247,11 +294,11 @@ impl Reader {
   }
 
   fn buf_end(&self) -> u64 {
-    self.buf_at + (self.buf.len() / 2) as u64
+    self.buf_at + (self.buf.len() / self.ch.max(1)) as u64
   }
 
   fn avail(&self) -> usize {
-    self.buf.len() / 2 - self.used
+    self.buf.len() / self.ch.max(1) - self.used
   }
 
   /// decodes the next packet after what is buffered; false at the end of the file
@@ -278,15 +325,19 @@ impl Reader {
         *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
       }
       sb.copy_interleaved_ref(decoded);
+      if self.ch == 0 {
+        self.ch = channels.min(MAXC);
+      }
+      let ch = self.ch;
       // drop what has been used, keep the rest in front of the new frames
-      self.buf.drain(..self.used * 2);
+      self.buf.drain(..self.used * ch);
       self.buf_at += self.used as u64;
       self.used = 0;
-      // to stereo: mono is doubled, more channels keep the front pair
+      // the file's channels (a packet with fewer is padded with silence)
       for f in sb.samples().chunks_exact(channels) {
-        let (l, r) = if channels == 1 { (f[0], f[0]) } else { (f[0], f[1]) };
-        self.buf.push(l);
-        self.buf.push(r);
+        for c in 0..ch {
+          self.buf.push(f.get(c).copied().unwrap_or(0.0));
+        }
       }
       return Ok(true);
     }
@@ -316,7 +367,7 @@ impl Reader {
         break;
       }
     }
-    self.used = (frame.saturating_sub(self.buf_at) as usize).min(self.buf.len() / 2);
+    self.used = (frame.saturating_sub(self.buf_at) as usize).min(self.buf.len() / self.ch.max(1));
     Ok(())
   }
 
@@ -327,9 +378,10 @@ impl Reader {
         return Ok(false);
       }
       let n = self.avail().min((until - self.pos()) as usize);
-      let from = self.used * 2;
+      let ch = self.ch;
+      let from = self.used * ch;
       self.used += n;
-      if !out(&self.buf[from..from + n * 2]) {
+      if !out(&self.buf[from..from + n * ch]) {
         return Ok(false);
       }
     }
@@ -356,7 +408,15 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
   let decoder = symphonia::default::get_codecs()
     .make(&track.codec_params, &DecoderOptions::default())
     .map_err(|e| format!("unsupported codec: {e}"))?;
-  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: None, buf: Vec::with_capacity(16384), buf_at: 0, used: 0 };
+  let ch = track.codec_params.channels.map_or(0, |c| c.count().min(MAXC));
+  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: None, ch, buf: Vec::with_capacity(16384), buf_at: 0, used: 0 };
+  if reader.ch == 0 {
+    // the channels are only known once a packet is decoded
+    reader.fill()?;
+    reader.ch = reader.ch.max(1);
+  }
+  let ch = reader.ch;
+  sh.set_channels(ch);
 
   // the plan; a file of unknown length plays to the end of its stream
   let plan_end = if file_duration > 0.0 { file_duration } else { f64::MAX / 4.0 };
@@ -381,8 +441,8 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
   }
 
   let ratio = rate as f64 / src_rate as f64;
-  let mut resampler = if src_rate != rate { Some(Stream::new(src_rate, rate)?) } else { None };
-  let mut emit = |s: &[f32]| push_all(&mut tx, s, sh);
+  let mut resampler = if src_rate != rate { Some(Stream::new(src_rate, rate, ch)?) } else { None };
+  let mut emit = |s: &[f32]| push_all(&mut tx, s, ch, sh);
   let mut frames_in: u64 = 0;
   let to_frame = |t: f64| (t * src_rate as f64).round().max(0.0) as u64;
 
@@ -410,7 +470,8 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
       }
       let mut alive = true;
       let mut out = |s: &[f32]| -> bool {
-        frames_in += (s.len() / 2) as u64;
+        frames_in += (s.len() / ch) as u64;
+
         alive = match &mut resampler {
           Some(r) => r.push(s, &mut emit).unwrap_or(false),
           None => emit(s),
@@ -443,26 +504,42 @@ pub mod tests {
   use super::super::plan::Slice;
   use super::*;
 
-  fn wav_bytes(rate: u32, samples: impl Iterator<Item = i16>, n: usize) -> Vec<u8> {
+  /// 16-bit PCM WAV of `n` frames, `ch` channels; `sample(frame, channel)`
+  fn wav_frames(rate: u32, ch: u16, n: usize, sample: impl Fn(usize, usize) -> i16) -> Vec<u8> {
     let mut bytes = Vec::new();
-    let data_len = (n * 4) as u32;
+    let block = 2 * ch as u32;
+    let data_len = n as u32 * block;
     bytes.extend(b"RIFF");
     bytes.extend((36 + data_len).to_le_bytes());
     bytes.extend(b"WAVEfmt ");
     bytes.extend(16u32.to_le_bytes());
     bytes.extend(1u16.to_le_bytes());
-    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(ch.to_le_bytes());
     bytes.extend(rate.to_le_bytes());
-    bytes.extend((rate * 4).to_le_bytes());
-    bytes.extend(4u16.to_le_bytes());
+    bytes.extend((rate * block).to_le_bytes());
+    bytes.extend((block as u16).to_le_bytes());
     bytes.extend(16u16.to_le_bytes());
     bytes.extend(b"data");
     bytes.extend(data_len.to_le_bytes());
-    for v in samples.take(n) {
-      bytes.extend(v.to_le_bytes());
-      bytes.extend(v.to_le_bytes());
+    for i in 0..n {
+      for c in 0..ch as usize {
+        bytes.extend(sample(i, c).to_le_bytes());
+      }
     }
     bytes
+  }
+
+  /// stereo WAV, the same sample on both channels
+  fn wav_bytes(rate: u32, samples: impl Iterator<Item = i16>, n: usize) -> Vec<u8> {
+    let v: Vec<i16> = samples.take(n).collect();
+    wav_frames(rate, 2, n, |i, _| v[i])
+  }
+
+  /// a WAV with one channel per level, each holding that constant level (easy to trace through a matrix)
+  pub fn write_dc(rate: u32, secs: f64, levels: &[f32]) -> String {
+    let n = (rate as f64 * secs) as usize;
+    let lv: Vec<i16> = levels.iter().map(|l| (l * 32768.0).round() as i16).collect();
+    save(&format!("dc-{}ch", levels.len()), wav_frames(rate, levels.len() as u16, n, |_, c| lv[c]))
   }
 
   fn save(name: &str, bytes: Vec<u8>) -> String {
@@ -506,16 +583,31 @@ pub mod tests {
   }
 
   #[test]
+  fn keeps_every_channel_also_when_resampling() {
+    let p = write_dc(44100, 1.0, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    let src = Source::open(&p, &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000, 0);
+    let sh = src.shared.clone();
+    let s = drain(src);
+    assert_eq!(sh.channels(), 6);
+    assert!(((s.len() / 6) as i64 - 48000).abs() <= 1, "{}", s.len() / 6);
+    // the middle of the stream: every channel keeps its level
+    let f = &s[24000 * 6..24001 * 6];
+    for (c, v) in f.iter().enumerate() {
+      assert!((v - 0.1 * (c + 1) as f32).abs() < 0.01, "{f:?}");
+    }
+  }
+
+  #[test]
   fn plays_a_range_at_the_file_rate() {
     let p = write_wav(48000, 3.0);
-    let s = drain(Source::open(&p, &PlanSpec::plain(1.0, 2.5), Start::Fresh, 48000));
+    let s = drain(Source::open(&p, &PlanSpec::plain(1.0, 2.5), Start::Fresh, 48000, 0));
     assert_eq!(s.len() / 2, 72000);
   }
 
   #[test]
   fn resamples_to_the_output_rate() {
     let p = write_wav(44100, 2.0);
-    let src = Source::open(&p, &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000);
+    let src = Source::open(&p, &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000, 0);
     let sh = src.shared.clone();
     let s = drain(src);
     assert!((sh.duration() - 2.0).abs() < 1e-6);
@@ -528,7 +620,7 @@ pub mod tests {
 
   #[test]
   fn reports_a_missing_file() {
-    let src = Source::open("does-not-exist.wav", &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000);
+    let src = Source::open("does-not-exist.wav", &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000, 0);
     let sh = src.shared.clone();
     drain(src);
     assert!(sh.error.lock().unwrap().is_some());
@@ -539,7 +631,7 @@ pub mod tests {
     // 1 s file, slice at 0.25 s played 3 times, then the rest once
     let p = write_ramp(48000, 48000);
     let spec = PlanSpec { start_at: 0.0, end_at: 0.5, slices: vec![Slice { time: 0.25, play_count: 1 }], first_slice_play_count: 3, play_count: 1 };
-    let src = Source::open(&p, &spec, Start::Fresh, 48000);
+    let src = Source::open(&p, &spec, Start::Fresh, 48000, 0);
     let sh = src.shared.clone();
     let s: Vec<i64> = drain(src).iter().step_by(2).map(|v| frame_no(*v)).collect();
     assert_eq!(s.len(), 12000 * 3 + 12000);
@@ -553,14 +645,14 @@ pub mod tests {
     let p = write_ramp(48000, 48000);
     let spec = PlanSpec { play_count: 2, ..PlanSpec::plain(0.0, 0.25) };
     // seek to 0.2 s: the rest of this pass, then the second pass
-    let s: Vec<i64> = drain(Source::open(&p, &spec, Start::At(0.2), 48000)).iter().step_by(2).map(|v| frame_no(*v)).collect();
+    let s: Vec<i64> = drain(Source::open(&p, &spec, Start::At(0.2), 48000, 0)).iter().step_by(2).map(|v| frame_no(*v)).collect();
     assert_eq!(s.len(), 2400 + 12000);
     assert_eq!((s[0], s[2400]), (9600, 0));
     // devamp after the first pass: nothing else to play
     let mut plan = spec.build(1.0);
     plan.next();
     plan.devamp(false);
-    assert!(drain(Source::open(&p, &spec, Start::Continue(plan), 48000)).is_empty());
+    assert!(drain(Source::open(&p, &spec, Start::Continue(plan), 48000, 0)).is_empty());
   }
 
   /// the sound of a video file (the picture is the first track); skipped without ffmpeg
@@ -577,11 +669,11 @@ pub mod tests {
       eprintln!("ffmpeg not available: skipped");
       return;
     }
-    let src = Source::open(&out.to_string_lossy(), &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000);
+    let src = Source::open(&out.to_string_lossy(), &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000, 0);
     let sh = src.shared.clone();
     let s = drain(src);
     assert!(sh.error.lock().unwrap().is_none(), "{:?}", sh.error.lock().unwrap());
-    let secs = s.len() as f64 / 2.0 / 48000.0;
+    let secs = s.len() as f64 / sh.channels() as f64 / 48000.0;
     assert!((secs - 1.0).abs() < 0.1, "{secs}");
     assert!(s.iter().fold(0f32, |a, v| a.max(v.abs())) > 0.1, "silent");
     let _ = std::fs::remove_file(&out);

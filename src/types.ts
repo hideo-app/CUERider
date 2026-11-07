@@ -25,24 +25,48 @@ export function isBusId(v: unknown, settings: Pick<ShowSettings, 'buses'>): v is
   return typeof v === 'string' && Object.prototype.hasOwnProperty.call(settings.buses, v)
 }
 
-/** where a bus plays in the native engine: device and output channels */
-export interface NativeRouting {
-  /** native engine device id; '' = system default */
-  nativeDevice: string
-  /** first output channel, 0-based (0 = outputs 1–2) */
-  outStart: number
-  /** sum to one channel (outStart) instead of a stereo pair */
-  outMono: boolean
+/** cue outputs of a patch, and file channels of a cue's matrix, at most */
+export const MAX_OUTPUTS = 16
+
+/** one crosspoint of a patch: cue output `out` → device channel `ch` (both 0-based), in dB */
+export interface PatchRoute {
+  out: number
+  ch: number
+  db: number
 }
 
-export interface BusSettings extends NativeRouting {
+/**
+ * Audio patch (QLab): a device and how the outputs of the cues sent to it reach its
+ * channels. Buses play through a patch; several buses can share one.
+ */
+export interface AudioPatch {
+  id: string
+  /** '' = default name ("Patch 1", …) */
+  name: string
+  /** native engine device id; '' = system default */
+  nativeDevice: string
   /** browser output device (Web Audio engine, and the sound of video cues) */
   deviceId: string
+  /** outputs of the cues on it, 1…MAX_OUTPUTS */
+  outputs: number
+  /** crosspoints; a cue output with none is not heard */
+  routes: PatchRoute[]
+}
+
+export interface BusSettings {
+  /** the audio patch it plays through (an unknown one = the show's first) */
+  patchId: string
   volume: number
   /** custom name; '' = default name ("Queue", "Instant", "Bus 2", …) */
   name: string
   /** off: its device is not opened and its cues run silent (settings kept) */
   enabled: boolean
+}
+
+/** the patch of a bus or of the preview output ('audition'); the first one when not found */
+export function patchOf(s: Pick<ShowSettings, 'buses' | 'patches' | 'audition'>, bus: string): AudioPatch | undefined {
+  const id = bus === 'audition' ? s.audition.patchId : s.buses[bus]?.patchId
+  return s.patches.find((p) => p.id === id) ?? s.patches[0]
 }
 
 /** an audio bus that plays (the preview output always does) */
@@ -168,6 +192,7 @@ export const CUE_TYPES = [
   'memo',
   'network',
   'midi',
+  'timecode',
 ] as const
 
 export type CueType = (typeof CUE_TYPES)[number]
@@ -207,6 +232,13 @@ export interface DuckSettings {
   fadeTime: number
 }
 
+/** fire when the incoming timecode runs over this time (see Settings → Timecode) */
+export interface TimecodeTrigger {
+  enabled: boolean
+  /** "HH:MM:SS:FF" */
+  time: string
+}
+
 export interface Triggers {
   hotkey: string
   /** releasing the hotkey counts as a second trigger (hold-to-play) */
@@ -214,6 +246,7 @@ export interface Triggers {
   secondTrigger: SecondTrigger
   midi: MidiTrigger
   wallClock: WallClockTrigger
+  timecode: TimecodeTrigger
   duck: DuckSettings
 }
 
@@ -286,7 +319,16 @@ export interface MediaCueFields {
   loudness?: { lufs: number | null; peak: number | null; key: string }
   /** detected file duration in seconds */
   fileDuration: number
-  /** -1 left … 0 centre … 1 right */
+  /** channels of the file's sound (0 = not detected yet) */
+  fileChannels: number
+  /**
+   * crosspoints, file channel (row) × cue output (column), dB; null = off. Empty = the
+   * default matrix (see model/matrix)
+   */
+  matrix: Crosspoints
+  /** level of each cue output in dB (missing = 0) */
+  outLevels: number[]
+  /** -1 left … 0 centre … 1 right (cues with two outputs) */
   pan: number
   /**
    * 'auto' = the default bus of the cue's list (CueList.bus); for a video shown in
@@ -369,6 +411,16 @@ export interface FadeParam<T = number> {
   value: T
 }
 
+/** crosspoints, row × column, in dB; null = off */
+export type Crosspoints = (number | null)[][]
+
+/** what a Fade cue brings a cue's matrix to */
+export interface MatrixFade {
+  enabled: boolean
+  matrix: Crosspoints
+  outLevels: number[]
+}
+
 export interface FadeCue extends CueBase {
   type: 'fade'
   targetId: string
@@ -382,6 +434,8 @@ export interface FadeCue extends CueBase {
   pan: FadeParam
   rate: FadeParam
   opacity: FadeParam
+  /** crosspoints and output levels */
+  matrix: MatrixFade
   stopWhenDone: boolean
 }
 
@@ -482,7 +536,28 @@ export interface MidiOutCue extends CueBase {
 
 export type TransportCue = StartCue | StopCue | PauseCue | LoadCue | ResetCue | DevampCue | GotoCue | TargetChangeCue | ArmCue | DisarmCue
 
-export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue | MidiOutCue
+/** frames per second of timecode; 29.97 = 29.97 drop-frame */
+export type TimecodeRate = 24 | 25 | 29.97 | 30
+
+/** Timecode cue: generates timecode while it runs, from `start` */
+export interface TimecodeCue extends CueBase {
+  type: 'timecode'
+  /** MIDI Time Code on a MIDI output, or LTC (audio) on a bus */
+  mode: 'mtc' | 'ltc'
+  /** "HH:MM:SS:FF" */
+  start: string
+  fps: TimecodeRate
+  /** seconds, 0 = until stopped */
+  duration: number
+  /** MTC: '' = the workspace default MIDI output */
+  outputId: string
+  /** LTC: the bus it plays on ('auto' = the list's) */
+  bus: BusId | 'auto'
+  /** LTC level in dB */
+  level: number
+}
+
+export type Cue = AudioCue | VideoCue | TextCue | GroupCue | FadeCue | TransportCue | WaitCue | MemoCue | NetworkCue | MidiOutCue | TimecodeCue
 export type MediaCue = AudioCue | VideoCue
 /** cues shown on the video outputs */
 export type VisualCue = VideoCue | TextCue
@@ -509,6 +584,15 @@ export interface OscSettings {
   passcode: string
 }
 
+/** timecode in (MIDI Time Code): cues with a timecode trigger fire as it runs over them */
+export interface TimecodeSettings {
+  enabled: boolean
+  /** MIDI input listened to; '' = all */
+  midiInputId: string
+  /** rate of the trigger times (an incoming MTC also says its own) */
+  fps: TimecodeRate
+}
+
 export interface MidiSettings {
   enabled: boolean
   /** '' = all inputs */
@@ -522,14 +606,18 @@ export interface MidiSettings {
 }
 
 /** "Preview" / audition output (headphones): previews play here instead of on air */
-export interface AuditionSettings extends NativeRouting {
+export interface AuditionSettings {
   enabled: boolean
-  deviceId: string
+  /** the audio patch it plays through */
+  patchId: string
   volume: number
 }
 
 export interface ShowSettings {
+  /** audio patches, in order (at least one) */
+  patches: AudioPatch[]
   buses: Record<BusId, BusSettings>
+
   audition: AuditionSettings
   /**
    * native engine: frames per audio block of each ASIO device (native device id → frames;
@@ -575,6 +663,8 @@ export interface ShowSettings {
   videoBus: BusId | 'auto' | 'embed'
   osc: OscSettings
   midi: MidiSettings
+  timecode: TimecodeSettings
+
 }
 
 export interface Show {

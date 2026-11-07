@@ -39,6 +39,8 @@ const actionLabel = computed<MessageKey>(() => {
       return 'insp.tab.network'
     case 'midi':
       return 'insp.tab.midi'
+    case 'timecode':
+      return 'insp.tab.timecode'
     default:
       return 'insp.tab.action'
   }

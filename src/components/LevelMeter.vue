@@ -9,9 +9,10 @@ const props = defineProps<{ bus: BusId }>()
 
 const canvas = ref<HTMLCanvasElement>()
 let raf = 0
-const hold = [0, 0]
-const holdTime = [0, 0]
-const level = [0, 0]
+// one bar per output of the bus (its patch), up to 16
+const hold: number[] = new Array(16).fill(0)
+const holdTime: number[] = new Array(16).fill(0)
+const level: number[] = new Array(16).fill(0)
 
 function draw() {
   raf = requestAnimationFrame(draw)
@@ -23,17 +24,19 @@ function draw() {
   const peaks = audioEngine().peaks(props.bus)
   const now = performance.now()
   g.clearRect(0, 0, w, h)
-  const barH = (h - 2) / 2
-  for (let i = 0; i < 2; i++) {
+  const n = Math.min(16, Math.max(2, peaks.length))
+  const gap = n > 4 ? 1 : 2
+  const barH = (h - gap * (n - 1)) / n
+  for (let i = 0; i < n; i++) {
     // smooth decay
-    level[i] = Math.max(peaks[i], level[i] * 0.88)
+    level[i] = Math.max(peaks[i] ?? 0, level[i] * 0.88)
     const db = gainToDb(level[i])
     const frac = Math.max(0, Math.min(1, (db + 60) / 60))
     if (frac >= hold[i] || now - holdTime[i] > 1200) {
       hold[i] = frac
       holdTime[i] = now
     }
-    const y = i * (barH + 2)
+    const y = i * (barH + gap)
     g.fillStyle = '#0d0e11'
     g.fillRect(0, y, w, barH)
     const grad = g.createLinearGradient(0, 0, w, 0)

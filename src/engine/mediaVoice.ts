@@ -3,6 +3,7 @@ import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
 import { VoiceChain } from './voiceChain'
+import type { CueRouting } from '../model/matrix'
 
 export interface VoiceOptions {
   url: string
@@ -24,6 +25,8 @@ export interface VoiceOptions {
   offset?: number
   /** video: fade in / end fade / stop fade also dissolve the picture (via onOpacity) */
   fadePicture?: boolean
+  /** crosspoint matrix and outputs of its bus (none = default routing) */
+  routing?: CueRouting
 }
 
 /**
@@ -112,7 +115,7 @@ export class MediaVoice implements Handle {
     if (!this.el.src || this.el.src !== new URL(this.opts.url, location.href).href) this.el.src = this.opts.url
     if (!this.source) {
       this.source = this.ctx.createMediaElementSource(this.el)
-      this.source.connect(this.chain.panner)
+      this.source.connect(this.chain.input)
     }
     await new Promise<void>((resolve, reject) => {
       if (this.el.readyState >= 1) return resolve()

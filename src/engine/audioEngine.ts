@@ -151,11 +151,12 @@ class AudioEngine {
   }
 
   /** peaks without creating the bus (meters of unused buses stay at 0), Web Audio and native engine together */
-  peaks(id: EngineBusId): [number, number] {
+  peaks(id: EngineBusId): number[] {
     const web = this.buses.get(id)?.peaks() ?? [0, 0]
     if (!nativeAudio().available) return web
+    // the native engine meters every output of the bus's patch; Web Audio, the first two
     const nat = nativeAudio().peaks(id)
-    return [Math.max(web[0], nat[0]), Math.max(web[1], nat[1])]
+    return Array.from({ length: Math.max(2, nat.length) }, (_, i) => Math.max(web[i] ?? 0, nat[i] ?? 0))
   }
 
   async unlock() {

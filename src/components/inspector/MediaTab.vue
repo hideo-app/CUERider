@@ -13,6 +13,10 @@ import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import Waveform from '../Waveform.vue'
 import LoudnessControl from './LoudnessControl.vue'
+import MatrixEditor from '../MatrixEditor.vue'
+import { busOf } from '../../stores/transport'
+import { patchOf, type Crosspoints } from '../../types'
+import { cueChannels, cueMatrix, isDefaultRouting } from '../../model/matrix'
 
 const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
@@ -32,6 +36,43 @@ const infinite = computed({
   get: () => props.cue.playCount === 0,
   set: (v: boolean) => (props.cue.playCount = v ? 0 : 1),
 })
+
+// ---------- crosspoint matrix: file channels → outputs of the bus's patch ----------
+/** the bus the cue plays on, and that bus's patch (none: the sound stays inside OBS) */
+const patch = computed(() => {
+  if (props.cue.bus === 'embed') return null
+  const s = show.show.settings
+  return patchOf(s, busOf(props.cue, show.listOfCue(props.cue.id), s)) ?? null
+})
+const outputs = computed(() => patch.value?.outputs ?? 2)
+/** names of the file's channels: L / R for stereo, numbers otherwise */
+const rowLabels = computed(() => {
+  const n = cueChannels(props.cue)
+  if (n === 1) return [t('matrix.mono')]
+  if (n === 2) return ['L', 'R']
+  return Array.from({ length: n }, (_, i) => String(i + 1))
+})
+const colLabels = computed(() => Array.from({ length: outputs.value }, (_, i) => String(i + 1)))
+const shownMatrix = computed(() => cueMatrix(props.cue, outputs.value))
+const shownLevels = computed(() => colLabels.value.map((_, i) => props.cue.outLevels[i] ?? 0))
+function setMatrix(m: Crosspoints) {
+  props.cue.matrix = m
+}
+function setLevels(l: number[]) {
+  props.cue.outLevels = l
+}
+function resetMatrix() {
+  props.cue.matrix = []
+  props.cue.outLevels = []
+}
+// channels not known yet (older shows): ask the file
+watch(
+  () => props.cue.file,
+  () => {
+    if (!props.cue.fileChannels) show.probeChannels(props.cue)
+  },
+  { immediate: true },
+)
 
 async function replaceFile() {
   const [f] = await pickMediaFiles(props.cue.type, false)
@@ -164,11 +205,31 @@ function sortSlices() {
           <span class="val">{{ formatDb(cue.trim) }}</span>
         </div>
         <LoudnessControl :cues="[cue]" />
-        <label>{{ t('insp.pan') }}</label>
-        <div class="slider">
-          <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
-          <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
-        </div>
+        <template v-if="outputs === 2">
+          <label>{{ t('insp.pan') }}</label>
+          <div class="slider">
+            <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
+            <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
+          </div>
+        </template>
+        <template v-if="patch">
+          <label>{{ t('matrix.title') }}</label>
+          <div class="matrix-col">
+            <MatrixEditor
+              :model-value="shownMatrix"
+              :levels="shownLevels"
+              :row-labels="rowLabels"
+              :col-labels="colLabels"
+              :corner="t('matrix.corner')"
+              @update:model-value="setMatrix"
+              @update:levels="setLevels"
+            />
+            <div class="matrix-foot">
+              <span class="muted small">{{ t('matrix.cueHint', { patch: show.patchName(patch.id), n: outputs }) }}</span>
+              <button v-if="!isDefaultRouting(cue)" type="button" @click="resetMatrix">{{ t('matrix.reset') }}</button>
+            </div>
+          </div>
+        </template>
       </div>
       <!-- what happens to the media already playing when this one starts -->
       <h4>{{ t('insp.sectionGo') }}</h4>
@@ -191,6 +252,18 @@ function sortSlices() {
 </template>
 
 <style scoped>
+.matrix-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.matrix-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 /* same colors as button.danger: the × deletes the slice */
 .slices .del:hover:not(:disabled) {
   color: #ffb3b5;

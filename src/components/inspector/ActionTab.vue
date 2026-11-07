@@ -10,6 +10,11 @@ import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import TextEditor from './TextEditor.vue'
 import MidiCueEditor from './MidiCueEditor.vue'
+import TimecodeCueEditor from './TimecodeCueEditor.vue'
+import MatrixEditor from '../MatrixEditor.vue'
+import { busOf } from '../../stores/transport'
+import { patchOf, type Crosspoints, type MediaCue } from '../../types'
+import { cueChannels, cueMatrix, resizeMatrix } from '../../model/matrix'
 
 const props = defineProps<{ cue: Cue }>()
 const show = useShowStore()
@@ -41,6 +46,45 @@ function acceptsTarget(c: Cue): boolean {
 }
 
 
+// ---------- matrix fade: sized on the target (its file's channels × its bus's outputs) ----------
+const fadeTarget = computed<MediaCue | null>(() => {
+  if (props.cue.type !== 'fade') return null
+  const c = show.cueById(props.cue.targetId)
+  return c && isMediaCue(c) ? c : null
+})
+const targetOutputs = computed(() => {
+  const c = fadeTarget.value
+  if (!c) return 2
+  const s = show.show.settings
+  return patchOf(s, busOf(c, show.listOfCue(c.id), s))?.outputs ?? 2
+})
+const fadeRows = computed(() => {
+  const n = fadeTarget.value ? cueChannels(fadeTarget.value) : 2
+  return n === 1 ? [t('matrix.mono')] : n === 2 ? ['L', 'R'] : Array.from({ length: n }, (_, i) => String(i + 1))
+})
+const fadeCols = computed(() => Array.from({ length: targetOutputs.value }, (_, i) => String(i + 1)))
+/** what the fade goes to: its own crosspoints, or the target's until it has some */
+const fadeMatrix = computed<Crosspoints>(() => {
+  if (props.cue.type !== 'fade' || !fadeTarget.value) return []
+  const m = props.cue.matrix.matrix
+  return m.length ? resizeMatrix(m, fadeRows.value.length, targetOutputs.value) : cueMatrix(fadeTarget.value, targetOutputs.value)
+})
+const fadeLevels = computed(() => {
+  const c = props.cue
+  if (c.type !== 'fade') return []
+  return fadeCols.value.map((_, i) => c.matrix.outLevels[i] ?? fadeTarget.value?.outLevels[i] ?? 0)
+})
+function setFadeMatrix(m: Crosspoints) {
+  if (props.cue.type !== 'fade') return
+  props.cue.matrix.matrix = m
+  if (!props.cue.matrix.outLevels.length) props.cue.matrix.outLevels = fadeLevels.value
+}
+function setFadeLevels(l: number[]) {
+  if (props.cue.type !== 'fade') return
+  props.cue.matrix.outLevels = l
+  if (!props.cue.matrix.matrix.length) props.cue.matrix.matrix = fadeMatrix.value
+}
+
 /** QLab "Set from target": copy the target's current/configured level */
 function setFromTarget() {
   const c = props.cue
@@ -52,6 +96,8 @@ function setFromTarget() {
   if (target && isMediaCue(target)) {
     c.pan.value = target.pan
     c.rate.value = target.rate
+    c.matrix.matrix = cueMatrix(target, targetOutputs.value)
+    c.matrix.outLevels = fadeCols.value.map((_, i) => target.outLevels[i] ?? 0)
   }
 }
 </script>
@@ -141,6 +187,22 @@ function setFromTarget() {
           <input type="range" min="0" max="1" step="0.01" v-model.number="cue.opacity.value" :disabled="!cue.opacity.enabled" />
           <span class="val">{{ Math.round(cue.opacity.value * 100) }}%</span>
         </div>
+        <template v-if="fadeTarget">
+          <label class="check"><input type="checkbox" v-model="cue.matrix.enabled" /> {{ t('matrix.title') }}</label>
+          <div class="fade-matrix">
+            <MatrixEditor
+              :model-value="fadeMatrix"
+              :levels="fadeLevels"
+              :row-labels="fadeRows"
+              :col-labels="fadeCols"
+              :corner="t('matrix.corner')"
+              :disabled="!cue.matrix.enabled"
+              @update:model-value="setFadeMatrix"
+              @update:levels="setFadeLevels"
+            />
+            <span v-if="cue.matrix.enabled && cue.relative" class="muted small">{{ t('matrix.fadeAbsolute') }}</span>
+          </div>
+        </template>
         <label></label>
         <label class="check"><input type="checkbox" v-model="cue.stopWhenDone" /> {{ t('insp.stopWhenDone') }}</label>
       </div>
@@ -203,6 +265,7 @@ function setFromTarget() {
 
     <!-- MIDI -->
     <MidiCueEditor v-if="cue.type === 'midi'" :cue="cue" />
+    <TimecodeCueEditor v-if="cue.type === 'timecode'" :cue="cue" />
 
     <!-- NETWORK -->
     <template v-if="cue.type === 'network'">
@@ -247,6 +310,12 @@ function setFromTarget() {
 </template>
 
 <style scoped>
+.fade-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
 .modes {
   display: flex;
   flex-direction: column;

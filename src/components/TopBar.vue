@@ -7,6 +7,7 @@ import { t, intlLocale } from '../i18n'
 import { useTransportStore } from '../stores/transport'
 import OutputMenu from './OutputMenu.vue'
 import LevelMeter from './LevelMeter.vue'
+import { timecodeState } from '../engine/timecodeIn'
 
 const emit = defineEmits<{ settings: [] }>()
 const show = useShowStore()
@@ -80,6 +81,11 @@ watch(
       </button>
     </div>
 
+    <div v-if="show.show.settings.timecode.enabled" class="tc-in" :class="{ running: timecodeState.running }" :title="t('top.timecodeTitle')" role="status">
+      <span class="tc-label">TC</span>
+      <span class="mono">{{ timecodeState.text || '--:--:--:--' }}</span>
+    </div>
+
     <div class="buses drop" :class="{ open: panel === 'levels' }">
       <div v-for="b in BUSES" :key="b.id" class="bus" :title="t('top.busTitle', { bus: b.label })">
         <div class="row">
@@ -142,6 +148,24 @@ watch(
 </template>
 
 <style scoped>
+.tc-in {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 0 10px;
+  border-left: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 15px;
+  white-space: nowrap;
+}
+.tc-in .tc-label {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+.tc-in.running {
+  color: var(--go);
+}
 .topbar {
   display: flex;
   align-items: stretch;

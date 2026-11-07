@@ -125,7 +125,7 @@ export class BufferVoice implements Handle {
     const node = this.ctx.createBufferSource()
     node.buffer = this.buffer
     node.playbackRate.value = this.rate
-    node.connect(this.chain.panner)
+    node.connect(this.chain.input)
     const len = Math.max(0, pass.end - from)
     node.start(when, from, len)
     this.queue.push({ pass, node, when, endWhen: when + len / this.rate, from, before, planAfter: this.plan.clone() })

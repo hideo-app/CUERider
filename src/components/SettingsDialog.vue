@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { Plus, Star, Trash2, X } from 'lucide-vue-next'
+import { ChevronRight, Plus, Star, Trash2, X } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../stores/transport'
 import { audioEngine } from '../engine/audioEngine'
@@ -13,7 +13,12 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, isWebTarget, NDI_RATES, NDI_SIZES, type BusId, type MidiTrigger, type NativeRouting, type NdiOutput } from '../types'
+import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, patchOf, VIRTUAL_DEVICE, type AudioPatch, type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
+import MatrixEditor from './MatrixEditor.vue'
+import { patchChannels, routeDb, setOutputs } from '../model/matrix'
+import { TC_RATES } from '../engine/timecode'
+import { timecodeState } from '../engine/timecodeIn'
+
 import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
@@ -57,22 +62,49 @@ function deviceChannels(dev: string): number {
   const open = native.info.status.find((s) => s.ok && (dev ? s.device === dev : !s.device))
   return Math.max(2, d?.channels || open?.channels || 2)
 }
-/** 's<start>' = stereo pair from that channel, 'm<n>' = mono on channel n (0-based) */
-function routeValue(r: NativeRouting) {
-  return (r.outMono ? 'm' : 's') + r.outStart
+// ---------- audio patches: a device, the cue outputs, and where each output goes ----------
+const OUTPUT_COUNTS = Array.from({ length: MAX_OUTPUTS }, (_, i) => i + 1)
+/** the patch whose routing matrix is open */
+const openPatch = ref<string | null>(null)
+/** channels of a patch's device (the app's own devices and browser outputs: two) */
+function patchDeviceChannels(p: AudioPatch): number {
+  const dev = nativeOn.value && !p.nativeDevice.startsWith(VIRTUAL_DEVICE) ? deviceChannels(p.nativeDevice) : 2
+  return Math.max(dev, patchChannels(p))
 }
-function setRoute(r: NativeRouting, v: string) {
-  r.outMono = v[0] === 'm'
-  r.outStart = Number(v.slice(1)) || 0
+/** routing as a grid: one row per cue output, one column per device channel */
+function patchGrid(p: AudioPatch): Crosspoints {
+  return Array.from({ length: p.outputs }, (_, o) => Array.from({ length: patchDeviceChannels(p) }, (_, c) => routeDb(p, o, c)))
 }
-function channelOptions(r: NativeRouting) {
-  const n = Math.max(deviceChannels(r.nativeDevice), r.outStart + (r.outMono ? 1 : 2))
-  const out: { value: string; label: string }[] = []
-  for (let c = 0; c + 1 < n; c += 2) out.push({ value: 's' + c, label: t('settings.channelsPair', { a: c + 1, b: c + 2 }) })
-  for (let c = 0; c < n; c++) out.push({ value: 'm' + c, label: t('settings.channelMono', { n: c + 1 }) })
-  // a pair starting on an odd channel, kept if the show uses one
-  if (!r.outMono && r.outStart % 2) out.unshift({ value: 's' + r.outStart, label: t('settings.channelsPair', { a: r.outStart + 1, b: r.outStart + 2 }) })
-  return out
+function setPatchGrid(p: AudioPatch, m: Crosspoints) {
+  p.routes = m.flatMap((row, out) => row.flatMap((db, ch) => (db === null ? [] : [{ out, ch, db }])))
+}
+function patchRows(p: AudioPatch): string[] {
+  return Array.from({ length: p.outputs }, (_, i) => t('patch.outN', { n: i + 1 }))
+}
+function patchCols(p: AudioPatch): string[] {
+  return Array.from({ length: patchDeviceChannels(p) }, (_, i) => String(i + 1))
+}
+/** "1→3 · 2→4": where each output goes, at a glance */
+function routeSummary(p: AudioPatch): string {
+  const parts = Array.from({ length: p.outputs }, (_, o) => {
+    const chs = p.routes.filter((r) => r.out === o).map((r) => r.ch + 1)
+    return `${o + 1}→${chs.length ? chs.join('+') : '∅'}`
+  })
+  return parts.join(' · ')
+}
+/** the buses (and the preview output) playing through a patch */
+function patchUsers(p: AudioPatch): string {
+  const names = show.visibleBuses.filter((id) => patchOf(s.value, id)?.id === p.id).map((id) => show.busName(id))
+  if (s.value.audition.enabled && patchOf(s.value, 'audition')?.id === p.id) names.push(t('audition.name'))
+  return names.length ? names.join(', ') : t('patch.unused')
+}
+/** the DAW plugin device of a patch: the one it already has, or one named after the patch */
+function dawKey(p: AudioPatch): string {
+  const prefix = `${VIRTUAL_DEVICE}daw:`
+  return p.nativeDevice.startsWith(prefix) ? p.nativeDevice.slice(prefix.length) : p.id
+}
+function addPatch() {
+  openPatch.value = show.addPatch()
 }
 /** what belongs to the bus itself: its device failing, the last GO-to-sound time */
 function statusOf(id: EngineBusId): string[] {
@@ -366,21 +398,16 @@ function onToggle(sec: Section, e: Event) {
           <span class="th"></span>
           <span class="th"></span>
           <span class="th">{{ t('settings.busName') }}</span>
-          <span class="th">{{ t('settings.busDevice') }}</span>
+          <span class="th">{{ t('patch.title') }}</span>
           <span class="th"></span>
           <span class="th"></span>
           <template v-for="(id, i) in show.visibleBuses" :key="id">
             <input v-model="s.buses[id].enabled" type="checkbox" class="on-off" :title="t('settings.busOnTitle')" :aria-label="t('settings.busOnTitle')" />
             <span class="num mono" :class="{ off: s.buses[id].enabled === false }"><Star v-if="id === CART_BUS" :size="13" /><template v-else>{{ i + 1 }}</template></span>
             <input v-model="s.buses[id].name" class="cell-name" :class="{ off: s.buses[id].enabled === false }" :placeholder="busPlaceholder(id, i)" />
-            <div v-if="nativeOn" class="native-dev" :class="{ off: s.buses[id].enabled === false }">
-              <DevicePicker native :bus="id" v-model="s.buses[id].nativeDevice" />
-              <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.buses[id])" @change="setRoute(s.buses[id], ($event.target as HTMLSelectElement).value)">
-                <option v-for="o in channelOptions(s.buses[id])" :key="o.value" :value="o.value">{{ o.label }}</option>
-              </select>
-            </div>
-            <DevicePicker v-else-if="supportsSink" v-model="s.buses[id].deviceId" />
-            <span v-else class="muted small">—</span>
+            <select v-model="s.buses[id].patchId" class="patch-pick" :class="{ off: s.buses[id].enabled === false }" :title="t('patch.busTitle')" :aria-label="t('patch.busTitle')">
+              <option v-for="p in s.patches" :key="p.id" :value="p.id">{{ show.patchName(p.id) }}</option>
+            </select>
             <span class="muted small bus-info">
               <span v-if="s.buses[id].enabled === false" class="warn">{{ t('settings.busOffHint') }}</span>
               <span>{{ busHint(id) }}</span>
@@ -404,8 +431,61 @@ function onToggle(sec: Section, e: Event) {
         <div class="row adds">
           <button type="button" class="small-btn add-web" :disabled="!show.canAddBus" @click="show.addBus()"><Plus :size="13" /> {{ t('settings.addBus') }}</button>
         </div>
-        <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
         <p class="muted small">{{ t('settings.busAudioHint') }}</p>
+        <div class="buses patches">
+          <span class="th"></span>
+          <span class="th"></span>
+          <span class="th">{{ t('patch.title') }}</span>
+          <span class="th">{{ t('settings.busDevice') }}</span>
+          <span class="th"></span>
+          <span class="th"></span>
+          <template v-for="(p, i) in s.patches" :key="p.id">
+            <button
+              type="button"
+              class="icon expand"
+              :class="{ open: openPatch === p.id }"
+              :aria-expanded="openPatch === p.id"
+              :title="t('patch.routing')"
+              :aria-label="t('patch.routing')"
+              @click="openPatch = openPatch === p.id ? null : p.id"
+            >
+              <ChevronRight :size="14" />
+            </button>
+            <span class="num mono">{{ i + 1 }}</span>
+            <input v-model="p.name" class="cell-name" :placeholder="t('patch.n', { n: i + 1 })" />
+            <div class="native-dev">
+              <DevicePicker v-if="nativeOn" native :bus="dawKey(p)" v-model="p.nativeDevice" />
+              <DevicePicker v-else-if="supportsSink" v-model="p.deviceId" />
+              <span v-else class="muted small">—</span>
+              <select class="chan" :title="t('patch.outputsTitle')" :value="p.outputs" @change="setOutputs(p, Number(($event.target as HTMLSelectElement).value))">
+                <option v-for="n in OUTPUT_COUNTS" :key="n" :value="n">{{ t('patch.outputsN', { n }) }}</option>
+              </select>
+            </div>
+            <span class="muted small bus-info">
+              <span>{{ patchUsers(p) }}</span>
+              <span class="mono">{{ routeSummary(p) }}</span>
+            </span>
+            <button v-if="s.patches.length > 1" type="button" class="icon remove" :title="t('patch.remove')" :aria-label="t('patch.remove')" @click="show.removePatch(p.id)">
+              <Trash2 :size="14" />
+            </button>
+            <span v-else></span>
+            <div v-if="openPatch === p.id" class="patch-matrix">
+              <MatrixEditor
+                :model-value="patchGrid(p)"
+                :row-labels="patchRows(p)"
+                :col-labels="patchCols(p)"
+                :corner="t('patch.corner')"
+                @update:model-value="setPatchGrid(p, $event)"
+              />
+              <span class="muted small">{{ t('patch.routingHint') }}</span>
+            </div>
+          </template>
+        </div>
+        <div class="row adds">
+          <button type="button" class="small-btn add-web" @click="addPatch"><Plus :size="13" /> {{ t('patch.add') }}</button>
+        </div>
+        <p v-if="!supportsSink && !nativeOn" class="muted small">{{ t('settings.noSink') }}</p>
+        <p class="muted small">{{ t('patch.hint') }}</p>
         <div v-if="isTauri && daw" class="row plugin">
           <span class="small" :class="daw.current ? 'ok' : 'muted'">{{ dawLine }}</span>
           <button v-if="daw.available && !daw.current" type="button" class="small-btn" :disabled="installing" @click="installDaw">
@@ -446,13 +526,9 @@ function onToggle(sec: Section, e: Event) {
         <div class="audition">
           <label class="check"><input type="checkbox" v-model="s.audition.enabled" /> {{ t('audition.enable') }}</label>
           <div v-if="s.audition.enabled" class="audition-row">
-            <div v-if="nativeOn" class="native-dev">
-              <DevicePicker native v-model="s.audition.nativeDevice" />
-              <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.audition)" @change="setRoute(s.audition, ($event.target as HTMLSelectElement).value)">
-                <option v-for="o in channelOptions(s.audition)" :key="o.value" :value="o.value">{{ o.label }}</option>
-              </select>
-            </div>
-            <DevicePicker v-else-if="supportsSink" v-model="s.audition.deviceId" />
+            <select v-model="s.audition.patchId" class="patch-pick" :title="t('patch.busTitle')" :aria-label="t('patch.busTitle')">
+              <option v-for="p in s.patches" :key="p.id" :value="p.id">{{ show.patchName(p.id) }}</option>
+            </select>
             <input type="range" min="-40" max="10" step="0.5" v-model.number="s.audition.volume" @dblclick="s.audition.volume = 0" />
             <span class="mono small">{{ s.audition.volume.toFixed(1) }} dB</span>
           </div>
@@ -637,6 +713,28 @@ function onToggle(sec: Section, e: Event) {
               </div>
             </div>
           </div>
+          <div class="field">
+            <label>{{ t('settings.timecode') }}</label>
+            <div class="col">
+              <div class="row">
+                <label class="check"><input type="checkbox" v-model="s.timecode.enabled" :disabled="!midiState.supported" /> {{ t('settings.timecodeEnable') }}</label>
+                <select v-model="s.timecode.midiInputId" :disabled="!s.timecode.enabled" :aria-label="t('settings.timecodeInput')">
+                  <option value="">{{ t('settings.midiAllInputs') }}</option>
+                  <option v-for="i in midiState.inputs" :key="i.id" :value="i.id">{{ i.name }}</option>
+                </select>
+                <select v-model.number="s.timecode.fps" :title="t('settings.timecodeRate')" :aria-label="t('settings.timecodeRate')">
+                  <option v-for="r in TC_RATES" :key="r" :value="r">{{ r === 29.97 ? t('tc.rateDf') : `${r} fps` }}</option>
+                </select>
+              </div>
+              <span class="muted small">
+                <template v-if="s.timecode.enabled && timecodeState.text">
+                  <span class="mono">{{ timecodeState.text }}</span> · {{ timecodeState.running ? t('settings.timecodeRunning') : t('settings.timecodeStopped') }}
+                </template>
+                <template v-else-if="s.timecode.enabled">{{ t('settings.timecodeWaiting') }}</template>
+                <template v-else>{{ t('settings.timecodeHint') }}</template>
+              </span>
+            </div>
+          </div>
         </div>
       </details>
 
@@ -718,7 +816,8 @@ details > :not(summary) {
   width: 100%;
   min-width: 0;
 }
-.audition-row .native-dev {
+.audition-row .native-dev,
+.audition-row .patch-pick {
   flex: 1;
 }
 .bus-info {
@@ -782,7 +881,33 @@ details > :not(summary) {
 .vbuses {
   grid-template-columns: 16px 64px 170px 320px minmax(0, 1fr) 28px;
 }
+.patch-pick {
+  width: 100%;
+  min-width: 0;
+}
+.patches {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.patches .expand {
+  padding: 0;
+  color: var(--text-3);
+  transition: transform var(--t-fast);
+}
+.patches .expand.open {
+  transform: rotate(90deg);
+}
+.patch-matrix {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 8px 48px;
+  min-width: 0;
+}
 .buses .remove {
+
   justify-self: end;
   padding: 4px;
   color: var(--text-3);

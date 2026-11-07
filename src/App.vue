@@ -12,6 +12,7 @@ import { t } from './i18n'
 import { startOscControl } from './engine/oscControl'
 import { startMidi } from './engine/midi'
 import { startWallClock } from './engine/wallClock'
+import { startTimecode } from './engine/timecodeIn'
 import TopBar from './components/TopBar.vue'
 import ListTabs from './components/ListTabs.vue'
 import CueList from './components/CueList.vue'
@@ -360,6 +361,7 @@ onMounted(async () => {
   startOscControl(show, transport)
   startMidi(show, transport)
   startWallClock(show, transport)
+  startTimecode(show, transport)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keyup', onKeyup)
   narrowQuery.addEventListener('change', onNarrowChange)

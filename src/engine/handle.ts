@@ -37,8 +37,11 @@ export interface FadeSpec {
   rate?: number
   /** 0…1 */
   opacity?: number
+  /** crosspoints and output levels to fade to (dB) */
+  matrix?: { matrix: (number | null)[][]; outLevels: number[] }
   stopWhenDone: boolean
 }
+
 
 /** Pausable countdown timer based on performance.now() */
 export class Timer {

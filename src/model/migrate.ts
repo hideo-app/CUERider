@@ -2,8 +2,9 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { busIds, CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, QUEUE_BUS, type BusSettings, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
-import { createCue, createList, defaultBus, defaultSettings, type NameFn } from './factory'
+import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type NameFn } from './factory'
+import { straightRoutes } from './matrix'
 import { uid } from '../utils/format'
 
 type Raw = Record<string, unknown>
@@ -53,12 +54,37 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
   }
   for (const k of ['hotkey', 'disabled', 'loop', 'targetVolume']) delete (c as Raw)[k]
 
+  // crosspoints: only numbers / null, in rows
+  if (type === 'audio' || type === 'video') {
+    const m = c as Raw
+    m.matrix = cleanMatrix(m.matrix)
+    m.outLevels = cleanLevels(m.outLevels)
+    m.fileChannels = Number.isInteger(m.fileChannels) && (m.fileChannels as number) > 0 ? m.fileChannels : 0
+  }
+  if (type === 'fade') {
+    const f = (c as Raw).matrix as Raw
+    f.enabled = f.enabled === true
+    f.matrix = cleanMatrix(f.matrix)
+    f.outLevels = cleanLevels(f.outLevels)
+  }
+
   if (type === 'group') {
     const g = c as GroupCue
     g.children = (Array.isArray(raw.children) ? raw.children : []).filter(isObj).map((ch) => normalizeCue(ch, names))
   }
   if (!c.id) c.id = uid()
   return c
+}
+
+const dbOrNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+function cleanMatrix(v: unknown): Crosspoints {
+  if (!Array.isArray(v)) return []
+  return v.slice(0, MAX_OUTPUTS).map((row) => (Array.isArray(row) ? row.slice(0, MAX_OUTPUTS).map(dbOrNull) : []))
+}
+
+function cleanLevels(v: unknown): number[] {
+  return Array.isArray(v) ? v.slice(0, MAX_OUTPUTS).map((x) => dbOrNull(x) ?? 0) : []
 }
 
 const CART_MODE: Record<string, SecondTrigger> = { toggle: 'panic', restart: 'hardStopRestart', overlap: 'newInstance' }
@@ -124,10 +150,11 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   for (const id of LEGACY_OPTIONAL_BUSES) {
     // in use but never saved (they existed implicitly): keep them
     if (!buses[id] && used.has(id)) buses[id] = defaultBus()
-    const b = buses[id]
+    const b = buses[id] as (BusSettings & Raw) | undefined
     if (b && !used.has(id) && !b.name.trim() && !b.deviceId && !b.nativeDevice && b.volume === 0) delete buses[id]
   }
   settings.buses = buses
+  fixPatches(settings, raw)
 
   const known = (v: unknown) => isBusId(v, settings)
   for (const l of lists) if (!known(l.bus)) l.bus = l.kind === 'cart' ? CART_BUS : QUEUE_BUS
@@ -139,6 +166,68 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   }
   for (const l of lists) fixCues(l.cues)
   if (settings.videoBus !== 'auto' && settings.videoBus !== 'embed' && !known(settings.videoBus)) settings.videoBus = 'auto'
+}
+
+/** where buses played before audio patches existed (on the bus itself) */
+const LEGACY_ROUTING = ['nativeDevice', 'deviceId', 'outStart', 'outMono']
+
+function cleanPatch(p: Raw & { id: string }): AudioPatch {
+  const int = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d)
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  const outputs = int(p.outputs, 1, MAX_OUTPUTS, 2)
+  const routes = Array.isArray(p.routes)
+    ? p.routes
+        .filter(isObj)
+        .map((r) => ({ out: int(r.out, -1, 1e6, -1), ch: int(r.ch, -1, 1e6, -1), db: dbOrNull(r.db) ?? 0 }))
+        .filter((r) => r.out >= 0 && r.out < outputs && r.ch >= 0 && r.ch < 1024)
+    : straightRoutes(outputs)
+  return { id: p.id, name: str(p.name), nativeDevice: str(p.nativeDevice), deviceId: str(p.deviceId), outputs, routes }
+}
+
+/**
+ * Audio patches. Shows from before them kept the device and channels on each bus (and on
+ * the preview output): each different routing becomes a patch (two outputs on a channel
+ * pair, or one on a single channel) and the buses point to it. Buses and the preview
+ * pointing to a patch the show does not have go to the first one.
+ */
+function fixPatches(settings: ShowSettings, raw: Raw) {
+  const patches: AudioPatch[] = []
+  const ids = new Set<string>()
+  if (Array.isArray(raw.patches))
+    for (const p of raw.patches)
+      if (isObj(p) && typeof p.id === 'string' && /^[\w-]+$/.test(p.id) && !ids.has(p.id)) {
+        ids.add(p.id)
+        patches.push(cleanPatch(p as Raw & { id: string }))
+      }
+  const legacy = !Array.isArray(raw.patches)
+  const byRouting = new Map<string, string>()
+  const take = (r: Raw) => {
+    if (legacy) {
+      const nativeDevice = typeof r.nativeDevice === 'string' ? r.nativeDevice : ''
+      const deviceId = typeof r.deviceId === 'string' ? r.deviceId : ''
+      const start = typeof r.outStart === 'number' && r.outStart >= 0 ? Math.round(r.outStart) : 0
+      const mono = r.outMono === true
+      const key = JSON.stringify([nativeDevice, deviceId, start, mono])
+      let id = byRouting.get(key)
+      if (!id) {
+        let n = patches.length + 1
+        while (ids.has(`patch${n}`)) n++
+        id = `patch${n}`
+        ids.add(id)
+        patches.push({ id, name: '', nativeDevice, deviceId, outputs: mono ? 1 : 2, routes: straightRoutes(mono ? 1 : 2, start) })
+        byRouting.set(key, id)
+      }
+      r.patchId = id
+    }
+    for (const k of LEGACY_ROUTING) delete r[k]
+  }
+  for (const b of Object.values(settings.buses)) take(b as unknown as Raw)
+  take(settings.audition as unknown as Raw)
+  if (!patches.length) patches.push(defaultPatch())
+  settings.patches = patches
+  const known = (id: unknown) => patches.some((p) => p.id === id)
+  for (const b of Object.values(settings.buses)) if (!known(b.patchId)) b.patchId = patches[0].id
+  if (!known(settings.audition.patchId)) settings.audition.patchId = patches[0].id
 }
 
 /**
@@ -214,7 +303,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   const settings = fill(defaultSettings(), settingsRaw)
   // v1 had masterVolume / outputDeviceId before buses existed
   if (!isObj(settingsRaw.buses) && (settingsRaw.outputDeviceId !== undefined || settingsRaw.masterVolume !== undefined)) {
-    settings.buses.queue = { ...settings.buses.queue, deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' }
+    settings.buses.queue = { ...settings.buses.queue, deviceId: String(settingsRaw.outputDeviceId ?? ''), volume: Number(settingsRaw.masterVolume ?? 0), name: '' } as BusSettings
   }
   for (const k of ['masterVolume', 'outputDeviceId', 'cartColumns']) delete (settings as unknown as Raw)[k]
   // the desktop app always plays through the native engine now (the choice is gone)
@@ -228,9 +317,6 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   for (const [k, v] of Object.entries(settings.audioBuffers)) if (!(Number.isFinite(v) && v > 0)) delete settings.audioBuffers[k]
   if (!isObj(settings.audioRates)) settings.audioRates = {}
   for (const [k, v] of Object.entries(settings.audioRates)) if (!(Number.isFinite(v) && v >= 8000)) delete settings.audioRates[k]
-  if (oldBuffer > 0)
-    for (const r of [...busIds(settings).map((id) => settings.buses[id]), settings.audition])
-      if (/^asio:/i.test(r.nativeDevice) && !settings.audioBuffers[r.nativeDevice]) settings.audioBuffers[r.nativeDevice] = oldBuffer
 
 
   let lists: CueList[]
@@ -262,6 +348,10 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
   if (!lists.length) lists.push(createList('list', names.list))
   fixBuses(settings, settingsRaw, lists)
   fixTargets(settings, settingsRaw, lists)
+  if (oldBuffer > 0)
+    for (const p of settings.patches)
+      if (/^asio:/i.test(p.nativeDevice) && !settings.audioBuffers[p.nativeDevice]) settings.audioBuffers[p.nativeDevice] = oldBuffer
+
   const activeListId = lists.some((l) => l.id === data.activeListId) ? String(data.activeListId) : lists[0].id
   return { app: 'CueRider', version: 2, name: String(data.name ?? ''), lists, activeListId, settings }
 }

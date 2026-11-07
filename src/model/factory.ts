@@ -1,7 +1,8 @@
 /** Default values for every cue type, list and workspace (pure, testable). */
 import { CART_BUS, FIRST_WEB_OUTPUT, QUEUE_BUS, WINDOW_TARGET } from '../types'
-import type { BusSettings, Cue, NativeRouting, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
+import type { AudioPatch, BusSettings, Cue, CueList, CueType, GroupCue, ListKind, MediaCueFields, MidiTrigger, Show, ShowSettings, TextStyle, Triggers } from '../types'
 import { uid } from '../utils/format'
+import { straightRoutes } from './matrix'
 
 export function defaultMidi(): MidiTrigger {
   return { enabled: false, kind: 'noteOn', channel: 0, data1: -1, data2Op: 'any', data2: 0 }
@@ -14,22 +15,28 @@ export function defaultTriggers(): Triggers {
     secondTrigger: 'nothing',
     midi: defaultMidi(),
     wallClock: { enabled: false, time: '12:00:00', days: [] },
+    timecode: { enabled: false, time: '01:00:00:00' },
     duck: { enabled: false, amount: 12, fadeTime: 0.5 },
   }
 }
 
-export function defaultRouting(): NativeRouting {
-  return { nativeDevice: '', outStart: 0, outMono: false }
+/** id of the patch new shows start with */
+export const FIRST_PATCH = 'patch1'
+
+/** a patch with two outputs on the first two channels of the system default device */
+export function defaultPatch(id = FIRST_PATCH): AudioPatch {
+  return { id, name: '', nativeDevice: '', deviceId: '', outputs: 2, routes: straightRoutes(2) }
 }
 
-export function defaultBus(): BusSettings {
-  return { deviceId: '', volume: 0, name: '', enabled: true, ...defaultRouting() }
+export function defaultBus(patchId = FIRST_PATCH): BusSettings {
+  return { patchId, volume: 0, name: '', enabled: true }
 }
 
 export function defaultSettings(): ShowSettings {
   return {
+    patches: [defaultPatch()],
     buses: { [QUEUE_BUS]: defaultBus(), [CART_BUS]: defaultBus() },
-    audition: { enabled: false, deviceId: '', volume: 0, ...defaultRouting() },
+    audition: { enabled: false, patchId: FIRST_PATCH, volume: 0 },
     audioBuffers: {},
     audioRates: {},
     webOutputs: [{ id: FIRST_WEB_OUTPUT, name: '' }],
@@ -52,6 +59,7 @@ export function defaultSettings(): ShowSettings {
     videoBus: 'auto',
     osc: { enabled: false, port: 53000, passcode: '' },
     midi: { enabled: false, inputId: '', outputId: '', go: defaultMidi(), stop: defaultMidi(), pause: defaultMidi() },
+    timecode: { enabled: false, midiInputId: '', fps: 25 },
   }
 }
 
@@ -86,6 +94,9 @@ export function mediaDefaults(): MediaCueFields {
     rate: 1,
     preservePitch: true,
     fileDuration: 0,
+    fileChannels: 0,
+    matrix: [],
+    outLevels: [],
     pan: 0,
     bus: 'auto',
     transition: 'default',
@@ -133,7 +144,9 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
         pan: { enabled: false, value: 0 },
         rate: { enabled: false, value: 1 },
         opacity: { enabled: false, value: 0 },
+        matrix: { enabled: false, matrix: [], outLevels: [] },
         stopWhenDone: true,
+
       }
     case 'stop':
       return { ...base, type, targetId: '', fadeTime: 1 }
@@ -158,6 +171,8 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
       return { ...base, type, protocol: 'osc', host: '127.0.0.1', port: 53000, address: '/go', args: '', url: 'http://', method: 'GET', body: '' }
     case 'midi':
       return { ...base, type, outputId: '', kind: 'noteOn', channel: 1, data1: 60, data2: 127, hold: false, duration: 0 }
+    case 'timecode':
+      return { ...base, type, mode: 'mtc', start: '01:00:00:00', fps: 25, duration: 0, outputId: '', bus: 'auto', level: -12 }
   }
 }
 

@@ -22,7 +22,7 @@ import {
 } from '../platform'
 import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
-import { createCue, createList, defaultBus, emptyShow } from '../model/factory'
+import { createCue, createList, defaultBus, defaultPatch, emptyShow } from '../model/factory'
 import { migrateShow } from '../model/migrate'
 import { nextFreeNumber, renumber as renumberNumbers } from '../model/numbering'
 import { History } from '../model/history'
@@ -114,7 +114,7 @@ export const useShowStore = defineStore('show', () => {
     while (taken.has(t('bus.generic', { n }))) n++
     const entries = Object.entries(buses)
     const at = entries.findIndex(([k]) => k === CART_BUS)
-    entries.splice(at < 0 ? entries.length : at, 0, [id, { ...defaultBus(), name: t('bus.generic', { n }) }])
+    entries.splice(at < 0 ? entries.length : at, 0, [id, { ...defaultBus(show.value.settings.patches[0]?.id), name: t('bus.generic', { n }) }])
     show.value.settings.buses = Object.fromEntries(entries)
     return id
   }
@@ -127,6 +127,34 @@ export const useShowStore = defineStore('show', () => {
     if (show.value.settings.videoBus === id) show.value.settings.videoBus = 'auto'
     const { [id]: _gone, ...rest } = show.value.settings.buses
     show.value.settings.buses = rest
+  }
+
+  // ---------- audio patches ----------
+  /** name of an audio patch: its own, or "Patch 1", "Patch 2"… */
+  function patchName(id: string): string {
+    const ps = show.value.settings.patches
+    const i = ps.findIndex((p) => p.id === id)
+    return i < 0 ? '' : ps[i].name.trim() || t('patch.n', { n: i + 1 })
+  }
+
+  /** a new patch (two outputs on the default device); returns its id */
+  function addPatch(): string {
+    const ps = show.value.settings.patches
+    let n = ps.length + 1
+    while (ps.some((p) => p.id === `patch${n}`)) n++
+    const p = defaultPatch(`patch${n}`)
+    ps.push(p)
+    return p.id
+  }
+
+  /** removes a patch (never the last one); the buses on it move to the first patch left */
+  function removePatch(id: string) {
+    const s = show.value.settings
+    if (s.patches.length <= 1) return
+    s.patches = s.patches.filter((p) => p.id !== id)
+    const first = s.patches[0].id
+    for (const b of Object.values(s.buses)) if (b.patchId === id) b.patchId = first
+    if (s.audition.patchId === id) s.audition.patchId = first
   }
 
   // ---------- video buses (output windows, NDI sources, web outputs) ----------
@@ -395,7 +423,25 @@ export const useShowStore = defineStore('show', () => {
       const c = cueById(cue.id)
       if (c && isMediaCue(c)) c.fileDuration = d
     })
+    probeChannels(cue)
     return cue
+  }
+
+  /**
+   * channels of a media cue's file (desktop app, local files): its matrix has one row each.
+   * Asked once per file; the answer goes to every cue still on that file.
+   */
+  const channelsAsked = new Set<string>()
+  function probeChannels(cue: MediaCue) {
+    const file = cue.file
+    if (!isTauri || !isLocalPath(file) || channelsAsked.has(file)) return
+    channelsAsked.add(file)
+    tauriInvoke<number>('media_channels', { path: file })
+      .then((n) => {
+        if (!(n > 0)) return
+        for (const c of allCues.value) if (isMediaCue(c) && c.file === file) c.fileChannels = n
+      })
+      .catch(() => channelsAsked.delete(file))
   }
 
   /**
@@ -436,6 +482,8 @@ export const useShowStore = defineStore('show', () => {
     cue.file = f.file
     cue.fileName = f.name
     if (!cue.name || cue.name === cueTypeLabel(cue.type)) cue.name = baseName(f.name)
+    cue.fileChannels = 0
+    probeChannels(cue)
     cue.fileDuration = await probeDuration(mediaUrl(f.file), cue.type === 'video')
   }
 
@@ -1159,6 +1207,10 @@ export const useShowStore = defineStore('show', () => {
     rows,
     allCues,
     busName,
+    probeChannels,
+    patchName,
+    addPatch,
+    removePatch,
     visibleBuses,
     canAddBus,
     addBus,

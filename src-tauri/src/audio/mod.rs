@@ -1,13 +1,15 @@
 //! Native audio engine: audio cues play here instead of in the WebView.
 //!
 //! - one cpal output stream per device in use; every bus renders into the stream of its
-//!   device, on its own channels (stereo pair or a single channel)
+//!   device through its audio patch (cue outputs → device channels, see `matrix`)
 //! - voices stream from disk (see `source`) and are mixed in the device callback
 //!   (see `mixer`); the standby / cart cues are prepared ahead so GO only adds a voice
 //! - a control thread owns the cpal streams; a state thread reports positions, levels and
 //!   meters to the UI ~30 times a second (`audio-state` event)
 
 mod curves;
+pub(crate) mod ltc;
+pub(crate) mod matrix;
 pub(crate) mod mixer;
 pub(crate) mod plan;
 pub mod perf;
@@ -25,7 +27,8 @@ use cpal::{FromSample, SizedSample};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use mixer::{BusMixer, Cmd, FadeSpec, Trash, Voice, VoiceInit, VoiceShared, ST_ENDED, ST_PAUSED, ST_PLAYING};
+use matrix::{MatrixSpec, Route, Routing};
+use mixer::{new_peaks, BusMixer, Cmd, FadeSpec, Peaks, Trash, Voice, VoiceInit, VoiceShared, ST_ENDED, ST_PAUSED, ST_PLAYING};
 use plan::PlanSpec;
 use source::{Source, SourceShared, Start};
 
@@ -43,12 +46,11 @@ struct BusSlot {
   mixer: Mutex<BusMixer>,
   cmds: Mutex<rtrb::Producer<Cmd>>,
   trash: Mutex<rtrb::Consumer<Trash>>,
-  peaks: Arc<[AtomicU32; 2]>,
+  peaks: Peaks,
   /// serial of the stream rendering this bus (0 = none)
   stream: AtomicU32,
-  /// first output channel (0-based) and mono
-  start: AtomicU32,
-  mono: AtomicBool,
+  /// outputs of its patch (meters)
+  outputs: AtomicU32,
   /// sample rate of its device
   rate: AtomicU32,
 }
@@ -57,15 +59,14 @@ impl BusSlot {
   fn new() -> Self {
     let (ctx, crx) = rtrb::RingBuffer::new(1024);
     let (ttx, trx) = rtrb::RingBuffer::new(1024);
-    let peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+    let peaks = new_peaks();
     BusSlot {
       mixer: Mutex::new(BusMixer::new(crx, ttx, peaks.clone())),
       cmds: Mutex::new(ctx),
       trash: Mutex::new(trx),
       peaks,
       stream: AtomicU32::new(0),
-      start: AtomicU32::new(0),
-      mono: AtomicBool::new(false),
+      outputs: AtomicU32::new(2),
       rate: AtomicU32::new(DEFAULT_RATE),
     }
   }
@@ -128,9 +129,35 @@ pub struct BusConfig {
   pub bus: String,
   /// cpal device id ('' = system default)
   pub device: String,
-  pub out_start: u32,
-  pub mono: bool,
+  /// outputs of the cues on this bus (its audio patch)
+  #[serde(default = "two")]
+  pub outputs: u32,
+  /// cue output → device channel crosspoints of the patch
+  #[serde(default = "stereo_routes")]
+  pub routes: Vec<Route>,
   pub volume_db: f32,
+}
+
+fn two() -> u32 {
+  2
+}
+
+fn stereo_routes() -> Vec<Route> {
+  vec![Route { out: 0, ch: 0, db: 0.0 }, Route { out: 1, ch: 1, db: 0.0 }]
+}
+
+impl BusConfig {
+  /// two outputs on a channel pair from `start` (tests)
+  #[cfg(test)]
+  fn stereo(bus: &str, device: &str, start: usize) -> BusConfig {
+    BusConfig {
+      bus: bus.into(),
+      device: device.into(),
+      outputs: 2,
+      routes: vec![Route { out: 0, ch: start, db: 0.0 }, Route { out: 1, ch: start + 1, db: 0.0 }],
+      volume_db: 0.0,
+    }
+  }
 }
 
 #[derive(Deserialize, Clone, Default, PartialEq)]
@@ -335,7 +362,7 @@ fn mix_buses(shared: &Shared, serial: u32, mix: &mut [f32], channels: usize, rat
       continue;
     }
     if let Ok(mut m) = b.mixer.try_lock() {
-      m.render(mix, channels, rate, b.start.load(Ordering::Relaxed) as usize, b.mono.load(Ordering::Relaxed), lat);
+      m.render(mix, channels, rate, lat);
     }
   }
 }
@@ -630,8 +657,9 @@ impl Control {
     for cfg in self.config.buses.clone() {
       let Ok(i) = shared.slot(&cfg.bus) else { continue };
       let slot = &shared.buses[i];
-      slot.start.store(cfg.out_start, Ordering::Relaxed);
-      slot.mono.store(cfg.mono, Ordering::Relaxed);
+      let routing = Routing::new(cfg.outputs as usize, &cfg.routes);
+      slot.outputs.store(routing.outputs as u32, Ordering::Relaxed);
+      let _ = slot.send(Cmd::Routing(routing));
       let _ = slot.send(Cmd::Volume(cfg.volume_db));
       if !self.config.enabled {
         slot.stream.store(0, Ordering::Relaxed);
@@ -771,6 +799,9 @@ pub struct PrepItem {
   pub bus: String,
   pub path: String,
   pub plan: PlanSpec,
+  /// the file's channels if known (0 = not known)
+  #[serde(default)]
+  pub channels: u32,
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -812,10 +843,29 @@ pub struct PlayReq {
   /// playback rate (changes pitch)
   #[serde(default = "one")]
   pub speed: f64,
+  /// crosspoints file channel → cue output (linear); none = the default matrix
+  #[serde(default)]
+  pub matrix: Option<MatrixSpec>,
+  /// the file's channels if known (0 = not known)
+  #[serde(default)]
+  pub channels: u32,
 }
 
 fn one() -> f64 {
   1.0
+}
+
+/// a Timecode cue's LTC: endless, at a fixed level, on the first output of the bus
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LtcReq {
+  pub id: u32,
+  pub bus: String,
+  /// 24, 25, 29.97 (drop-frame), 30
+  pub fps: f64,
+  /// timecode label number it starts on
+  pub start_frame: u64,
+  pub level_db: f32,
 }
 
 #[derive(Deserialize)]
@@ -825,7 +875,12 @@ pub enum Op {
   Pause,
   Resume,
   Seek { time: f64 },
-  Fade { spec: FadeSpec },
+  Fade {
+    spec: FadeSpec,
+    /// crosspoints to fade to
+    #[serde(default)]
+    matrix: Option<MatrixSpec>,
+  },
   Duck { gain: f32, seconds: f64 },
   /// leave the current loop: `whole` = ignore every loop from now on
   Devamp { whole: bool },
@@ -854,7 +909,8 @@ struct VoiceState {
 #[serde(rename_all = "camelCase")]
 struct StatePayload {
   voices: Vec<VoiceState>,
-  peaks: HashMap<String, [f32; 2]>,
+  /// per bus, one peak per cue output
+  peaks: HashMap<String, Vec<f32>>,
 }
 
 #[derive(Serialize)]
@@ -964,7 +1020,7 @@ impl AudioEngine {
     p.1.retain(|k, _| wanted.iter().any(|(w, _)| w == k));
     for (k, it) in wanted {
       if !p.1.contains_key(&k) {
-        let src = Box::new(Source::open(&it.path, &it.plan, Start::Fresh, k.rate));
+        let src = Box::new(Source::open(&it.path, &it.plan, Start::Fresh, k.rate, it.channels as usize));
         p.1.insert(k, src);
       }
     }
@@ -981,7 +1037,8 @@ impl AudioEngine {
     }
     let again = p.0.iter().any(|i| self.key(&i.bus, &i.path, &i.plan).as_ref() == Some(key));
     if again {
-      p.1.insert(key.clone(), Box::new(Source::open(&key.path, spec, Start::Fresh, key.rate)));
+      let ch = src.shared.channels();
+      p.1.insert(key.clone(), Box::new(Source::open(&key.path, spec, Start::Fresh, key.rate, ch)));
     }
     Some(src)
   }
@@ -992,14 +1049,61 @@ impl AudioEngine {
     let rate = slot.rate();
     let prepared = if r.offset <= 0.0 { self.key(&r.bus, &r.path, &r.plan).and_then(|k| self.take_prepared(&k, &r.plan)) } else { None };
     let start = if r.offset > 0.0 { Start::At(r.plan.start_at + r.offset) } else { Start::Fresh };
-    let source = prepared.unwrap_or_else(|| Box::new(Source::open(&r.path, &r.plan, start, rate)));
+    let source = prepared.unwrap_or_else(|| Box::new(Source::open(&r.path, &r.plan, start, rate, r.channels as usize)));
     let current = source.shared.clone();
     let speed = if r.speed > 0.0 { r.speed } else { 1.0 };
-    let init = VoiceInit { id: r.id, volume_db: r.volume_db, trim_db: r.trim_db, pan: r.pan, fade_in: r.fade_in, fade_out: r.fade_out, speed };
+    let init = VoiceInit {
+      id: r.id,
+      volume_db: r.volume_db,
+      trim_db: r.trim_db,
+      pan: r.pan,
+      fade_in: r.fade_in,
+      fade_out: r.fade_out,
+      speed,
+      matrix: r.matrix.as_ref().map(|m| m.to_mat()),
+      no_duck: false,
+    };
     let (voice, shared) = Voice::new(init, source, rate);
     let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
+  }
+
+  fn play_ltc(&self, r: LtcReq) -> Result<(), String> {
+    let bus = self.shared.slot(&r.bus)?;
+    let slot = &self.shared.buses[bus];
+    let rate = slot.rate();
+    let source = Box::new(Source::ltc(r.fps, r.start_frame, rate));
+    let current = source.shared.clone();
+    // one row, every column off but the first: output 1 of the bus's patch
+    let first_only = matrix::MatrixSpec { rows: 1, cols: 1, gains: vec![1.0] };
+    let init = VoiceInit {
+      id: r.id,
+      volume_db: r.level_db,
+      trim_db: 0.0,
+      pan: 0.0,
+      fade_in: 0.0,
+      fade_out: 0.0,
+      speed: 1.0,
+      matrix: Some(first_only.to_mat()),
+      no_duck: true,
+    };
+    let (voice, shared) = Voice::new(init, source, rate);
+    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_splices: 0, gone: false };
+    self.voices.lock().unwrap().insert(r.id, entry);
+    slot.send(Cmd::Add(voice))
+  }
+
+  /// stops every voice (a new page: the voices of the old one have no owner any more)
+  fn reset(&self) -> usize {
+    let mut voices = self.voices.lock().unwrap();
+    let n = voices.values().filter(|v| !v.gone).count();
+    for (id, v) in voices.iter() {
+      let _ = self.shared.buses[v.bus].send(Cmd::Stop { id: *id, fade: 0.0 });
+    }
+    // their ids may come back from the new page: forget them now
+    voices.clear();
+    n
   }
 
   fn volume(&self, bus: &str, db: f32) -> Result<(), String> {
@@ -1055,7 +1159,7 @@ impl AudioEngine {
       Op::Stop { fade } => Cmd::Stop { id, fade },
       Op::Pause => Cmd::Pause(id),
       Op::Resume => Cmd::Resume(id),
-      Op::Fade { spec } => Cmd::Fade { id, spec },
+      Op::Fade { spec, matrix } => Cmd::Fade { id, spec, matrix: matrix.map(|m| m.to_mat()) },
       Op::Duck { gain, seconds } => Cmd::Duck { id, gain, seconds },
       Op::Seek { time } => {
         let mut file_time = v.spec.start_at + time.max(0.0) * v.speed;
@@ -1063,7 +1167,7 @@ impl AudioEngine {
         if end > 0.0 {
           file_time = file_time.min(end - 0.05).max(v.spec.start_at);
         }
-        let src = Box::new(Source::open(&v.path, &v.spec, Start::At(file_time), slot.rate()));
+        let src = Box::new(Source::open(&v.path, &v.spec, Start::At(file_time), slot.rate(), v.current.channels()));
         v.current = src.shared.clone();
         v.pending = None;
         Cmd::Replace { id, source: src, elapsed: (file_time - v.spec.start_at) / v.speed }
@@ -1074,7 +1178,7 @@ impl AudioEngine {
         let whole = whole || v.pending.as_ref().is_some_and(|p| p.1);
         let mut plan = mark.plan_after.clone();
         plan.devamp(whole);
-        let src = Box::new(Source::open(&v.path, &v.spec, Start::Continue(plan), slot.rate()));
+        let src = Box::new(Source::open(&v.path, &v.spec, Start::Continue(plan), slot.rate(), v.current.channels()));
         v.pending = Some((src.shared.clone(), whole));
         Cmd::Splice { id, source: src, at: mark.to.unwrap_or(u64::MAX) }
       }
@@ -1136,8 +1240,9 @@ impl AudioEngine {
       let mut loud = false;
       let names = self.shared.names.lock().unwrap().clone();
       for (i, b) in self.shared.buses.iter().enumerate() {
-        let p = [f32::from_bits(b.peaks[0].swap(0, Ordering::Relaxed)), f32::from_bits(b.peaks[1].swap(0, Ordering::Relaxed))];
-        loud |= p[0] > 0.0 || p[1] > 0.0;
+        let outs = (b.outputs.load(Ordering::Relaxed) as usize).clamp(1, matrix::MAXC);
+        let p: Vec<f32> = b.peaks[..outs].iter().map(|x| f32::from_bits(x.swap(0, Ordering::Relaxed))).collect();
+        loud |= p.iter().any(|v| *v > 0.0);
         if let Some(name) = &names[i] {
           peaks.insert(name.clone(), p);
         }
@@ -1192,6 +1297,22 @@ pub fn audio_control(id: u32, op: Op, engine: EngineState<'_>) -> Result<(), Str
   engine.control(id, op)
 }
 
+/// Timecode cue: LTC on a bus (stopped / paused like any voice, with audio_control)
+#[tauri::command]
+pub fn audio_play_ltc(req: LtcReq, engine: EngineState<'_>) -> Result<(), String> {
+  engine.play_ltc(req)
+}
+
+/// the UI (re)loaded: stops what an earlier page left playing; returns how many voices
+#[tauri::command]
+pub fn audio_reset(engine: EngineState<'_>) -> usize {
+  let n = engine.reset();
+  if n > 0 {
+    log::info!("audio: {n} voices of an earlier page stopped");
+  }
+  n
+}
+
 /// a bus volume as the fader moves (straight to the mixer, with a short ramp)
 #[tauri::command]
 pub fn audio_volume(bus: String, db: f32, engine: EngineState<'_>) -> Result<(), String> {
@@ -1220,16 +1341,27 @@ mod tests {
     ] {
       assert!(ok, "{json}");
     }
+    assert!(r.matrix.is_none() && r.channels == 0);
+    let r: PlayReq = serde_json::from_str(
+      r#"{"id":4,"bus":"queue","path":"b.wav","plan":{"startAt":0,"endAt":0,"slices":[],"firstSlicePlayCount":1,"playCount":1},"volumeDb":0,"trimDb":0,"pan":0,"fadeIn":0,"fadeOut":0,"channels":6,"matrix":{"rows":6,"cols":2,"gains":[1,0,0,1,0,0,0,0,0,0,0,0]}}"#,
+    )
+    .unwrap();
+    assert_eq!((r.channels, r.matrix.as_ref().map(|m| m.rows)), (6, Some(6)));
     let f: Op = serde_json::from_str(
       r#"{"op":"fade","spec":{"duration":2,"curve":"scurve","intensity":0.5,"relative":true,"level":-10,"pan":null,"stopWhenDone":false}}"#,
     )
     .unwrap();
-    assert!(matches!(f, Op::Fade { spec } if spec.level == Some(-10.0) && spec.pan.is_none() && spec.relative));
-    let c: EngineConfig = serde_json::from_str(
-      r#"{"enabled":true,"buffers":{"asio:Studio USB ASIO Driver":128},"buses":[{"bus":"queue","device":"","outStart":2,"mono":false,"volumeDb":0}]}"#,
+    assert!(matches!(f, Op::Fade { spec, matrix: None } if spec.level == Some(-10.0) && spec.pan.is_none() && spec.relative));
+    let f: Op = serde_json::from_str(
+      r#"{"op":"fade","spec":{"duration":1,"curve":"linear","intensity":0.5,"relative":false,"level":null,"pan":null,"stopWhenDone":false},"matrix":{"rows":1,"cols":2,"gains":[0,1]}}"#,
     )
     .unwrap();
-    assert_eq!((c.buffers["asio:Studio USB ASIO Driver"], c.buses[0].out_start), (128, 2));
+    assert!(matches!(f, Op::Fade { matrix: Some(m), .. } if m.cols == 2));
+    let c: EngineConfig = serde_json::from_str(
+      r#"{"enabled":true,"buffers":{"asio:Studio USB ASIO Driver":128},"buses":[{"bus":"queue","device":"","outputs":4,"routes":[{"out":0,"ch":2,"db":0},{"out":3,"ch":7,"db":-3}],"volumeDb":0}]}"#,
+    )
+    .unwrap();
+    assert_eq!((c.buffers["asio:Studio USB ASIO Driver"], c.buses[0].outputs, c.buses[0].routes[1].ch), (128, 4, 7));
     let p: Vec<PrepItem> =
       serde_json::from_str(r#"[{"bus":"queue","path":"x.mp3","plan":{"startAt":0,"endAt":12.5,"slices":[],"firstSlicePlayCount":1,"playCount":1}}]"#).unwrap();
     assert_eq!(p[0].plan.end_at, 12.5);
@@ -1256,12 +1388,26 @@ mod tests {
       enabled: true,
       buffers: HashMap::new(),
       rates: HashMap::new(),
-      buses: vec![BusConfig { bus: "queue".into(), device: device.clone(), out_start: 0, mono: false, volume_db: 0.0 }],
+      buses: vec![BusConfig::stereo("queue", &device, 0)],
     });
     let d = status.iter().find(|d| d.device == device).expect("virtual device listed");
     assert!(d.ok && d.rate == 48000 && d.channels == 2, "{:?}", d.error);
     engine
-      .play(PlayReq { id: 1, bus: "queue".into(), path, plan: PlanSpec::plain(0.0, 0.0), offset: 0.0, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0 })
+      .play(PlayReq {
+        id: 1,
+        bus: "queue".into(),
+        path,
+        plan: PlanSpec::plain(0.0, 0.0),
+        offset: 0.0,
+        volume_db: 0.0,
+        trim_db: 0.0,
+        pan: 0.0,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        speed: 1.0,
+        matrix: None,
+        channels: 0,
+      })
       .unwrap();
     thread::sleep(Duration::from_millis(800));
     let s = got.lock().unwrap();
@@ -1310,13 +1456,14 @@ mod tests {
       enabled: true,
       buffers: HashMap::from([(device.clone(), frames)]),
       rates: if test_rate > 0 { HashMap::from([(device.clone(), test_rate)]) } else { HashMap::new() },
-      buses: vec![BusConfig { bus: "queue".into(), device: device.clone(), out_start, mono: false, volume_db: 0.0 }],
+      buses: vec![BusConfig::stereo("queue", &device, out_start)],
     };
     let status = engine.configure(config(buffer_frames));
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");
     let plain = PlanSpec::plain(0.0, 0.0);
     // prepared start: the ring is full before GO
-    engine.prepare(vec![PrepItem { bus: "queue".into(), path: path.clone(), plan: plain.clone() }]);
+    engine.prepare(vec![PrepItem { bus: "queue".into(), path: path.clone(), plan: plain.clone(), channels: 0 }]);
+
     thread::sleep(Duration::from_millis(300));
     let req = |id, plan: PlanSpec| PlayReq {
       id,
@@ -1330,6 +1477,8 @@ mod tests {
       fade_in: 0.0,
       fade_out: 0.0,
       speed: 1.0,
+      matrix: None,
+      channels: 0,
     };
     engine.play(req(1, plain)).unwrap();
     // an endless 0.2 s loop, devamped after a while: it plays its pass to the end and stops

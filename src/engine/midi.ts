@@ -28,6 +28,17 @@ export const midiState = reactive({
 let access: MIDIAccess | null = null
 let learnResolve: ((m: MidiMessage) => void) | null = null
 
+/**
+ * system messages (0xF0…0xFF: MIDI Time Code, SysEx) go to these listeners instead of the
+ * cue triggers; `time` = when the message arrived (performance.now() clock)
+ */
+export type SystemListener = (data: Uint8Array, time: number, inputId: string) => void
+const systemListeners = new Set<SystemListener>()
+export function onSystemMessage(l: SystemListener): () => void {
+  systemListeners.add(l)
+  return () => systemListeners.delete(l)
+}
+
 export function parseMidi(data: Uint8Array): MidiMessage | null {
   if (data.length < 2) return null
   const status = data[0] & 0xf0
@@ -129,7 +140,8 @@ function listPorts() {
 export async function getMidiAccess(): Promise<MIDIAccess> {
   if (access) return access
   if (!midiState.supported) throw new Error(t('settings.midiUnsupported'))
-  accessPromise ??= navigator.requestMIDIAccess({ sysex: false })
+  // SysEx: MIDI Time Code full frames in and out (WebView2 grants it without asking)
+  accessPromise ??= navigator.requestMIDIAccess({ sysex: true })
   try {
     access = await accessPromise
   } catch (e) {
@@ -155,12 +167,25 @@ export async function sendMidiBytes(outputId: string, bytes: number[]): Promise<
   out.send(bytes)
 }
 
+/** an output ('' = the first one) for sending ahead of time (MIDI Time Code) */
+export async function midiOutput(outputId: string): Promise<MIDIOutput> {
+  const a = await getMidiAccess()
+  let out: MIDIOutput | undefined = outputId ? a.outputs.get(outputId) : undefined
+  if (!out) a.outputs.forEach((o) => (out ??= outputId ? undefined : o))
+  if (!out) throw new Error(outputId ? t('midiOut.portMissing') : t('midiOut.noPorts'))
+  return out
+}
+
 export function startMidi(show: ReturnType<typeof useShowStore>, transport: ReturnType<typeof useTransportStore>) {
   if (!midiState.supported) return
   const settings = () => show.show.settings.midi
 
   function onMessage(ev: MIDIMessageEvent, inputId: string) {
     if (!ev.data) return
+    if (ev.data[0] >= 0xf0) {
+      for (const l of systemListeners) l(ev.data, ev.timeStamp, inputId)
+      return
+    }
     const m = parseMidi(ev.data)
     if (!m) return
     midiState.last = describeMidi(m)
@@ -204,8 +229,9 @@ export function startMidi(show: ReturnType<typeof useShowStore>, transport: Retu
     }
   }
 
+  // inputs are listened to for MIDI triggers and for timecode in
   watch(
-    () => settings().enabled,
+    () => settings().enabled || show.show.settings.timecode.enabled,
     (on) => {
       if (on) open()
     },

@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
-import { isWebTarget, busEnabled, outputEnabled, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, QUEUE_BUS, type NativeRouting, type ShowSettings } from '../types'
+import { isWebTarget, busEnabled, outputEnabled, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings } from '../types'
+import type { CueRouting } from '../model/matrix'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
@@ -16,7 +17,8 @@ import { isSkipped, locate, playheadAfterGo, walk } from '../model/tree'
 import { useShowStore } from './show'
 import { TextProxy } from '../engine/textProxy'
 import { sendNetworkCue } from '../engine/oscControl'
-import { midiCueBytes, sendMidiBytes } from '../engine/midi'
+import { midiCueBytes, midiOutput, sendMidiBytes } from '../engine/midi'
+import { LtcGenerator, MtcGenerator, TimecodeHandle } from '../engine/timecodeOut'
 import { t, type MessageKey } from '../i18n'
 
 export type { Instance as RunningCue } from '../engine/runtime/runtime'
@@ -42,7 +44,7 @@ export function transitionLabel(m: TransitionMode): string {
  * output bus for a media cue ('embed' only applies to videos on OBS); a bus the show no
  * longer has (removed, or pasted from another show) falls back to the list's, then the default
  */
-function busOf(cue: MediaCue, list: CueList | null, settings: Pick<ShowSettings, 'buses'>): BusId {
+export function busOf(cue: MediaCue, list: CueList | null, settings: Pick<ShowSettings, 'buses'>): BusId {
   if (cue.bus !== 'auto' && cue.bus !== 'embed' && isBusId(cue.bus, settings)) return cue.bus
   if (list && isBusId(list.bus, settings)) return list.bus
   return list?.kind === 'cart' ? CART_BUS : QUEUE_BUS
@@ -88,7 +90,16 @@ export const useTransportStore = defineStore('transport', () => {
     return t('err.cue', { n: cue.number, name: cue.name, msg })
   }
 
-  function voiceOpts(cue: MediaCue, o: MediaStartOptions): VoiceOptions {
+  /** cue outputs of a bus: those of its audio patch */
+  function outputsOf(bus: EngineBusId): number {
+    return patchOf(settings.value, bus)?.outputs ?? 2
+  }
+
+  function routingFor(cue: MediaCue, bus: EngineBusId): CueRouting {
+    return { fileChannels: cue.fileChannels, matrix: cue.matrix, outLevels: cue.outLevels, outputs: outputsOf(bus) }
+  }
+
+  function voiceOpts(cue: MediaCue, o: MediaStartOptions, bus: EngineBusId): VoiceOptions {
     return {
       url: mediaUrl(cue.file),
       volumeDb: cue.volume,
@@ -105,6 +116,7 @@ export const useTransportStore = defineStore('transport', () => {
       pan: cue.pan,
       offset: o.offset,
       fadePicture: cue.type === 'video' && cue.fadePicture,
+      routing: routingFor(cue, bus),
     }
   }
 
@@ -187,23 +199,23 @@ export const useTransportStore = defineStore('transport', () => {
           // audio bus off: the cue keeps its timing, silent
           if (busId !== 'audition' && !busEnabled(settings.value, busId)) return silentFor(cue)
           if (wantsNative(cue)) {
-            const nv = new NativeVoice(busId, cue.file, voiceOpts(cue, o), cue.fileDuration)
+            const nv = new NativeVoice(busId, cue.file, voiceOpts(cue, o, busId), cue.fileDuration)
             nv.onError = (m) => notify(cueMsg(cue, m))
             return nv
           }
           const bus = audioEngine().bus(busId)
-          const v = wantsBuffer(cue) ? bus.createBufferVoice(voiceOpts(cue, o)) : bus.createVoice(voiceOpts(cue, o))
+          const v = wantsBuffer(cue) ? bus.createBufferVoice(voiceOpts(cue, o, busId)) : bus.createVoice(voiceOpts(cue, o, busId))
           v.onError = (m) => notify(cueMsg(cue, m))
           return v
         }
         case 'video': {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
-          const { url: _url, ...opts } = voiceOpts(cue, o)
           const route = videoRoute(cue, showStore.listOfCue(cue.id), settings.value)
+          const { url: _url, ...opts } = voiceOpts(cue, o, route.bus)
           const soundOn = busEnabled(settings.value, route.bus)
           // video bus off: no picture; the sound (if its bus is on) or the timing only
-          if (!outputEnabled(settings.value, route.target)) return soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o)) : silentFor(cue)
-          const companion = route.separate && soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o)) : null
+          if (!outputEnabled(settings.value, route.target)) return soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus)) : silentFor(cue)
+          const companion = route.separate && soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus)) : null
           const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
@@ -234,6 +246,24 @@ export const useTransportStore = defineStore('transport', () => {
       sendMidiBytes(cue.outputId || settings.value.midi.outputId, midiCueBytes(cue, phase === 'off')).catch((e) =>
         notify(cueMsg(cue, String((e as Error).message ?? e))),
       )
+    },
+    timecode: (cue) => {
+      if (cue.mode === 'ltc') {
+        const list = showStore.listOfCue(cue.id)
+        const bus = isBusId(cue.bus, settings.value) ? cue.bus : list && isBusId(list.bus, settings.value) ? list.bus : QUEUE_BUS
+        if (!nativeAudio().available) throw new Error(t('tc.ltcDesktop'))
+        return new TimecodeHandle(cue, new LtcGenerator(cue.fps, bus, cue.level, (m) => notify(cueMsg(cue, m))))
+      }
+      let out: MIDIOutput | null = null
+      const gen = new MtcGenerator(
+        cue.fps,
+        (bytes, at) => out?.send(bytes, at > 0 ? at : undefined),
+        () => (out as (MIDIOutput & { clear?: () => void }) | null)?.clear?.(),
+        async () => {
+          out = await midiOutput(cue.outputId || settings.value.midi.outputId)
+        },
+      )
+      return new TimecodeHandle(cue, gen)
     },
     played: (cue) => {
       if (settings.value.autoRemovePlayed && showStore.listOfCue(cue.id)?.kind === 'list') showStore.removeCue(cue.id)
@@ -448,7 +478,7 @@ export const useTransportStore = defineStore('transport', () => {
         if (route.key === v.key) continue
         v.key = route.key
         const make = route.separate
-          ? (offset: number, playCount: number) => videoSound(route.bus, cue, { ...voiceOpts(cue, v.o), offset, playCount, fadeIn: 0 })
+          ? (offset: number, playCount: number) => videoSound(route.bus, cue, { ...voiceOpts(cue, v.o, route.bus), offset, playCount, fadeIn: 0 })
           : null
         v.proxy.reroute(route.target, route.audio, make)
       }
@@ -489,7 +519,7 @@ export const useTransportStore = defineStore('transport', () => {
   }
 
   function prepareItem(cue: MediaCue): PrepareItem {
-    return { bus: audioBusFor(cue, false), path: cue.file, plan: planOf(cue) }
+    return { bus: audioBusFor(cue, false), path: cue.file, plan: planOf(cue), channels: cue.fileChannels }
   }
 
   let preloadTimer: ReturnType<typeof setTimeout> | null = null
@@ -529,11 +559,16 @@ export const useTransportStore = defineStore('transport', () => {
   // ---------------------------------------------------------------- bus routing
   /** the show's buses plus the preview output */
   const engineBusIds = computed<EngineBusId[]>(() => [...busIds(settings.value), 'audition'])
-  function routingOf(id: EngineBusId): (NativeRouting & { volume: number; deviceId: string }) | undefined {
-    return id === 'audition' ? settings.value.audition : settings.value.buses[id]
+  /** where a bus plays: the device and crosspoints of its patch, and its own volume */
+  type BusRouting = Pick<AudioPatch, 'nativeDevice' | 'deviceId' | 'outputs' | 'routes'> & { volume: number }
+  function routingOf(id: EngineBusId): BusRouting | undefined {
+    const s = settings.value
+    const b = id === 'audition' ? s.audition : s.buses[id]
+    const p = patchOf(s, id)
+    return b && p ? { nativeDevice: p.nativeDevice, deviceId: p.deviceId, outputs: p.outputs, routes: p.routes, volume: b.volume } : undefined
   }
   /** id → value of every bus, to see which ones changed */
-  function perBus<T>(pick: (r: NativeRouting & { volume: number; deviceId: string }) => T): Record<string, T> {
+  function perBus<T>(pick: (r: BusRouting) => T): Record<string, T> {
     const out: Record<string, T> = {}
     for (const id of engineBusIds.value) {
       const r = routingOf(id)
@@ -573,7 +608,7 @@ export const useTransportStore = defineStore('transport', () => {
       // a bus that is off opens no device
       buses: engineBusIds.value.flatMap((id) => {
         const r = routingOf(id)
-        return r && (id === 'audition' || busEnabled(settings.value, id)) ? [{ bus: id, device: r.nativeDevice, outStart: r.outStart, mono: r.outMono, volumeDb: r.volume }] : []
+        return r && (id === 'audition' || busEnabled(settings.value, id)) ? [{ bus: id, device: r.nativeDevice, outputs: r.outputs, routes: r.routes, volumeDb: r.volume }] : []
       }),
     }
   }
@@ -657,13 +692,13 @@ export const useTransportStore = defineStore('transport', () => {
     },
     { immediate: true },
   )
-  // the audio buses playing into the DAW plugin: its "Bus" list
+  // the audio patches playing into the DAW plugin (used by a bus that is on): its "Bus" list
   watch(
     () =>
       JSON.stringify(
-        busIds(settings.value)
-          .filter((id) => busEnabled(settings.value, id) && settings.value.buses[id].nativeDevice === `virtual:daw:${id}`)
-          .map((id) => [id, showStore.busName(id)]),
+        settings.value.patches
+          .filter((p) => p.nativeDevice.startsWith(`${VIRTUAL_DEVICE}daw:`) && busIds(settings.value).some((id) => busEnabled(settings.value, id) && patchOf(settings.value, id)?.id === p.id))
+          .map((p) => [p.nativeDevice.slice(`${VIRTUAL_DEVICE}daw:`.length), showStore.patchName(p.id)]),
       ),
     (json) => {
       if (isTauri) tauriInvoke('daw_index', { buses: JSON.parse(json) }).catch(() => {})
@@ -681,7 +716,7 @@ export const useTransportStore = defineStore('transport', () => {
 
   // the output window plays video sound on the bus devices: keep it informed
   watch(
-    () => Object.fromEntries(busIds(settings.value).map((id) => [id, { sinkId: settings.value.buses[id].deviceId, volumeDb: settings.value.buses[id].volume }])),
+    () => Object.fromEntries(busIds(settings.value).map((id) => [id, { sinkId: routingOf(id)?.deviceId ?? '', volumeDb: settings.value.buses[id].volume }])),
     (buses) => videoBridge().post({ t: 'buses', buses }),
     { immediate: true, deep: true },
   )

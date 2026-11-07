@@ -5,10 +5,26 @@ import { t, type MessageKey } from '../../i18n'
 import HotkeyInput from '../HotkeyInput.vue'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi } from '../../engine/midi'
 import { nextFire } from '../../engine/wallClock'
+import { timecodeState } from '../../engine/timecodeIn'
+import { formatTc, parseTc } from '../../engine/timecode'
+import { useShowStore } from '../../stores/show'
 import { intlLocale } from '../../i18n'
 import { computed } from 'vue'
 
 const props = defineProps<{ cue: Cue }>()
+const show = useShowStore()
+
+// ---------- timecode trigger: written at the workspace rate ----------
+const tcFps = computed(() => show.show.settings.timecode.fps)
+const tcValid = computed(() => parseTc(props.cue.triggers.timecode.time, tcFps.value) !== null)
+function commitTc(e: Event) {
+  const tc = parseTc((e.target as HTMLInputElement).value, tcFps.value)
+  if (tc) props.cue.triggers.timecode.time = formatTc(tc, tcFps.value).replace(';', ':')
+}
+/** "Learn": the timecode being heard now */
+function learnTc() {
+  if (timecodeState.text) props.cue.triggers.timecode.time = timecodeState.text.replace(';', ':')
+}
 
 async function learn() {
   if (midiState.learning) return cancelLearn()
@@ -116,7 +132,25 @@ function toggleDay(days: number[], d: number) {
       </template>
     </div>
 
+    <h4>{{ t('trig.timecode') }}</h4>
+    <div class="insp-grid">
+      <label></label>
+      <label class="check"><input type="checkbox" v-model="cue.triggers.timecode.enabled" /> {{ t('trig.timecodeEnable') }}</label>
+      <template v-if="cue.triggers.timecode.enabled">
+        <label>{{ t('trig.time') }}</label>
+        <div class="inline">
+          <input class="mono" :class="{ bad: !tcValid }" style="width: 120px" :value="cue.triggers.timecode.time" placeholder="01:00:00:00" spellcheck="false" @change="commitTc" />
+          <button :disabled="!timecodeState.text" :title="t('trig.timecodeLearnHint')" @click="learnTc">{{ t('trig.learn') }}</button>
+          <span v-if="timecodeState.text" class="mono small muted">{{ timecodeState.text }}</span>
+        </div>
+        <label></label>
+        <span v-if="!show.show.settings.timecode.enabled" class="warn small">{{ t('trig.timecodeOff') }}</span>
+        <span v-else class="muted small">{{ t('trig.timecodeHint') }}</span>
+      </template>
+    </div>
+
     <h4>{{ t('trig.duck') }}</h4>
+
     <div class="insp-grid">
       <label></label>
       <label class="check"><input type="checkbox" v-model="cue.triggers.duck.enabled" /> {{ t('trig.duckEnable') }}</label>

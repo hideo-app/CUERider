@@ -122,12 +122,18 @@ class VideoBridge {
     return this.native.has(target)
   }
 
+  private webCleared = false
+
   constructor() {
     if (this.ch) this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
     if (isTauri) {
       import('@tauri-apps/api/event')
         .then(({ listen }) => listen<FromOutput>('video-output', (e) => this.receive(e.payload)))
-        .then(() => this.post({ t: 'ping' }))
+        .then(() => {
+          // the outputs outlive the page: after a reload nothing here plays what they still show
+          this.post({ t: 'clear' })
+          this.post({ t: 'ping' })
+        })
         .catch(() => {})
       this.connectWeb()
     } else this.post({ t: 'ping' })
@@ -144,7 +150,13 @@ class VideoBridge {
       if (!this.webPort) return
     }
     const ws = new WebSocket(`ws://127.0.0.1:${this.webPort}/ws`)
-    ws.onopen = () => ws.send(JSON.stringify({ t: 'ping' } satisfies ToOutput))
+    ws.onopen = () => {
+      // first connection of this page: the web outputs may still show what an earlier page
+      // played (a later reconnection during the show keeps what is on screen)
+      if (!this.webCleared) ws.send(JSON.stringify({ t: 'clear' } satisfies ToOutput))
+      this.webCleared = true
+      ws.send(JSON.stringify({ t: 'ping' } satisfies ToOutput))
+    }
     ws.onmessage = (ev) => {
       try {
         this.receive(JSON.parse(ev.data))
@@ -592,8 +604,8 @@ export class VideoProxy implements Handle, LinkedOutput {
     // nobody to finish the fade on the output side: end it here
     if (spec.stopWhenDone && !this.connected) setTimeout(() => this.remoteEnded(), spec.duration * 1000)
     this.send({ t: 'fadeSpec', spec })
-    // the companion follows level / pan / rate; opacity is the video's alone
-    if (this.companion && (spec.level !== undefined || spec.pan !== undefined || spec.rate !== undefined))
+    // the companion follows level / pan / rate / matrix; opacity is the video's alone
+    if (this.companion && (spec.level !== undefined || spec.pan !== undefined || spec.rate !== undefined || spec.matrix))
       this.companion.fade?.({ ...spec, opacity: undefined, stopWhenDone: false })
   }
 

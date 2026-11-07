@@ -4,6 +4,10 @@
 //! arrive through a lock-free queue, finished voices and spent sources leave through
 //! another one (they are dropped on the control thread) and the state is published
 //! with atomics.
+//!
+//! Routing, as in QLab: each voice sends the channels of its file to the outputs of the
+//! cue through its crosspoint matrix; the bus mixes those outputs and its audio patch
+//! sends each one to channels of the device.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -12,6 +16,7 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use super::curves::{db_to_gain, gain_to_db, Curve, Param};
+use super::matrix::{default_mat, Mat, Routing, MAXC};
 use super::source::{Source, START_FRAMES};
 
 /// frames rendered at once (larger callbacks are split)
@@ -67,13 +72,16 @@ pub enum Cmd {
   Stop { id: u32, fade: f64 },
   Pause(u32),
   Resume(u32),
-  Fade { id: u32, spec: FadeSpec },
+  /// `matrix`: crosspoints to fade to (the box goes to the trash once taken in)
+  Fade { id: u32, spec: FadeSpec, matrix: Option<Box<Mat>> },
   Duck { id: u32, gain: f32, seconds: f64 },
   /// seek: a new source from the new position
   Replace { id: u32, source: Box<Source>, elapsed: f64 },
   /// devamp: switch to `source` once `at` frames of the current source have been read
   Splice { id: u32, source: Box<Source>, at: u64 },
   Volume(f32),
+  /// the bus's audio patch changed
+  Routing(Box<Routing>),
   /// the bus was removed: every voice stops
   Clear,
 }
@@ -83,6 +91,8 @@ pub enum Cmd {
 pub enum Trash {
   Voice(Box<Voice>),
   Source(Box<Source>),
+  Matrix(Box<Mat>),
+  Routing(Box<Routing>),
 }
 
 pub struct Voice {
@@ -96,9 +106,19 @@ pub struct Voice {
   level: Param,
   pan: Param,
   duck: Param,
+  /// ducking by other cues does not apply (timecode)
+  no_duck: bool,
   trim: f32,
   volume: f32,
   fade_out: f64,
+  /// crosspoints (file channel × cue output): the target, and where a matrix fade started
+  mat: Mat,
+  mat_from: Mat,
+  /// 0 → 1 while a matrix fade runs (1 = at `mat`)
+  mat_fade: Param,
+  /// the cue has its own matrix; otherwise `mat` follows the default for these dimensions
+  custom_mat: bool,
+  mat_dims: (usize, usize),
   /// playback rate (changes pitch)
   speed: f64,
   /// file seconds into its first pass where the playing stream started (seek / load to time)
@@ -115,7 +135,7 @@ pub struct Voice {
   issued: Instant,
   /// fractional reader (other rate than the output, or a speed change): cubic interpolation
   frac: f64,
-  hist: [[f32; 2]; 4],
+  hist: [[f32; MAXC]; 4],
 }
 
 pub struct VoiceInit {
@@ -126,6 +146,9 @@ pub struct VoiceInit {
   pub fade_in: f64,
   pub fade_out: f64,
   pub speed: f64,
+  /// None = the default matrix for the file's channels and the bus's outputs
+  pub matrix: Option<Box<Mat>>,
+  pub no_duck: bool,
 }
 
 impl Voice {
@@ -144,6 +167,8 @@ impl Voice {
       splices: AtomicU32::new(0),
       seeks: AtomicU32::new(0),
     });
+    let custom_mat = init.matrix.is_some();
+    let mat = init.matrix.map_or([0.0; MAXC * MAXC], |m| *m);
     let v = Box::new(Voice {
       id: init.id,
       shared: shared.clone(),
@@ -153,9 +178,15 @@ impl Voice {
       level,
       pan: Param::new(init.pan.clamp(-1.0, 1.0)),
       duck: Param::new(1.0),
+      no_duck: init.no_duck,
       trim: db_to_gain(init.trim_db),
       volume,
       fade_out: init.fade_out,
+      mat,
+      mat_from: mat,
+      mat_fade: Param::new(1.0),
+      custom_mat,
+      mat_dims: (0, 0),
       speed: if init.speed > 0.0 { init.speed } else { 1.0 },
       lead: 0.0,
       lead_known: false,
@@ -167,7 +198,7 @@ impl Voice {
       stop_when_done: false,
       issued: Instant::now(),
       frac: 0.0,
-      hist: [[0.0; 2]; 4],
+      hist: [[0.0; MAXC]; 4],
     });
     (v, shared)
   }
@@ -185,7 +216,19 @@ impl Voice {
     self.source.shared.total().map(|t| (t - self.file_elapsed()) / self.speed)
   }
 
-  fn fade(&mut self, spec: &FadeSpec, rate: u32) {
+  /// the crosspoints heard now (during a matrix fade: between the start and the target)
+  fn mat_now(&self, out: &mut Mat) {
+    let p = self.mat_fade.value();
+    if p >= 1.0 {
+      *out = self.mat;
+    } else {
+      for (o, (a, b)) in out.iter_mut().zip(self.mat_from.iter().zip(self.mat.iter())) {
+        *o = a + (b - a) * p;
+      }
+    }
+  }
+
+  fn fade(&mut self, spec: &FadeSpec, matrix: Option<&Mat>, rate: u32) {
     let frames = (spec.duration.max(0.0) * rate as f64) as u64;
     if let Some(l) = spec.level {
       self.manual_fade = true;
@@ -195,6 +238,15 @@ impl Voice {
     if let Some(p) = spec.pan {
       let to = if spec.relative { self.pan.value() + p } else { p };
       self.pan.ramp_to(to.clamp(-1.0, 1.0), frames, spec.curve, spec.intensity, false);
+    }
+    if let Some(m) = matrix {
+      let mut from = [0.0; MAXC * MAXC];
+      self.mat_now(&mut from);
+      self.mat_from = from;
+      self.mat = *m;
+      self.custom_mat = true;
+      self.mat_fade.set(0.0);
+      self.mat_fade.ramp_to(1.0, frames, spec.curve, spec.intensity, false);
     }
     if spec.stop_when_done {
       self.manual_fade = true;
@@ -213,13 +265,13 @@ impl Voice {
       self.level.ramp_to(0.0, (rate / 200) as u64, Curve::Linear, 0.5, true);
     } else {
       let spec = FadeSpec { duration: fade, curve: Curve::Scurve, intensity: 0.5, relative: false, level: Some(-60.0), pan: None, stop_when_done: true };
-      self.fade(&spec, rate);
+      self.fade(&spec, None, rate);
     }
   }
 
-  /// next stereo frame of the stream, None on an underrun / the end
+  /// next frame of the stream (`ch` samples), None on an underrun / the end
   #[inline]
-  fn pop_frame(&mut self) -> Option<[f32; 2]> {
+  fn pop_frame(&mut self, ch: usize) -> Option<[f32; MAXC]> {
     if let Some((at, _)) = &self.splice {
       if self.src_read >= *at || self.source.finished() {
         let (_, next) = self.splice.take().unwrap();
@@ -231,18 +283,20 @@ impl Voice {
         self.shared.splices.fetch_add(1, Ordering::Relaxed);
       }
     }
-    if self.source.rx.slots() < 2 {
+    if self.source.rx.slots() < ch {
       return None;
     }
-    let l = self.source.rx.pop().ok()?;
-    let r = self.source.rx.pop().ok()?;
+    let mut f = [0f32; MAXC];
+    for v in f.iter_mut().take(ch) {
+      *v = self.source.rx.pop().ok()?;
+    }
     self.consumed += 1;
     self.src_read += 1;
-    Some([l, r])
+    Some(f)
   }
 
-  /// adds `frames` frames into `out` (stereo interleaved); false once the voice is over
-  fn render(&mut self, out: &mut [f32], frames: usize, rate: u32, latency_us: u64) -> bool {
+  /// adds `frames` frames into `out` (`outs` cue outputs, interleaved); false once the voice is over
+  fn render(&mut self, out: &mut [f32], frames: usize, outs: usize, rate: u32, latency_us: u64) -> bool {
     if self.state == ST_ENDED {
       return false;
     }
@@ -250,7 +304,7 @@ impl Voice {
       return true;
     }
     if self.state == ST_WAITING {
-      if self.source.frames_ready() < START_FRAMES.min(self.source.rx.buffer().capacity() / 4) && !self.source.shared.eof.load(Ordering::Acquire) {
+      if self.source.frames_ready() < START_FRAMES.min(self.source.capacity_frames() / 2) && !self.source.shared.eof.load(Ordering::Acquire) {
         return true;
       }
       self.state = ST_PLAYING;
@@ -265,6 +319,14 @@ impl Voice {
       }
     }
 
+    // channels in, outputs out: the default matrix follows them
+    let ch = self.source.shared.channels();
+    let outs = outs.clamp(1, MAXC);
+    if !self.custom_mat && self.mat_dims != (ch, outs) {
+      self.mat_dims = (ch, outs);
+      default_mat(&mut self.mat, ch, outs);
+    }
+
     // fade-out at the end of the cue
     if self.fade_out > 0.0 && !self.manual_fade && !self.end_fading {
       if let Some(left) = self.remaining() {
@@ -276,22 +338,26 @@ impl Voice {
     }
 
     let step = self.source.rate as f64 / rate as f64 * self.speed;
+    let mut mat = [0f32; MAXC * MAXC];
     let mut done = 0;
     let mut ran_out = false;
     while done < frames {
       let n = SUB.min(frames - done);
       let (l0, l1) = self.level.advance(n);
-      let (d0, d1) = self.duck.advance(n);
+      let (d0, d1) = if self.no_duck { (1.0, 1.0) } else { self.duck.advance(n) };
       let (p0, p1) = self.pan.advance(n);
+      self.mat_fade.advance(n);
+      self.mat_now(&mut mat);
       let g0 = l0 * d0 * self.trim;
       let g1 = l1 * d1 * self.trim;
-      // StereoPannerNode on a stereo input (same law as the Web Audio engine)
+      // on two outputs: StereoPannerNode law on the pair (same as the Web Audio engine)
       let pan = 0.5 * (p0 + p1);
+      let panning = outs == 2 && pan != 0.0;
       let x = if pan <= 0.0 { pan + 1.0 } else { pan };
       let (gl, gr) = ((x * std::f32::consts::FRAC_PI_2).cos(), (x * std::f32::consts::FRAC_PI_2).sin());
       for i in 0..n {
         let frame = if step == 1.0 {
-          match self.pop_frame() {
+          match self.pop_frame(ch) {
             Some(f) => f,
             None => {
               ran_out = true;
@@ -300,7 +366,7 @@ impl Voice {
           }
         } else {
           while self.frac >= 1.0 {
-            match self.pop_frame() {
+            match self.pop_frame(ch) {
               Some(f) => {
                 self.hist = [self.hist[1], self.hist[2], self.hist[3], f];
                 self.frac -= 1.0;
@@ -317,8 +383,8 @@ impl Voice {
           let t = self.frac as f32;
           self.frac += step;
           let h = &self.hist;
-          let mut f = [0f32; 2];
-          for (c, v) in f.iter_mut().enumerate() {
+          let mut f = [0f32; MAXC];
+          for (c, v) in f.iter_mut().enumerate().take(ch) {
             // 4-point Hermite between hist[1] and hist[2]
             let (xm1, x0, x1, x2) = (h[0][c], h[1][c], h[2][c], h[3][c]);
             let c1 = 0.5 * (x1 - xm1);
@@ -329,11 +395,25 @@ impl Voice {
           f
         };
         let g = g0 + (g1 - g0) * (i as f32 / n as f32);
-        let (l, r) = (frame[0] * g, frame[1] * g);
-        let (ol, or) = if pan <= 0.0 { (l + r * gl, r * gr) } else { (l * gl, r + l * gr) };
-        let k = (done + i) * 2;
-        out[k] += ol;
-        out[k + 1] += or;
+        let mut o = [0f32; MAXC];
+        for (c, s) in frame.iter().enumerate().take(ch) {
+          let s = s * g;
+          if s == 0.0 {
+            continue;
+          }
+          let row = &mat[c * MAXC..c * MAXC + outs];
+          for (ok, w) in o.iter_mut().zip(row) {
+            *ok += s * w;
+          }
+        }
+        if panning {
+          let (l, r) = (o[0], o[1]);
+          (o[0], o[1]) = if pan <= 0.0 { (l + r * gl, r * gr) } else { (l * gl, r + l * gr) };
+        }
+        let k = (done + i) * outs;
+        for (dst, v) in out[k..k + outs].iter_mut().zip(o.iter()) {
+          *dst += v;
+        }
       }
       if ran_out {
         break;
@@ -358,20 +438,28 @@ impl Voice {
   }
 }
 
-/// the voices of one bus and its volume
+/// peak meters of a bus: one per cue output
+pub type Peaks = Arc<[AtomicU32; MAXC]>;
+
+pub fn new_peaks() -> Peaks {
+  Arc::new(std::array::from_fn(|_| AtomicU32::new(0)))
+}
+
+/// the voices of one bus, its volume and its audio patch
 pub struct BusMixer {
   cmds: rtrb::Consumer<Cmd>,
   /// finished voices and spent sources, dropped off the audio thread
   trash: rtrb::Producer<Trash>,
   voices: Vec<Box<Voice>>,
   volume: Param,
+  routing: Box<Routing>,
   scratch: Vec<f32>,
-  pub peaks: Arc<[AtomicU32; 2]>,
+  pub peaks: Peaks,
 }
 
 impl BusMixer {
-  pub fn new(cmds: rtrb::Consumer<Cmd>, trash: rtrb::Producer<Trash>, peaks: Arc<[AtomicU32; 2]>) -> Self {
-    BusMixer { cmds, trash, voices: Vec::with_capacity(MAX_VOICES), volume: Param::new(1.0), scratch: vec![0.0; BLOCK * 2], peaks }
+  pub fn new(cmds: rtrb::Consumer<Cmd>, trash: rtrb::Producer<Trash>, peaks: Peaks) -> Self {
+    BusMixer { cmds, trash, voices: Vec::with_capacity(MAX_VOICES), volume: Param::new(1.0), routing: Routing::stereo(0), scratch: vec![0.0; BLOCK * MAXC], peaks }
   }
 
   fn retire(trash: &mut rtrb::Producer<Trash>, mut v: Box<Voice>) {
@@ -416,9 +504,12 @@ impl BusMixer {
             }
           }
         }
-        Cmd::Fade { id, spec } => {
+        Cmd::Fade { id, spec, matrix } => {
           if let Some(v) = self.voice(id) {
-            v.fade(&spec, rate);
+            v.fade(&spec, matrix.as_deref(), rate);
+          }
+          if let Some(m) = matrix {
+            let _ = self.trash.push(Trash::Matrix(m));
           }
         }
         Cmd::Duck { id, gain, seconds } => {
@@ -434,7 +525,7 @@ impl BusMixer {
             v.src_read = 0;
             v.lead_known = false;
             v.frac = 0.0;
-            v.hist = [[0.0; 2]; 4];
+            v.hist = [[0.0; MAXC]; 4];
             if v.state == ST_PLAYING {
               v.state = ST_WAITING;
               v.shared.state.store(ST_WAITING, Ordering::Relaxed);
@@ -463,6 +554,10 @@ impl BusMixer {
           }
         }
         Cmd::Volume(db) => self.volume.ramp_to(db_to_gain(db), (rate / 50) as u64, Curve::Linear, 0.5, true),
+        Cmd::Routing(r) => {
+          let old = std::mem::replace(&mut self.routing, r);
+          let _ = self.trash.push(Trash::Routing(old));
+        }
         Cmd::Clear => {
           while let Some(v) = self.voices.pop() {
             Self::retire(&mut self.trash, v);
@@ -472,19 +567,20 @@ impl BusMixer {
     }
   }
 
-  /// mixes the bus into `out` (device interleaved, `channels` wide) at `start` (mono: one channel)
-  pub fn render(&mut self, out: &mut [f32], channels: usize, rate: u32, start: usize, mono: bool, latency_us: u64) {
+  /// mixes the bus into `out` (device interleaved, `channels` wide) through its patch
+  pub fn render(&mut self, out: &mut [f32], channels: usize, rate: u32, latency_us: u64) {
     self.apply(rate);
+    let outs = self.routing.outputs;
     let frames = out.len() / channels;
     let mut done = 0;
-    let mut peak = [0f32; 2];
+    let mut peak = [0f32; MAXC];
     while done < frames {
       let n = BLOCK.min(frames - done);
-      let buf = &mut self.scratch[..n * 2];
+      let buf = &mut self.scratch[..n * outs];
       buf.fill(0.0);
       let mut i = 0;
       while i < self.voices.len() {
-        let alive = self.voices[i].render(buf, n, rate, latency_us);
+        let alive = self.voices[i].render(buf, n, outs, rate, latency_us);
         if let Some(s) = self.voices[i].spent.take() {
           let _ = self.trash.push(Trash::Source(s));
         }
@@ -496,26 +592,25 @@ impl BusMixer {
         }
       }
       let (v0, v1) = self.volume.advance(n);
+      let routes = self.routing.routes();
       for f in 0..n {
         let g = v0 + (v1 - v0) * (f as f32 / n as f32);
-        let (l, r) = (buf[f * 2] * g, buf[f * 2 + 1] * g);
-        peak[0] = peak[0].max(l.abs());
-        peak[1] = peak[1].max(r.abs());
+        let frame = &mut buf[f * outs..(f + 1) * outs];
+        for (p, s) in peak.iter_mut().zip(frame.iter_mut()) {
+          *s *= g;
+          *p = p.max(s.abs());
+        }
         let o = (done + f) * channels;
-        if mono {
-          if start < channels {
-            out[o + start] += 0.5 * (l + r);
+        for &(from, ch, gain) in routes {
+          let ch = ch as usize;
+          if ch < channels {
+            out[o + ch] += frame[from as usize] * gain;
           }
-        } else if start + 1 < channels {
-          out[o + start] += l;
-          out[o + start + 1] += r;
-        } else if start < channels {
-          out[o + start] += 0.5 * (l + r);
         }
       }
       done += n;
     }
-    for (c, p) in peak.iter().enumerate() {
+    for (c, p) in peak.iter().enumerate().take(outs) {
       let prev = f32::from_bits(self.peaks[c].load(Ordering::Relaxed));
       if *p > prev {
         self.peaks[c].store(p.to_bits(), Ordering::Relaxed);
@@ -532,23 +627,24 @@ impl BusMixer {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::audio::matrix::{MatrixSpec, Route};
   use crate::audio::plan::PlanSpec;
-  use crate::audio::source::tests::write_wav;
+  use crate::audio::source::tests::{write_dc, write_wav};
   use crate::audio::source::Start;
   use std::time::Duration;
 
   fn mixer() -> (BusMixer, rtrb::Producer<Cmd>, rtrb::Consumer<Trash>) {
     let (tx, rx) = rtrb::RingBuffer::new(64);
     let (ttx, trx) = rtrb::RingBuffer::new(64);
-    (BusMixer::new(rx, ttx, Arc::new([AtomicU32::new(0), AtomicU32::new(0)])), tx, trx)
+    (BusMixer::new(rx, ttx, new_peaks()), tx, trx)
   }
 
   fn init(id: u32) -> VoiceInit {
-    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0 }
+    VoiceInit { id, volume_db: 0.0, trim_db: 0.0, pan: 0.0, fade_in: 0.0, fade_out: 0.0, speed: 1.0, matrix: None, no_duck: false }
   }
 
   fn open(p: &str, spec: &PlanSpec) -> Box<Source> {
-    let src = Box::new(Source::open(p, spec, Start::Fresh, 48000));
+    let src = Box::new(Source::open(p, spec, Start::Fresh, 48000, 0));
     // wait for the decoder to fill the ring
     for _ in 0..500 {
       if src.frames_ready() >= START_FRAMES || src.shared.eof.load(Ordering::Acquire) {
@@ -564,13 +660,18 @@ mod tests {
     let mut out = vec![0.0f32; 480 * 2];
     for b in 0..blocks {
       out.fill(0.0);
-      m.render(&mut out, 2, 48000, 0, false, 0);
+      m.render(&mut out, 2, 48000, 0);
       if !m.has_voices() {
         return b;
       }
       std::thread::sleep(Duration::from_millis(1));
     }
     blocks
+  }
+
+  /// the level of each device channel (max of |sample|) in `out`, `channels` wide
+  fn levels(out: &[f32], channels: usize) -> Vec<f32> {
+    (0..channels).map(|c| out.iter().skip(c).step_by(channels).fold(0f32, |a, v| a.max(v.abs()))).collect()
   }
 
   #[test]
@@ -580,7 +681,7 @@ mod tests {
     let (v, shared) = Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
     tx.push(Cmd::Add(v)).ok();
     let mut out = vec![0.0f32; 480 * 2];
-    m.render(&mut out, 2, 48000, 0, false, 0);
+    m.render(&mut out, 2, 48000, 0);
     assert!(out.iter().any(|s| s.abs() > 0.1));
     run(&mut m, 200);
     assert!(!m.has_voices());
@@ -593,13 +694,85 @@ mod tests {
   fn routes_to_the_chosen_channels() {
     let p = write_wav(48000, 1.0);
     let (mut m, mut tx, _trash) = mixer();
+    tx.push(Cmd::Routing(Routing::stereo(2))).ok();
     tx.push(Cmd::Add(Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
     let mut out = vec![0.0f32; 256 * 4];
-    m.render(&mut out, 4, 48000, 2, false, 0);
-    let ch = |c: usize| out.iter().skip(c).step_by(4).fold(0f32, |a, v| a.max(v.abs()));
-    assert_eq!(ch(0), 0.0);
-    assert_eq!(ch(1), 0.0);
-    assert!(ch(2) > 0.1 && ch(3) > 0.1);
+    m.render(&mut out, 4, 48000, 0);
+    let l = levels(&out, 4);
+    assert_eq!((l[0], l[1]), (0.0, 0.0));
+    assert!(l[2] > 0.1 && l[3] > 0.1);
+  }
+
+  #[test]
+  fn a_patch_sends_outputs_anywhere_on_the_device() {
+    // 4 cue outputs; output 1 → channels 5 and 8, output 3 → channel 2 at -6 dB
+    let p = write_dc(48000, 0.5, &[0.1, 0.2, 0.3, 0.4]);
+    let (mut m, mut tx, _trash) = mixer();
+    let routes = [Route { out: 0, ch: 4, db: 0.0 }, Route { out: 0, ch: 7, db: 0.0 }, Route { out: 2, ch: 1, db: -6.0 }];
+    tx.push(Cmd::Routing(Routing::new(4, &routes))).ok();
+    tx.push(Cmd::Add(Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
+    let mut out = vec![0.0f32; 256 * 8];
+    m.render(&mut out, 8, 48000, 0);
+    let l = levels(&out, 8);
+    assert!((l[4] - 0.1).abs() < 0.01 && (l[7] - 0.1).abs() < 0.01, "{l:?}");
+    assert!((l[1] - 0.3 * 0.501).abs() < 0.01, "{l:?}");
+    assert_eq!((l[0], l[2], l[3], l[5], l[6]), (0.0, 0.0, 0.0, 0.0, 0.0));
+  }
+
+  #[test]
+  fn a_matrix_sends_file_channels_to_cue_outputs() {
+    // 4-channel file, 2 outputs: channel 3 → output 1, channel 1 → output 2 at half gain
+    let p = write_dc(48000, 0.5, &[0.1, 0.2, 0.3, 0.4]);
+    let (mut m, mut tx, _trash) = mixer();
+    let spec = MatrixSpec { rows: 4, cols: 2, gains: vec![0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] };
+    let (v, _) = Voice::new(VoiceInit { matrix: Some(spec.to_mat()), ..init(1) }, open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    let mut out = vec![0.0f32; 256 * 2];
+    m.render(&mut out, 2, 48000, 0);
+    let l = levels(&out, 2);
+    assert!((l[0] - 0.3).abs() < 0.01 && (l[1] - 0.05).abs() < 0.01, "{l:?}");
+  }
+
+  #[test]
+  fn a_multichannel_file_keeps_the_front_pair_by_default() {
+    let p = write_dc(48000, 0.5, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    let (mut m, mut tx, _trash) = mixer();
+    tx.push(Cmd::Add(Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
+    let mut out = vec![0.0f32; 256 * 2];
+    m.render(&mut out, 2, 48000, 0);
+    let l = levels(&out, 2);
+    assert!((l[0] - 0.1).abs() < 0.01 && (l[1] - 0.2).abs() < 0.01, "{l:?}");
+    // on six outputs, one channel each
+    let (mut m, mut tx, _trash) = mixer();
+    let routes: Vec<Route> = (0..6).map(|i| Route { out: i, ch: i, db: 0.0 }).collect();
+    tx.push(Cmd::Routing(Routing::new(6, &routes))).ok();
+    tx.push(Cmd::Add(Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
+    let mut out = vec![0.0f32; 256 * 6];
+    m.render(&mut out, 6, 48000, 0);
+    let l = levels(&out, 6);
+    for (c, v) in l.iter().enumerate() {
+      assert!((v - 0.1 * (c + 1) as f32).abs() < 0.01, "{l:?}");
+    }
+  }
+
+  #[test]
+  fn a_matrix_fade_moves_the_crosspoints() {
+    // mono file, 2 outputs: from both outputs to the second only, in 0.1 s
+    let p = write_dc(48000, 1.0, &[0.5]);
+    let (mut m, mut tx, _trash) = mixer();
+    tx.push(Cmd::Add(Voice::new(init(4), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000).0)).ok();
+    let spec = FadeSpec { duration: 0.1, curve: Curve::Linear, intensity: 0.5, relative: false, level: None, pan: None, stop_when_done: false };
+    let to = MatrixSpec { rows: 1, cols: 2, gains: vec![0.0, 1.0] };
+    let mut out = vec![0.0f32; 480 * 2];
+    m.render(&mut out, 2, 48000, 0);
+    assert!((levels(&out, 2)[0] - 0.5).abs() < 0.01);
+    tx.push(Cmd::Fade { id: 4, spec, matrix: Some(to.to_mat()) }).ok();
+    for _ in 0..12 {
+      out.fill(0.0);
+      m.render(&mut out, 2, 48000, 0);
+    }
+    let l = levels(&out, 2);
+    assert!(l[0] < 0.001 && (l[1] - 0.5).abs() < 0.01, "{l:?}");
   }
 
   #[test]
@@ -612,7 +785,7 @@ mod tests {
     let mut out = vec![0.0f32; 480 * 2];
     for _ in 0..20 {
       out.fill(0.0);
-      m.render(&mut out, 2, 48000, 0, false, 0);
+      m.render(&mut out, 2, 48000, 0);
     }
     assert_eq!(shared.state.load(Ordering::Relaxed), ST_ENDED);
     assert!(out.iter().all(|s| *s == 0.0));
@@ -641,7 +814,7 @@ mod tests {
     let mut plan = spec.build(1.0);
     plan.next();
     plan.devamp(false);
-    tx.push(Cmd::Splice { id: 3, source: Box::new(Source::open(&p, &spec, Start::Continue(plan), 48000)), at: 4800 }).ok();
+    tx.push(Cmd::Splice { id: 3, source: Box::new(Source::open(&p, &spec, Start::Continue(plan), 48000, 0)), at: 4800 }).ok();
     let blocks = run(&mut m, 200);
     assert!(blocks <= 12, "{blocks}");
     assert_eq!(shared.splices.load(Ordering::Relaxed), 1);

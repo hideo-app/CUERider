@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { migrateShow } from './migrate'
-import type { AudioCue, FadeCue, GroupCue, VideoCue } from '../types'
+import { patchOf, type AudioCue, type FadeCue, type GroupCue, type VideoCue } from '../types'
 
 const names = { cueName: (t: string) => t, list: 'Main', cart: 'Cart' }
 
@@ -51,7 +51,7 @@ describe('migrateShow', () => {
     expect(cart.cues[1].cartPos).toEqual({ r: 0, c: 2 })
     expect(cart.cues[1].triggers.secondTrigger).toBe('hardStopRestart')
 
-    expect(s.settings.buses.queue.deviceId).toBe('dev5')
+    expect(patchOf(s.settings, 'queue')?.deviceId).toBe('dev5')
     expect(s.settings.autoRemovePlayed).toBe(true)
     expect(s.settings.osc.port).toBe(53000)
     expect('cartColumns' in s.settings).toBe(false)
@@ -59,7 +59,8 @@ describe('migrateShow', () => {
 
   it('maps the oldest v1 settings (master volume + single device)', () => {
     const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [], cart: [], settings: { masterVolume: -6, outputDeviceId: 'old' } }, names)
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6, name: '', nativeDevice: '', outStart: 0, outMono: false, enabled: true })
+    expect(s.settings.buses.queue).toEqual({ patchId: 'patch1', volume: -6, name: '', enabled: true })
+    expect(s.settings.patches[0]).toMatchObject({ id: 'patch1', deviceId: 'old', nativeDevice: '', outputs: 2 })
   })
 
   it('round-trips v2 and fills new fields in nested groups', () => {
@@ -102,13 +103,83 @@ describe('migrateShow', () => {
     )
     // bus3 is used by a list: it stays; the unused, never set up bus2 / bus4 are gone
     expect(Object.keys(s.settings.buses).sort()).toEqual(['bus3', 'cart', 'queue'])
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '', nativeDevice: '', outStart: 0, outMono: false, enabled: true })
-    expect(s.settings.buses.bus3).toEqual({ deviceId: '', volume: 0, name: '', nativeDevice: '', outStart: 0, outMono: false, enabled: true })
+    expect(s.settings.buses.queue).toEqual({ patchId: 'patch1', volume: -3, name: '', enabled: true })
+    expect(patchOf(s.settings, 'queue')?.deviceId).toBe('d1')
+    expect(patchOf(s.settings, 'cart')?.deviceId).toBe('d2')
+    expect(patchOf(s.settings, 'bus3')?.deviceId).toBe('')
     expect(s.lists.map((l) => l.bus)).toEqual(['queue', 'cart', 'bus3'])
     expect((s.lists[0].cues[0] as AudioCue).bus).toBe('auto')
   })
 
+  it('turns the routing of each bus into audio patches', () => {
+    const s = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [],
+        settings: {
+          buses: {
+            queue: { nativeDevice: 'asio:X', outStart: 2, outMono: false },
+            cart: { nativeDevice: 'asio:X', outStart: 4, outMono: true },
+            'bus-a': { nativeDevice: 'asio:X', outStart: 2, outMono: false, name: 'A' },
+          },
+          audition: { enabled: true, nativeDevice: '', outStart: 0, outMono: false },
+        },
+      },
+      names,
+    )
+    const p = s.settings.patches
+    // queue and bus-a had the same routing: one patch
+    expect(p.map((x) => x.id)).toEqual(['patch1', 'patch2', 'patch3'])
+    expect(s.settings.buses.queue.patchId).toBe('patch1')
+    expect(s.settings.buses['bus-a'].patchId).toBe('patch1')
+    expect(p[0]).toMatchObject({ nativeDevice: 'asio:X', outputs: 2, routes: [{ out: 0, ch: 2, db: 0 }, { out: 1, ch: 3, db: 0 }] })
+    // mono on one channel: a patch with one output
+    expect(s.settings.buses.cart.patchId).toBe('patch2')
+    expect(p[1]).toMatchObject({ outputs: 1, routes: [{ out: 0, ch: 4, db: 0 }] })
+    expect(s.settings.audition.patchId).toBe('patch3')
+    expect('outStart' in s.settings.buses.queue).toBe(false)
+    expect('nativeDevice' in s.settings.audition).toBe(false)
+  })
+
+  it('keeps saved patches and cleans what does not fit', () => {
+    const s = migrateShow(
+      {
+        app: 'CueRider',
+        version: 2,
+        name: 'x',
+        lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'a', type: 'audio', matrix: [[0, null], ['x', -6]], outLevels: [0, 'loud'], fileChannels: 2 }] }],
+        settings: {
+          patches: [
+            { id: 'main', name: 'PA', nativeDevice: 'asio:X', outputs: 4, routes: [{ out: 0, ch: 6, db: -3 }, { out: 9, ch: 0, db: 0 }] },
+            { id: 'main', name: 'dup' },
+            { id: 'mon', outputs: 99 },
+          ],
+          buses: { queue: { patchId: 'mon' }, cart: { patchId: 'gone' } },
+          audition: { patchId: 'main' },
+        },
+      },
+      names,
+    )
+    expect(s.settings.patches.map((p) => [p.id, p.outputs])).toEqual([
+      ['main', 4],
+      ['mon', 16],
+    ])
+    expect(s.settings.patches[0].routes).toEqual([{ out: 0, ch: 6, db: -3 }])
+    expect(s.settings.buses.queue.patchId).toBe('mon')
+    expect(s.settings.buses.cart.patchId).toBe('main')
+    expect(s.settings.audition.patchId).toBe('main')
+    const a = s.lists[0].cues[0] as AudioCue
+    expect(a.matrix).toEqual([
+      [0, null],
+      [null, -6],
+    ])
+    expect(a.outLevels).toEqual([0, 0])
+  })
+
   it('moves the old engine-wide block size to the ASIO devices in use', () => {
+
     const s = migrateShow(
       {
         app: 'CueRider',
@@ -142,7 +213,7 @@ describe('migrateShow', () => {
       names,
     )
     expect(Object.keys(s.settings.buses)).toEqual(['queue', 'bus2', 'bus-x1', 'cart'])
-    expect(s.settings.buses['bus-x1']).toMatchObject({ name: 'Studio', volume: -6, nativeDevice: '' })
+    expect(s.settings.buses['bus-x1']).toMatchObject({ name: 'Studio', volume: -6, patchId: 'patch1' })
     expect(s.lists[0].bus).toBe('queue')
     expect((s.lists[0].cues as AudioCue[]).map((c) => c.bus)).toEqual(['auto', 'bus-x1'])
     expect(s.settings.videoBus).toBe('auto')

@@ -10,6 +10,8 @@ import type { EngineBusId } from './audioEngine'
 import type { VoiceOptions } from './mediaVoice'
 import { t } from '../i18n'
 import { buildSegments, SegmentPlan } from './segments'
+import { cueGains, fadeGains } from '../model/matrix'
+import type { PatchRoute } from '../types'
 
 export interface NativeDevice {
   id: string
@@ -53,8 +55,10 @@ export interface NativeDeviceStatus {
 export interface NativeBusConfig {
   bus: EngineBusId
   device: string
-  outStart: number
-  mono: boolean
+  /** outputs of the cues on the bus (its audio patch) */
+  outputs: number
+  /** cue output → device channel crosspoints */
+  routes: PatchRoute[]
   volumeDb: number
 }
 
@@ -84,6 +88,8 @@ export interface PrepareItem {
   bus: EngineBusId
   path: string
   plan: PlanSpec
+  /** the file's channels if known (0 = not known) */
+  channels: number
 }
 
 interface VoiceSnap {
@@ -104,7 +110,8 @@ interface VoiceSnap {
 
 interface StatePayload {
   voices: VoiceSnap[]
-  peaks: Record<string, [number, number]>
+  /** per bus, one peak per cue output */
+  peaks: Record<string, number[]>
 }
 
 /** a stored file reference the native engine can open (a path, not a URL) */
@@ -115,7 +122,7 @@ export function isLocalPath(file: string): boolean {
 class NativeAudio {
   readonly available = isTauri
   private voices = new Map<number, NativeVoice>()
-  private peaksByBus = new Map<string, [number, number]>()
+  private peaksByBus = new Map<string, number[]>()
   private peaksAt = 0
   private listening: Promise<void> | null = null
   /** what the UI shows in Settings */
@@ -132,6 +139,9 @@ class NativeAudio {
     if (!this.listening) {
       this.listening = import('@tauri-apps/api/event').then(async ({ listen }) => {
         await listen<StatePayload>('audio-state', (e) => this.onState(e.payload))
+        // the engine outlives the page: after a reload it may still play voices nobody here
+        // knows (they could not be stopped, and their ids would clash with the new ones)
+        await tauriInvoke('audio_reset').catch((e) => console.warn('audio_reset', e))
       })
     }
     return this.listening
@@ -144,9 +154,10 @@ class NativeAudio {
     for (const s of p.voices) this.voices.get(s.id)?.update(s, now)
   }
 
-  peaks(bus: EngineBusId): [number, number] {
-    if (performance.now() - this.peaksAt > 250) return [0, 0]
-    return this.peaksByBus.get(bus) ?? [0, 0]
+  /** one peak per output of the bus */
+  peaks(bus: EngineBusId): number[] {
+    if (performance.now() - this.peaksAt > 250) return []
+    return this.peaksByBus.get(bus) ?? []
   }
 
   register(v: NativeVoice) {
@@ -199,6 +210,12 @@ class NativeAudio {
     return tauriInvoke('audio_play', { req })
   }
 
+  /** a Timecode cue's LTC on a bus, from a timecode label number */
+  async playLtc(req: { id: number; bus: EngineBusId; fps: number; startFrame: number; levelDb: number }): Promise<void> {
+    await this.listen()
+    return tauriInvoke('audio_play_ltc', { req })
+  }
+
   /** a bus volume as the fader moves (the engine ramps to it in 20 ms) */
   volume(bus: EngineBusId, db: number) {
     tauriInvoke('audio_volume', { bus, db }).catch(() => {
@@ -218,6 +235,10 @@ export function nativeAudio(): NativeAudio {
 }
 
 let nextId = 1
+/** a voice id for the engine (voices and LTC generators share them) */
+export function nextVoiceId(): number {
+  return nextId++
+}
 
 /** an audio cue playing in the native engine */
 export class NativeVoice implements Handle {
@@ -305,6 +326,8 @@ export class NativeVoice implements Handle {
         pan: this.opts.pan || 0,
         fadeIn: this.opts.fadeIn,
         fadeOut: this.opts.fadeOut,
+        matrix: this.opts.routing ? cueGains(this.opts.routing, this.opts.routing.outputs) : null,
+        channels: this.opts.routing?.fileChannels ?? 0,
       })
     } catch (e) {
       this.engine.unregister(this)
@@ -376,8 +399,10 @@ export class NativeVoice implements Handle {
         pan: spec.pan ?? null,
         stopWhenDone: spec.stopWhenDone,
       },
+      matrix: spec.matrix && this.opts.routing ? fadeGains(this.opts.routing, spec.matrix) : null,
     })
   }
+
 
   /** leave the current loop at the end of the pass being heard */
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
