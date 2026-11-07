@@ -103,7 +103,8 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
   /** a value set from outside reaches what the cue has on air at once (a very short fade) */
   function playLive(c: Cue, live: LiveChange) {
     if (live.geometry) transport.cueGeometryChanged(c)
-    const { geometry: _g, ...values } = live
+    // level, pan and matrix are saved in the cue: the transport's watcher plays them
+    const { geometry: _g, level: _l, pan: _p, matrix: _m, ...values } = live
     if (!Object.keys(values).length || !transport.runtime.isRunning(c.id)) return
     transport.runtime.fadeCue(c.id, { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ride: true, ...values })
   }
@@ -112,8 +113,13 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
    * reads (no value) or sets a property; what the cue has on air follows. In Show mode only
    * the values an operator rides live can be set (LIVE_PROPS): the rest of the list is locked
    */
-  /** levels ridden with liveLevel, by instance: what it plays at, the cue left as it is */
-  const ridden = new Map<string, number>()
+  /** levels ridden with liveLevel, by instance: what it plays at, the cue left as it is, and the
+   * cue's level then (the cue's level edited since: the instance went to that, the ride is over) */
+  const ridden = new Map<string, { v: number; base: number }>()
+  const riddenOf = (c: Cue, iid: string): number | undefined => {
+    const r = ridden.get(iid)
+    return r && r.base === cueLevel(c) ? r.v : undefined
+  }
 
   function cueLevel(c: Cue): number | undefined {
     const v = getCueProp(c, 'level', [], propContext(c))
@@ -128,13 +134,13 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
     const own = cueLevel(c)
     if (own === undefined) return undefined
     const on = transport.runtime.running(c.id).filter((i) => i.state !== 'stopping')
-    if (!args.length) return on.length ? (ridden.get(on[on.length - 1].iid) ?? own) : own
+    if (!args.length) return on.length ? (riddenOf(c, on[on.length - 1].iid) ?? own) : own
     const db = Number(args[0])
     if (!on.length || !Number.isFinite(db)) return undefined
     const v = Math.max(LEVEL_MIN, Math.min(LEVEL_MAX, db))
     const alive = new Set(transport.runtime.instances.map((i) => i.iid))
     for (const iid of [...ridden.keys()]) if (!alive.has(iid)) ridden.delete(iid)
-    for (const i of on) ridden.set(i.iid, v)
+    for (const i of on) ridden.set(i.iid, { v, base: own })
     transport.runtime.fadeCue(c.id, { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ride: true, level: v })
     return v
   }
@@ -409,7 +415,7 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
   return {
     handle,
     cueLevel,
-    liveLevel: (c, iid) => ridden.get(iid) ?? cueLevel(c),
+    liveLevel: (c, iid) => riddenOf(c, iid) ?? cueLevel(c),
   }
 }
 

@@ -1004,6 +1004,39 @@ export const useTransportStore = defineStore('transport', () => {
     }
   }
 
+  // ---------------------------------------------------------------- live levels
+  // a playing cue's level, pan or matrix edited (inspector, undo, paste, OSC): what it has on
+  // air follows at once, with a very short fade (as QLab). Cues that just started are left out
+  /** cueId → its levels as last seen while on air */
+  const onAirLevels = new Map<string, { level: number; pan: number; matrix: string }>()
+  watch(
+    () => {
+      const out: Record<string, { level: number; pan: number; matrix: string }> = {}
+      for (const i of running.value) {
+        if (i.state === 'stopping' || out[i.cueId]) continue
+        const c = showStore.cueById(i.cueId)
+        if (c && (isMediaCue(c) || c.type === 'mic')) out[c.id] = { level: c.volume, pan: c.pan, matrix: JSON.stringify([c.matrix, c.outLevels]) }
+      }
+      return out
+    },
+    (now) => {
+      for (const [id, v] of Object.entries(now)) {
+        const was = onAirLevels.get(id)
+        onAirLevels.set(id, v)
+        if (!was) continue
+        const c = showStore.cueById(id)
+        if (!c || !(isMediaCue(c) || c.type === 'mic')) continue
+        const spec: FadeSpec = { duration: 0.05, curve: 'linear', intensity: 0.5, relative: false, stopWhenDone: false, ride: true }
+        if (was.level !== v.level) spec.level = v.level
+        if (was.pan !== v.pan) spec.pan = v.pan
+        if (was.matrix !== v.matrix) spec.matrix = { matrix: c.matrix.map((r) => [...r]), outLevels: [...c.outLevels] }
+        if (spec.level !== undefined || spec.pan !== undefined || spec.matrix) runtime.fadeCue(id, spec)
+      }
+      for (const id of [...onAirLevels.keys()]) if (!(id in now)) onAirLevels.delete(id)
+    },
+    { deep: true },
+  )
+
   /** gain reduction of an owner's chain in the Web Audio engine (meters; slots in the
    * Web list, CLAP ones left out) */
   function webFxGr(owner: string): number[] {

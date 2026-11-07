@@ -85,9 +85,9 @@ onBeforeUnmount(() => {
           <span class="lbl">{{ cueTypeLabel(it.type) }}</span>
           <kbd v-if="it.key">Ctrl+{{ it.key }}</kbd>
         </button>
-        <button v-if="sec.title === 'menu.media'" class="item" role="menuitem" @click="fromLink">
+        <button v-if="sec.title === 'menu.media'" class="item" role="menuitem" :title="t('web.fromLinkHint')" @click="fromLink">
           <span class="ico"><Link :size="13" /></span>
-          <span class="lbl">{{ t('web.menu') }}</span>
+          <span class="lbl">{{ t('web.fromLink') }}</span>
         </button>
       </template>
     </div>

@@ -328,7 +328,6 @@ export default {
   'collect.errors': '{n} file non copiati: {first}',
   'collect.openFolder': 'Apri cartella',
   'collect.openShow': 'Apri lo show raccolto',
-  'web.menu': 'Da link (YouTube, Instagram, TikTok…)…',
   'web.title': 'Media da un link',
   'web.replaceTitle': 'Scarica il file della cue da un link',
   'web.urls': 'Link delle pagine (uno per riga: ogni link diventa una cue)',

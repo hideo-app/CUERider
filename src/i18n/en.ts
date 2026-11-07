@@ -329,7 +329,6 @@ const en: Record<keyof typeof it, string> = {
   'collect.errors': '{n} files not copied: {first}',
   'collect.openFolder': 'Open folder',
   'collect.openShow': 'Open the collected show',
-  'web.menu': 'From a link (YouTube, Instagram, TikTok…)…',
   'web.title': 'Media from a link',
   'web.replaceTitle': 'Download the cue\'s file from a link',
   'web.urls': 'Page links (one per line: each link becomes a cue)',

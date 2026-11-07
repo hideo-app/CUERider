@@ -1266,7 +1266,8 @@ impl AudioEngine {
   /// a cue's effects for a voice: those started ahead when they match, else made now
   fn voice_chain(&self, key: Option<&PrepKey>, effects: &[FxSpec], owner: &str, channels: u32, rate: u32, block: usize) -> (Option<Parts>, Option<Box<Chain>>) {
     if effects.is_empty() {
-      return (None, None);
+      // no chain to run, but the owner is kept: effects added while it plays reach it
+      return (if owner.is_empty() { None } else { Some(Parts::new(vec![(owner.to_string(), Vec::new())], fx_channels(channels), rate, block)) }, None);
     }
     if let Some(k) = key {
       let mut pf = self.prepared_fx.lock().unwrap();
