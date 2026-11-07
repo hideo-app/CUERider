@@ -211,7 +211,7 @@ function pickTarget(e: Event) {
         <label>{{ t('insp.target') }}</label>
         <select :value="f.target.value ?? ''" @change="pickTarget">
           <option v-if="f.target.mixed" value="" disabled>—</option>
-          <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
+          <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
         </select>
         <label>{{ t('insp.opacity') }}</label>
         <input type="number" step="0.05" min="0" max="1" class="mono n" :value="f.opacity.value ?? ''" placeholder="—" @change="num(f.opacity, $event, 0, 1)" />

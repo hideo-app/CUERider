@@ -59,7 +59,7 @@ describe('migrateShow', () => {
 
   it('maps the oldest v1 settings (master volume + single device)', () => {
     const s = migrateShow({ app: 'CueRider', version: 1, name: 'x', cues: [], cart: [], settings: { masterVolume: -6, outputDeviceId: 'old' } }, names)
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6, name: '', nativeDevice: '', outStart: 0, outMono: false })
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'old', volume: -6, name: '', nativeDevice: '', outStart: 0, outMono: false, enabled: true })
   })
 
   it('round-trips v2 and fills new fields in nested groups', () => {
@@ -102,8 +102,8 @@ describe('migrateShow', () => {
     )
     // bus3 is used by a list: it stays; the unused, never set up bus2 / bus4 are gone
     expect(Object.keys(s.settings.buses).sort()).toEqual(['bus3', 'cart', 'queue'])
-    expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '', nativeDevice: '', outStart: 0, outMono: false })
-    expect(s.settings.buses.bus3).toEqual({ deviceId: '', volume: 0, name: '', nativeDevice: '', outStart: 0, outMono: false })
+    expect(s.settings.buses.queue).toEqual({ deviceId: 'd1', volume: -3, name: '', nativeDevice: '', outStart: 0, outMono: false, enabled: true })
+    expect(s.settings.buses.bus3).toEqual({ deviceId: '', volume: 0, name: '', nativeDevice: '', outStart: 0, outMono: false, enabled: true })
     expect(s.lists.map((l) => l.bus)).toEqual(['queue', 'cart', 'bus3'])
     expect((s.lists[0].cues[0] as AudioCue).bus).toBe('auto')
   })
@@ -183,7 +183,7 @@ describe('migrateShow', () => {
         lists: [{ id: 'l', kind: 'list', name: 'L', cues: [{ id: 'v', type: 'video', target: 'ndi-1' }, { id: 'w', type: 'video', target: 'win-2' }] }],
         settings: {
           windowOutputs: [{ id: 'window', name: 'Stage' }, { id: 'win-2', name: 'Ledwall' }],
-          ndiOutputs: [{ id: 'ndi-1', name: 'Control', width: 1280, height: 720, fps: 50 }, { id: 'ndi-2', fps: 33 }, { id: 'window' }],
+          ndiOutputs: [{ id: 'ndi-1', name: 'Control', width: 1280, height: 720, fps: 50 }, { id: 'ndi-2', fps: 33, enabled: false }, { id: 'window' }],
           webOutputs: [],
           videoTarget: 'ndi-1',
         },
@@ -194,7 +194,7 @@ describe('migrateShow', () => {
     // a repeated id is dropped; odd values get the defaults
     expect(many.settings.ndiOutputs).toEqual([
       { id: 'ndi-1', name: 'Control', width: 1280, height: 720, fps: 50 },
-      { id: 'ndi-2', name: '', width: 1920, height: 1080, fps: 25 },
+      { id: 'ndi-2', name: '', width: 1920, height: 1080, fps: 25, enabled: false },
     ])
     expect(many.settings.videoTarget).toBe('ndi-1')
     expect((many.lists[0].cues as VideoCue[]).map((c) => c.target)).toEqual(['ndi-1', 'win-2'])

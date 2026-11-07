@@ -41,6 +41,13 @@ export interface BusSettings extends NativeRouting {
   volume: number
   /** custom name; '' = default name ("Queue", "Instant", "Bus 2", …) */
   name: string
+  /** off: its device is not opened and its cues run silent (settings kept) */
+  enabled: boolean
+}
+
+/** an audio bus that plays (the preview output always does) */
+export function busEnabled(s: Pick<ShowSettings, 'buses'>, id: string): boolean {
+  return s.buses[id]?.enabled !== false
 }
 
 
@@ -61,6 +68,8 @@ export interface WindowOutput {
   id: string
   /** '' = default name ("Output window", "Window 2", …) */
   name: string
+  /** false: off (no window; its cues run without picture), settings kept */
+  enabled?: boolean
 }
 
 export interface NdiOutput {
@@ -71,6 +80,8 @@ export interface NdiOutput {
   height: number
   /** 25, 30, 50, 60… (29 / 59 = 29.97 / 59.94) */
   fps: number
+  /** false: off (no NDI source; its cues run without picture), settings kept */
+  enabled?: boolean
 }
 
 export const NDI_SIZES: [number, number][] = [
@@ -86,6 +97,8 @@ export interface WebOutput {
   id: string
   /** '' = default name ("Web output 1", …) */
   name: string
+  /** false: off (its cues run without picture), settings kept */
+  enabled?: boolean
 }
 
 type OutputLists = Pick<ShowSettings, 'windowOutputs' | 'ndiOutputs' | 'webOutputs'>
@@ -96,6 +109,12 @@ export function outputKind(s: OutputLists, target: VideoTarget): OutputKind | nu
   if (s.ndiOutputs.some((o) => o.id === target)) return 'ndi'
   if (s.webOutputs.some((o) => o.id === target)) return 'web'
   return null
+}
+
+/** a video bus that is on (an unknown one counts as off) */
+export function outputEnabled(s: OutputLists, target: VideoTarget): boolean {
+  const o = [...s.windowOutputs, ...s.ndiOutputs, ...s.webOutputs].find((x) => x.id === target)
+  return !!o && o.enabled !== false
 }
 
 /** a web output (its video sound may stay inside OBS) */

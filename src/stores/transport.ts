@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, MediaCue, TransitionMode, VideoCue } from '../types'
-import { isWebTarget, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, QUEUE_BUS, type NativeRouting, type ShowSettings } from '../types'
+import { isWebTarget, busEnabled, outputEnabled, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, QUEUE_BUS, type NativeRouting, type ShowSettings } from '../types'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
@@ -138,6 +138,12 @@ export const useTransportStore = defineStore('transport', () => {
     return native ? new NativeVoice(bus, cue.file, opts, cue.fileDuration) : audioEngine().bus(bus).createVoice(opts)
   }
 
+  /** a media cue on a bus that is off: its timing only (loops: until stopped) */
+  function silentFor(cue: MediaCue): Handle {
+    const passes = cue.playCount === 0 ? Infinity : Math.max(1, cue.playCount || 1)
+    return new TimerHandle((mediaLength(cue) / (cue.rate || 1)) * passes)
+  }
+
   /** a preview plays on the preview output when there is one, never on air */
   function audioBusFor(cue: MediaCue, preview: boolean): EngineBusId {
     return preview && settings.value.audition.enabled ? 'audition' : busOf(cue, showStore.listOfCue(cue.id), settings.value)
@@ -178,6 +184,8 @@ export const useTransportStore = defineStore('transport', () => {
         case 'audio': {
           if (!cue.file) throw new Error(t('err.noAudioFile', { n: cue.number }))
           const busId = audioBusFor(cue, o.preview)
+          // audio bus off: the cue keeps its timing, silent
+          if (busId !== 'audition' && !busEnabled(settings.value, busId)) return silentFor(cue)
           if (wantsNative(cue)) {
             const nv = new NativeVoice(busId, cue.file, voiceOpts(cue, o), cue.fileDuration)
             nv.onError = (m) => notify(cueMsg(cue, m))
@@ -192,7 +200,10 @@ export const useTransportStore = defineStore('transport', () => {
           if (!cue.file) throw new Error(t('err.noVideoFile', { n: cue.number }))
           const { url: _url, ...opts } = voiceOpts(cue, o)
           const route = videoRoute(cue, showStore.listOfCue(cue.id), settings.value)
-          const companion = route.separate ? videoSound(route.bus, cue, voiceOpts(cue, o)) : null
+          const soundOn = busEnabled(settings.value, route.bus)
+          // video bus off: no picture; the sound (if its bus is on) or the timing only
+          if (!outputEnabled(settings.value, route.target)) return soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o)) : silentFor(cue)
+          const companion = route.separate && soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o)) : null
           const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
           p.onError = (m) => notify(cueMsg(cue, m))
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
@@ -200,6 +211,8 @@ export const useTransportStore = defineStore('transport', () => {
           return p
         }
         case 'text':
+          // video bus off: the text's timing only
+          if (!outputEnabled(settings.value, cue.target)) return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
           const tp = new TextProxy(iid, cue, o.fadeIn)
           tp.onNotice = (m) => notify(cueMsg(cue, m), 'info')
           return tp
@@ -557,9 +570,10 @@ export const useTransportStore = defineStore('transport', () => {
       enabled: true,
       buffers: { ...settings.value.audioBuffers },
       rates: { ...settings.value.audioRates },
+      // a bus that is off opens no device
       buses: engineBusIds.value.flatMap((id) => {
         const r = routingOf(id)
-        return r ? [{ bus: id, device: r.nativeDevice, outStart: r.outStart, mono: r.outMono, volumeDb: r.volume }] : []
+        return r && (id === 'audition' || busEnabled(settings.value, id)) ? [{ bus: id, device: r.nativeDevice, outStart: r.outStart, mono: r.outMono, volumeDb: r.volume }] : []
       }),
     }
   }
@@ -632,8 +646,8 @@ export const useTransportStore = defineStore('transport', () => {
   watch(
     () =>
       JSON.stringify([
-        ...settings.value.windowOutputs.map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'window' })),
-        ...settings.value.ndiOutputs.map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'ndi', width: o.width, height: o.height, fps: o.fps })),
+        ...settings.value.windowOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'window' })),
+        ...settings.value.ndiOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: showStore.targetName(o.id), kind: 'ndi', width: o.width, height: o.height, fps: o.fps })),
       ]),
     (json) => {
       const buses = JSON.parse(json) as { id: string }[]

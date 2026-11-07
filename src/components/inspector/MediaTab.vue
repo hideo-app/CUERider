@@ -124,7 +124,7 @@ function sortSlices() {
         <div class="insp-grid">
           <label>{{ t('insp.target') }}</label>
           <select v-model="cue.target">
-            <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
+            <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
           </select>
           <label>{{ t('insp.fit') }}</label>
           <select v-model="cue.fit">

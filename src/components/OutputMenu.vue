@@ -25,12 +25,12 @@ const copied = ref('')
 /** output windows, each closed (null), a window ('') or the screen it fills */
 const windows = computed(() => {
   void bridge.version.value
-  return show.show.settings.windowOutputs.map((o) => ({ id: o.id, name: show.targetName(o.id), current: bridge.ready[o.id] ? (bridge.windowScreens[o.id] ?? '') : null }))
+  return show.show.settings.windowOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), current: bridge.ready[o.id] ? (bridge.windowScreens[o.id] ?? '') : null }))
 })
 const anyOpen = computed(() => windows.value.some((w) => w.current !== null))
 const ndiOutputs = computed(() => {
   void bridge.version.value
-  return show.show.settings.ndiOutputs.map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps === 29 ? '29.97' : o.fps === 59 ? '59.94' : o.fps} fps`, state: bridge.ndi[o.id] }))
+  return show.show.settings.ndiOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps === 29 ? '29.97' : o.fps === 59 ? '59.94' : o.fps} fps`, state: bridge.ndi[o.id] }))
 })
 function ndiLine(s: { receivers: number; error: string | null } | undefined): string {
   if (!s) return ''
@@ -39,7 +39,7 @@ function ndiLine(s: { receivers: number; error: string | null } | undefined): st
 }
 const webOutputs = computed(() => {
   void bridge.version.value
-  return show.show.settings.webOutputs.map((o) => ({ id: o.id, name: show.targetName(o.id), url: bridge.webUrl(o.id), on: !!bridge.ready[o.id] }))
+  return show.show.settings.webOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), url: bridge.webUrl(o.id), on: !!bridge.ready[o.id] }))
 })
 
 async function toggle() {

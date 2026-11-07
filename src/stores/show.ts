@@ -143,13 +143,15 @@ export const useShowStore = defineStore('show', () => {
   }
 
   /** every video bus, windows first, then NDI, then web */
-  const videoOutputs = computed<{ id: string; kind: OutputKind; name: string }[]>(() => {
+  const videoOutputs = computed<{ id: string; kind: OutputKind; name: string; on: boolean; label: string }[]>(() => {
     const s = show.value.settings
-    return [
-      ...s.windowOutputs.map((o) => ({ id: o.id, kind: 'window' as const, name: targetName(o.id) })),
-      ...s.ndiOutputs.map((o) => ({ id: o.id, kind: 'ndi' as const, name: targetName(o.id) })),
-      ...s.webOutputs.map((o) => ({ id: o.id, kind: 'web' as const, name: targetName(o.id) })),
-    ]
+    const item = (o: { id: string; enabled?: boolean }, kind: OutputKind) => {
+      const name = targetName(o.id)
+      const on = o.enabled !== false
+      // in pickers: "Ledwall (off)"
+      return { id: o.id, kind, name, on, label: on ? name : t('settings.offLabel', { name }) }
+    }
+    return [...s.windowOutputs.map((o) => item(o, 'window')), ...s.ndiOutputs.map((o) => item(o, 'ndi')), ...s.webOutputs.map((o) => item(o, 'web'))]
   })
 
   function addWebOutput(): string {

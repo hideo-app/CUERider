@@ -23,7 +23,7 @@ export function defaultRouting(): NativeRouting {
 }
 
 export function defaultBus(): BusSettings {
-  return { deviceId: '', volume: 0, name: '', ...defaultRouting() }
+  return { deviceId: '', volume: 0, name: '', enabled: true, ...defaultRouting() }
 }
 
 export function defaultSettings(): ShowSettings {

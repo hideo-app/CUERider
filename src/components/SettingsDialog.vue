@@ -187,7 +187,7 @@ if (isTauri)
 
 function identify() {
   const names: Record<string, string> = {}
-  for (const o of show.videoOutputs) names[o.id] = o.name
+  for (const o of show.videoOutputs) if (o.on) names[o.id] = o.name
   bridge.post({ t: 'identify', text: show.show.name, names })
 }
 
@@ -248,8 +248,9 @@ function onToggle(sec: Section, e: Event) {
           <span class="th">{{ t('settings.busDevice') }}</span>
           <span class="th"></span>
           <template v-for="(id, i) in show.visibleBuses" :key="id">
-            <div class="bus-name">
+            <div class="bus-name" :class="{ off: s.buses[id].enabled === false }">
               <span class="num mono"><Star v-if="id === CART_BUS" :size="13" /><template v-else>{{ i + 1 }}</template></span>
+              <input v-model="s.buses[id].enabled" type="checkbox" class="on-off" :title="t('settings.busOnTitle')" :aria-label="t('settings.busOnTitle')" />
               <input v-model="s.buses[id].name" :placeholder="busPlaceholder(id, i)" />
               <button
                 v-if="!FIXED_BUSES.includes(id)"
@@ -262,7 +263,7 @@ function onToggle(sec: Section, e: Event) {
                 <Trash2 :size="14" />
               </button>
             </div>
-            <div v-if="nativeOn" class="native-dev">
+            <div v-if="nativeOn" class="native-dev" :class="{ off: s.buses[id].enabled === false }">
               <DevicePicker native v-model="s.buses[id].nativeDevice" />
               <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.buses[id])" @change="setRoute(s.buses[id], ($event.target as HTMLSelectElement).value)">
                 <option v-for="o in channelOptions(s.buses[id])" :key="o.value" :value="o.value">{{ o.label }}</option>
@@ -271,6 +272,7 @@ function onToggle(sec: Section, e: Event) {
             <DevicePicker v-else-if="supportsSink" v-model="s.buses[id].deviceId" />
             <span v-else class="muted small">—</span>
             <span class="muted small bus-info">
+              <span v-if="s.buses[id].enabled === false" class="warn">{{ t('settings.busOffHint') }}</span>
               <span>{{ busHint(id) }}</span>
               <template v-if="nativeOn">
                 <span v-for="line in statusOf(id)" :key="line" class="mono">{{ line }}</span>
@@ -456,7 +458,7 @@ function onToggle(sec: Section, e: Event) {
             <label>{{ t('settings.videoTarget') }}</label>
             <div class="col">
               <select v-model="s.videoTarget">
-                <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.name }}</option>
+                <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
               </select>
               <span class="muted small">{{ t('settings.videoTargetHint') }}</span>
             </div>
@@ -477,7 +479,8 @@ function onToggle(sec: Section, e: Event) {
             <div class="col">
               <!-- output windows (drawn by the app) -->
               <div class="bus-kind">{{ t('settings.windowOutputs') }}</div>
-              <div v-for="(o, i) in s.windowOutputs" :key="o.id" class="web-out">
+              <div v-for="(o, i) in s.windowOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
+                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
                 <input v-model="o.name" class="web-name" :placeholder="i === 0 ? t('insp.targetWindow') : t('out.windowN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
                 <span class="muted small">{{ t('settings.windowHint') }}</span>
                 <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
@@ -487,7 +490,8 @@ function onToggle(sec: Section, e: Event) {
               <!-- NDI sources (drawn by the app, sent on the network) -->
               <div v-if="isTauri || s.ndiOutputs.length" class="bus-kind">{{ t('settings.ndiOutputs') }}</div>
               <span v-if="ndiRuntime" class="warn small">{{ ndiRuntime }}</span>
-              <div v-for="(o, i) in s.ndiOutputs" :key="o.id" class="web-out">
+              <div v-for="(o, i) in s.ndiOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
+                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
                 <input v-model="o.name" class="web-name" :placeholder="t('out.ndiN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
                 <select :value="`${o.width}x${o.height}`" :aria-label="t('settings.ndiSize')" @change="setNdiSize(o, ($event.target as HTMLSelectElement).value)">
                   <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
@@ -503,7 +507,8 @@ function onToggle(sec: Section, e: Event) {
               </div>
               <!-- web outputs (pages for OBS, other screens or PCs) -->
               <div class="bus-kind">{{ t('settings.webOutputs') }}</div>
-              <div v-for="(o, i) in s.webOutputs" :key="o.id" class="web-out">
+              <div v-for="(o, i) in s.webOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
+                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
                 <input v-model="o.name" class="web-name" :placeholder="t('webOut.default', { n: i + 1 })" :aria-label="t('settings.webOutputName')" />
                 <template v-if="webUrl(o.id)">
                   <code class="url">{{ webUrl(o.id) }}</code>
@@ -739,6 +744,17 @@ details > :not(summary) {
 }
 .add-web {
   gap: 6px;
+}
+/* a bus that is off: dimmed, still editable */
+.off input:not(.on-off),
+.off select,
+.off :deep(.picker),
+.off .url {
+  opacity: 0.5;
+}
+.on-off {
+  flex-shrink: 0;
+  margin: 0;
 }
 .bus-kind {
   font-size: 11px;

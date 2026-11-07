@@ -105,6 +105,7 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   const saved = isObj(raw.buses) ? raw.buses : {}
   const buses: Record<string, BusSettings> = {}
   for (const [id, b] of Object.entries(saved)) if (id && isObj(b)) buses[id] = fill(defaultBus(), b)
+  for (const b of Object.values(buses)) b.enabled = b.enabled !== false
   for (const id of FIXED_BUSES) buses[id] ??= settings.buses[id] ?? defaultBus()
   // the v1 single output (set above) wins over an empty queue entry
   if (!isObj(raw.buses) && settings.buses.queue) buses.queue = settings.buses.queue
@@ -150,6 +151,8 @@ function fixTargets(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   const ids = new Set<string>()
   const goodId = (o: unknown): o is Raw & { id: string } => isObj(o) && typeof o.id === 'string' && /^[\w-]+$/.test(o.id) && !ids.has(o.id)
   const name = (o: Raw) => (typeof o.name === 'string' ? o.name : '')
+  // off stays off; on is the default (not written)
+  const off = (o: Raw) => (o.enabled === false ? { enabled: false } : {})
 
   // output windows: older shows had the one 'window'
   const wins: WindowOutput[] = []
@@ -157,7 +160,7 @@ function fixTargets(settings: ShowSettings, raw: Raw, lists: CueList[]) {
     for (const o of raw.windowOutputs)
       if (goodId(o)) {
         ids.add(o.id)
-        wins.push({ id: o.id, name: name(o) })
+        wins.push({ id: o.id, name: name(o), ...off(o) })
       }
   } else {
     ids.add(WINDOW_TARGET)
@@ -170,14 +173,14 @@ function fixTargets(settings: ShowSettings, raw: Raw, lists: CueList[]) {
         ids.add(o.id)
         const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && v >= lo && v <= hi ? Math.round(v) : d)
         const fps = num(o.fps, 1, 120, 25)
-        ndis.push({ id: o.id, name: name(o), width: num(o.width, 16, 7680, 1920), height: num(o.height, 16, 4320, 1080), fps: NDI_RATES.includes(fps) ? fps : 25 })
+        ndis.push({ id: o.id, name: name(o), width: num(o.width, 16, 7680, 1920), height: num(o.height, 16, 4320, 1080), fps: NDI_RATES.includes(fps) ? fps : 25, ...off(o) })
       }
   const outs: WebOutput[] = []
   if (Array.isArray(raw.webOutputs)) {
     for (const o of raw.webOutputs)
       if (goodId(o)) {
         ids.add(o.id)
-        outs.push({ id: o.id, name: name(o) })
+        outs.push({ id: o.id, name: name(o), ...off(o) })
       }
   } else if (!ids.has(FIRST_WEB_OUTPUT)) outs.push({ id: FIRST_WEB_OUTPUT, name: '' })
   settings.windowOutputs = wins
