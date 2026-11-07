@@ -13,7 +13,7 @@ import Modal from './dialogs/Modal.vue'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
-import { CART_BUS, FIXED_BUSES, isWebTarget, NDI_RATES, NDI_SIZES, type BusId, type MidiTrigger, type NativeRouting } from '../types'
+import { CART_BUS, FIXED_BUSES, isWebTarget, NDI_RATES, NDI_SIZES, type BusId, type MidiTrigger, type NativeRouting, type NdiOutput } from '../types'
 import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
@@ -158,6 +158,17 @@ function describe(tr: MidiTrigger) {
   return tr.enabled ? describeMidi(tr) : '—'
 }
 
+/** every video bus in one table: windows, NDI, OBS, web */
+const videoRows = computed(() => {
+  const st = s.value
+  return [
+    ...st.windowOutputs.map((o, i) => ({ kind: 'window' as const, o, placeholder: i === 0 ? t('insp.targetWindow') : t('out.windowN', { n: i + 1 }) })),
+    ...st.ndiOutputs.map((o, i) => ({ kind: 'ndi' as const, o, placeholder: t('out.ndiN', { n: i + 1 }) })),
+    ...st.obsOutputs.map((o, i) => ({ kind: 'obs' as const, o, placeholder: t('out.obsN', { n: i + 1 }) })),
+    ...st.webOutputs.map((o, i) => ({ kind: 'web' as const, o, placeholder: t('webOut.default', { n: i + 1 }) })),
+  ]
+})
+
 /** NDI: '' = runtime there, else what is missing */
 const ndiRuntime = ref('')
 if (isTauri)
@@ -239,16 +250,18 @@ function busHint(id: BusId) {
 }
 
 // ---------- accordion: which sections are open (remembered on this machine) ----------
-type Section = 'outputs' | 'playback' | 'control' | 'video'
+type Section = 'general' | 'audio' | 'video' | 'control' | 'files'
+/** names of earlier versions */
+const OLD_SECTIONS: Record<string, Section> = { outputs: 'audio', playback: 'general' }
 const OPEN_KEY = 'cuerider.settings.open'
 function loadOpen(): Section[] {
   try {
     const v = JSON.parse(localStorage.getItem(OPEN_KEY) ?? 'null')
-    if (Array.isArray(v)) return v
+    if (Array.isArray(v)) return v.map((k: string) => OLD_SECTIONS[k] ?? k) as Section[]
   } catch {
     /* storage unavailable → default */
   }
-  return ['outputs']
+  return ['audio']
 }
 const openSections = ref(new Set<Section>(loadOpen()))
 function onToggle(sec: Section, e: Event) {
@@ -278,28 +291,62 @@ function onToggle(sec: Section, e: Event) {
     </template>
 
     <div class="settings">
-      <details :open="openSections.has('outputs')" @toggle="onToggle('outputs', $event)">
-        <summary>{{ t('settings.outputs') }}</summary>
+      <details :open="openSections.has('general')" @toggle="onToggle('general', $event)">
+        <summary>{{ t('settings.general') }}</summary>
+        <div class="fields">
+          <div class="field wide">
+            <label>{{ t('insp.transition') }}</label>
+            <div class="col">
+              <div class="row">
+                <select v-model="s.transition">
+                  <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
+                </select>
+                <template v-if="s.transition === 'crossfade' || s.transition === 'fadeout'">
+                  <span class="muted">{{ t('settings.duration') }}</span>
+                  <TimeInput v-model="s.transitionTime" />
+                </template>
+              </div>
+              <span class="muted small">{{ t('settings.transitionHint') }}</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.panicFade') }}</label>
+            <div class="col">
+              <TimeInput v-model="s.panicFade" />
+              <span class="muted small">{{ t('settings.panicHint') }}</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.afterPlay') }}</label>
+            <label class="check"><input type="checkbox" v-model="s.autoRemovePlayed" /> {{ t('settings.autoRemove') }}</label>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.doubleClick') }}</label>
+            <div class="col">
+              <label class="check"><input type="checkbox" v-model="s.goOnDoubleClick" /> {{ t('settings.goOnDoubleClick') }}</label>
+              <span class="muted small">{{ t('settings.goOnDoubleClickHint') }}</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.goLock') }}</label>
+            <div class="row"><input type="number" min="0" max="2000" step="50" v-model.number="s.goLockMs" style="width: 90px" /> ms</div>
+          </div>
+        </div>
+      </details>
+
+      <details :open="openSections.has('audio')" @toggle="onToggle('audio', $event)">
+        <summary>{{ t('settings.audio') }}</summary>
         <div class="buses">
+          <span class="th"></span>
+          <span class="th"></span>
           <span class="th">{{ t('settings.busName') }}</span>
           <span class="th">{{ t('settings.busDevice') }}</span>
           <span class="th"></span>
+          <span class="th"></span>
           <template v-for="(id, i) in show.visibleBuses" :key="id">
-            <div class="bus-name" :class="{ off: s.buses[id].enabled === false }">
-              <span class="num mono"><Star v-if="id === CART_BUS" :size="13" /><template v-else>{{ i + 1 }}</template></span>
-              <input v-model="s.buses[id].enabled" type="checkbox" class="on-off" :title="t('settings.busOnTitle')" :aria-label="t('settings.busOnTitle')" />
-              <input v-model="s.buses[id].name" :placeholder="busPlaceholder(id, i)" />
-              <button
-                v-if="!FIXED_BUSES.includes(id)"
-                type="button"
-                class="icon remove"
-                :title="t('settings.removeBus')"
-                :aria-label="t('settings.removeBus')"
-                @click="show.removeBus(id)"
-              >
-                <Trash2 :size="14" />
-              </button>
-            </div>
+            <input v-model="s.buses[id].enabled" type="checkbox" class="on-off" :title="t('settings.busOnTitle')" :aria-label="t('settings.busOnTitle')" />
+            <span class="num mono" :class="{ off: s.buses[id].enabled === false }"><Star v-if="id === CART_BUS" :size="13" /><template v-else>{{ i + 1 }}</template></span>
+            <input v-model="s.buses[id].name" class="cell-name" :class="{ off: s.buses[id].enabled === false }" :placeholder="busPlaceholder(id, i)" />
             <div v-if="nativeOn" class="native-dev" :class="{ off: s.buses[id].enabled === false }">
               <DevicePicker native v-model="s.buses[id].nativeDevice" />
               <select class="chan" :title="t('settings.busChannels')" :value="routeValue(s.buses[id])" @change="setRoute(s.buses[id], ($event.target as HTMLSelectElement).value)">
@@ -315,10 +362,24 @@ function onToggle(sec: Section, e: Event) {
                 <span v-for="line in statusOf(id)" :key="line" class="mono">{{ line }}</span>
               </template>
             </span>
+            <button
+              v-if="!FIXED_BUSES.includes(id)"
+              type="button"
+              class="icon remove"
+              :title="t('settings.removeBus')"
+              :aria-label="t('settings.removeBus')"
+              @click="show.removeBus(id)"
+            >
+              <Trash2 :size="14" />
+            </button>
+            <span v-else></span>
           </template>
         </div>
-        <button type="button" class="add-bus" :disabled="!show.canAddBus" @click="show.addBus()"><Plus :size="14" /> {{ t('settings.addBus') }}</button>
+        <div class="row adds">
+          <button type="button" class="small-btn add-web" :disabled="!show.canAddBus" @click="show.addBus()"><Plus :size="13" /> {{ t('settings.addBus') }}</button>
+        </div>
         <p v-if="!supportsSink" class="muted small">{{ t('settings.noSink') }}</p>
+        <p class="muted small">{{ t('settings.busAudioHint') }}</p>
         <div v-if="nativeOn && deviceRows.length" class="devices">
           <span class="th">{{ t('settings.devicesInUse') }}</span>
           <span class="th">{{ t('settings.rate') }}</span>
@@ -366,44 +427,7 @@ function onToggle(sec: Section, e: Event) {
           <span v-if="nativeOn && statusOf('audition').length" class="muted small mono">{{ statusOf('audition').join(' · ') }}</span>
           <span class="muted small">{{ t('audition.hint') }}</span>
         </div>
-      </details>
-
-      <details :open="openSections.has('playback')" @toggle="onToggle('playback', $event)">
-        <summary>{{ t('settings.playback') }}</summary>
         <div class="fields">
-          <div class="field wide">
-            <label>{{ t('insp.transition') }}</label>
-            <div class="col">
-              <div class="row">
-                <select v-model="s.transition">
-                  <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
-                </select>
-                <template v-if="s.transition === 'crossfade' || s.transition === 'fadeout'">
-                  <span class="muted">{{ t('settings.duration') }}</span>
-                  <TimeInput v-model="s.transitionTime" />
-                </template>
-              </div>
-              <span class="muted small">{{ t('settings.transitionHint') }}</span>
-            </div>
-          </div>
-          <div class="field">
-            <label>{{ t('settings.panicFade') }}</label>
-            <div class="col">
-              <TimeInput v-model="s.panicFade" />
-              <span class="muted small">{{ t('settings.panicHint') }}</span>
-            </div>
-          </div>
-          <div class="field">
-            <label>{{ t('settings.afterPlay') }}</label>
-            <label class="check"><input type="checkbox" v-model="s.autoRemovePlayed" /> {{ t('settings.autoRemove') }}</label>
-          </div>
-          <div class="field">
-            <label>{{ t('settings.doubleClick') }}</label>
-            <div class="col">
-              <label class="check"><input type="checkbox" v-model="s.goOnDoubleClick" /> {{ t('settings.goOnDoubleClick') }}</label>
-              <span class="muted small">{{ t('settings.goOnDoubleClickHint') }}</span>
-            </div>
-          </div>
           <div class="field wide">
             <label>{{ t('settings.loudnessTarget') }}</label>
             <div class="col">
@@ -416,9 +440,105 @@ function onToggle(sec: Section, e: Event) {
               <span class="muted small">{{ t('settings.loudnessHint') }}</span>
             </div>
           </div>
+        </div>
+      </details>
+
+      <details :open="openSections.has('video')" @toggle="onToggle('video', $event)">
+        <summary>{{ t('settings.video') }}</summary>
+        <div class="buses vbuses">
+          <span class="th"></span>
+          <span class="th">{{ t('settings.busKind') }}</span>
+          <span class="th">{{ t('settings.busName') }}</span>
+          <span class="th">{{ t('settings.busDetails') }}</span>
+          <span class="th"></span>
+          <span class="th"></span>
+          <template v-for="r in videoRows" :key="r.o.id">
+            <input type="checkbox" class="on-off" :checked="r.o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="r.o.enabled = ($event.target as HTMLInputElement).checked" />
+            <span class="kind" :class="{ off: r.o.enabled === false }">{{ t(`settings.kind.${r.kind}`) }}</span>
+            <input v-model="r.o.name" class="cell-name" :class="{ off: r.o.enabled === false }" :placeholder="r.placeholder" :aria-label="t('settings.outputName')" />
+            <div class="details" :class="{ off: r.o.enabled === false }">
+              <span v-if="r.kind === 'window'" class="muted small">{{ t('settings.windowHint') }}</span>
+              <template v-else-if="r.kind === 'ndi' || r.kind === 'obs'">
+                <select :value="`${(r.o as NdiOutput).width}x${(r.o as NdiOutput).height}`" :aria-label="t('settings.ndiSize')" @change="setNdiSize(r.o as NdiOutput, ($event.target as HTMLSelectElement).value)">
+                  <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
+                </select>
+                <select v-model.number="(r.o as NdiOutput).fps" :aria-label="t('settings.ndiFps')">
+                  <option v-for="f in r.kind === 'ndi' ? NDI_RATES : [25, 30, 50, 60]" :key="f" :value="f">{{ f === 29 ? '29.97' : f === 59 ? '59.94' : f }} fps</option>
+                </select>
+              </template>
+              <template v-else-if="webUrl(r.o.id)">
+                <code class="url">{{ webUrl(r.o.id) }}</code>
+                <button class="small-btn" @click="copyUrl(r.o.id)">{{ copied === r.o.id ? t('settings.copied') : t('settings.copy') }}</button>
+              </template>
+              <span v-else class="muted small">{{ t('settings.desktopOnly') }}</span>
+            </div>
+            <span class="muted small bus-info">
+              <template v-if="r.kind === 'ndi'">
+                <span><span class="dot" :class="{ on: !!ndiState(r.o.id)?.receivers }"></span> <span :class="ndiState(r.o.id)?.receivers ? 'ok' : ''">{{ ndiLabel(r.o.id) }}</span></span>
+              </template>
+              <template v-else-if="r.kind === 'web' && webUrl(r.o.id)">
+                <span><span class="dot" :class="{ on: webConnected(r.o.id) }"></span> <span :class="webConnected(r.o.id) ? 'ok' : ''">{{ webConnected(r.o.id) ? t('settings.connected') : t('settings.notConnected') }}</span></span>
+              </template>
+              <span v-if="r.o.enabled === false" class="warn">{{ t('settings.outputOffHint') }}</span>
+            </span>
+            <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(r.o.id)">
+              <Trash2 :size="14" />
+            </button>
+          </template>
+        </div>
+        <div class="row adds">
+          <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addWindowOutput()"><Plus :size="13" /> {{ t('settings.addWindow') }}</button>
+          <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addNdiOutput()"><Plus :size="13" /> {{ t('settings.addNdi') }}</button>
+          <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addObsOutput()"><Plus :size="13" /> {{ t('settings.addObs') }}</button>
+          <button type="button" class="small-btn add-web" @click="show.addWebOutput()"><Plus :size="13" /> {{ t('settings.addWebOutput') }}</button>
+        </div>
+        <span v-if="isTauri && ndiRuntime && s.ndiOutputs.length" class="warn small">{{ ndiRuntime }}</span>
+        <div v-if="isTauri && plugin && s.obsOutputs.length" class="row plugin">
+          <span class="small" :class="plugin.current ? 'ok' : 'muted'">{{ pluginLine }}</span>
+          <button v-if="plugin.available && !plugin.current" type="button" class="small-btn" :disabled="installing" @click="installPlugin">
+            {{ plugin.installed ? t('settings.obsPluginUpdate') : t('settings.obsPluginInstall') }}
+          </button>
+        </div>
+        <details class="hints">
+          <summary class="muted small">{{ t('settings.busHelp') }}</summary>
+          <p class="muted small">{{ t('settings.webHint') }}</p>
+          <p v-if="isTauri" class="muted small">{{ t('settings.ndiHint') }}</p>
+          <p v-if="isTauri" class="muted small">{{ t('settings.obsHint') }}</p>
+        </details>
+        <div class="fields">
           <div class="field">
-            <label>{{ t('settings.goLock') }}</label>
-            <div class="row"><input type="number" min="0" max="2000" step="50" v-model.number="s.goLockMs" style="width: 90px" /> ms</div>
+            <label>{{ t('settings.videoTarget') }}</label>
+            <div class="col">
+              <select v-model="s.videoTarget">
+                <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
+              </select>
+              <span class="muted small">{{ t('settings.videoTargetHint') }}</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.videoBus') }}</label>
+            <div class="col">
+              <BusSelect
+                v-model="s.videoBus"
+                :auto-label="isWebTarget(s.videoTarget, s) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+                :embed-label="isWebTarget(s.videoTarget, s) ? t('insp.outputEmbed') : undefined"
+              />
+              <span class="muted small">{{ t('settings.videoBusHint') }}</span>
+            </div>
+          </div>
+          <div v-if="isTauri" class="field">
+            <label>{{ t('settings.videoDecode') }}</label>
+            <div class="col">
+              <label class="check"><input type="checkbox" v-model="s.videoHardwareDecode" /> {{ t('settings.videoHardware') }}</label>
+              <span class="muted small">
+                {{ gpu === null ? '' : gpu ? t('settings.videoHardwareGpu', { gpu }) : t('settings.videoHardwareNone') }}
+                {{ t('settings.videoHardwareHint') }}
+              </span>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('settings.screens') }}</label>
+            <div class="col"><button class="small-btn" @click="identify">{{ t('settings.identify') }}</button></div>
           </div>
         </div>
       </details>
@@ -488,141 +608,25 @@ function onToggle(sec: Section, e: Event) {
         </div>
       </details>
 
-      <details :open="openSections.has('video')" @toggle="onToggle('video', $event)">
-        <summary>{{ t('cueType.video') }}</summary>
-        <div class="fields">
-          <div class="field">
-            <label>{{ t('settings.videoTarget') }}</label>
-            <div class="col">
-              <select v-model="s.videoTarget">
-                <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
-              </select>
-              <span class="muted small">{{ t('settings.videoTargetHint') }}</span>
-            </div>
-          </div>
-          <div class="field">
-            <label>{{ t('settings.videoBus') }}</label>
-            <div class="col">
-              <BusSelect
-                v-model="s.videoBus"
-                :auto-label="isWebTarget(s.videoTarget, s) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-                :embed-label="isWebTarget(s.videoTarget, s) ? t('insp.outputEmbed') : undefined"
-              />
-              <span class="muted small">{{ t('settings.videoBusHint') }}</span>
-            </div>
-          </div>
-          <div class="field wide">
-            <label>{{ t('settings.videoBuses') }}</label>
-            <div class="col">
-              <!-- output windows (drawn by the app) -->
-              <div class="bus-kind">{{ t('settings.windowOutputs') }}</div>
-              <div v-for="(o, i) in s.windowOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
-                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
-                <input v-model="o.name" class="web-name" :placeholder="i === 0 ? t('insp.targetWindow') : t('out.windowN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
-                <span class="muted small">{{ t('settings.windowHint') }}</span>
-                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
-                  <Trash2 :size="14" />
-                </button>
-              </div>
-              <!-- NDI sources (drawn by the app, sent on the network) -->
-              <div v-if="isTauri || s.ndiOutputs.length" class="bus-kind">{{ t('settings.ndiOutputs') }}</div>
-              <span v-if="ndiRuntime" class="warn small">{{ ndiRuntime }}</span>
-              <div v-for="(o, i) in s.ndiOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
-                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
-                <input v-model="o.name" class="web-name" :placeholder="t('out.ndiN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
-                <select :value="`${o.width}x${o.height}`" :aria-label="t('settings.ndiSize')" @change="setNdiSize(o, ($event.target as HTMLSelectElement).value)">
-                  <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
-                </select>
-                <select v-model.number="o.fps" :aria-label="t('settings.ndiFps')">
-                  <option v-for="f in NDI_RATES" :key="f" :value="f">{{ f === 29 ? '29.97' : f === 59 ? '59.94' : f }} fps</option>
-                </select>
-                <span class="dot" :class="{ on: !!ndiState(o.id)?.receivers }"></span>
-                <span class="small" :class="ndiState(o.id)?.receivers ? 'ok' : 'muted'">{{ ndiLabel(o.id) }}</span>
-                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
-                  <Trash2 :size="14" />
-                </button>
-              </div>
-              <!-- sources of the CueRider OBS plugin -->
-              <div v-if="isTauri || s.obsOutputs.length" class="bus-kind">{{ t('settings.obsOutputs') }}</div>
-              <div v-for="(o, i) in s.obsOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
-                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
-                <input v-model="o.name" class="web-name" :placeholder="t('out.obsN', { n: i + 1 })" :aria-label="t('settings.outputName')" />
-                <select :value="`${o.width}x${o.height}`" :aria-label="t('settings.ndiSize')" @change="setNdiSize(o, ($event.target as HTMLSelectElement).value)">
-                  <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
-                </select>
-                <select v-model.number="o.fps" :aria-label="t('settings.ndiFps')">
-                  <option v-for="f in [25, 30, 50, 60]" :key="f" :value="f">{{ f }} fps</option>
-                </select>
-                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeOutput')" :aria-label="t('settings.removeOutput')" @click="show.removeVideoOutput(o.id)">
-                  <Trash2 :size="14" />
-                </button>
-              </div>
-              <div v-if="isTauri && plugin" class="row plugin">
-                <span class="small" :class="plugin.current ? 'ok' : 'muted'">{{ pluginLine }}</span>
-                <button v-if="plugin.available && !plugin.current" type="button" class="small-btn" :disabled="installing" @click="installPlugin">
-                  {{ plugin.installed ? t('settings.obsPluginUpdate') : t('settings.obsPluginInstall') }}
-                </button>
-              </div>
-              <!-- web outputs (pages for OBS, other screens or PCs) -->
-              <div class="bus-kind">{{ t('settings.webOutputs') }}</div>
-              <div v-for="(o, i) in s.webOutputs" :key="o.id" class="web-out" :class="{ off: o.enabled === false }">
-                <input type="checkbox" class="on-off" :checked="o.enabled !== false" :title="t('settings.outputOnTitle')" :aria-label="t('settings.outputOnTitle')" @change="o.enabled = ($event.target as HTMLInputElement).checked" />
-                <input v-model="o.name" class="web-name" :placeholder="t('webOut.default', { n: i + 1 })" :aria-label="t('settings.webOutputName')" />
-                <template v-if="webUrl(o.id)">
-                  <code class="url">{{ webUrl(o.id) }}</code>
-                  <button class="small-btn" @click="copyUrl(o.id)">{{ copied === o.id ? t('settings.copied') : t('settings.copy') }}</button>
-                  <span class="dot" :class="{ on: webConnected(o.id) }"></span>
-                  <span class="small" :class="webConnected(o.id) ? 'ok' : 'muted'">{{ webConnected(o.id) ? t('settings.connected') : t('settings.notConnected') }}</span>
-                </template>
-                <button type="button" class="icon remove" :disabled="show.videoOutputs.length <= 1" :title="t('settings.removeWebOutput')" :aria-label="t('settings.removeWebOutput')" @click="show.removeVideoOutput(o.id)">
-                  <Trash2 :size="14" />
-                </button>
-              </div>
-              <div class="row">
-                <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addWindowOutput()"><Plus :size="13" /> {{ t('settings.addWindow') }}</button>
-                <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addNdiOutput()"><Plus :size="13" /> {{ t('settings.addNdi') }}</button>
-                <button v-if="isTauri" type="button" class="small-btn add-web" @click="show.addObsOutput()"><Plus :size="13" /> {{ t('settings.addObs') }}</button>
-                <button type="button" class="small-btn add-web" @click="show.addWebOutput()"><Plus :size="13" /> {{ t('settings.addWebOutput') }}</button>
-                <span v-if="!webUrl(s.webOutputs[0]?.id ?? 'x') && !isTauri" class="muted small">{{ t('settings.desktopOnly') }}</span>
-              </div>
-              <span class="muted small">{{ t('settings.webHint') }}</span>
-              <span v-if="isTauri" class="muted small">{{ t('settings.ndiHint') }}</span>
-              <span v-if="isTauri" class="muted small">{{ t('settings.obsHint') }}</span>
-              <span class="muted small">{{ t('settings.busAudioHint') }}</span>
-            </div>
-          </div>
-          <div v-if="isTauri" class="field">
-            <label>{{ t('settings.videoDecode') }}</label>
-            <div class="col">
-              <label class="check"><input type="checkbox" v-model="s.videoHardwareDecode" /> {{ t('settings.videoHardware') }}</label>
-              <span class="muted small">
-                {{ gpu === null ? '' : gpu ? t('settings.videoHardwareGpu', { gpu }) : t('settings.videoHardwareNone') }}
-                {{ t('settings.videoHardwareHint') }}
-              </span>
-            </div>
-          </div>
-          <div class="field">
-            <label>{{ t('settings.screens') }}</label>
-            <div class="col"><button class="small-btn" @click="identify">{{ t('settings.identify') }}</button></div>
-          </div>
-        </div>
-      </details>
-
-      <div v-if="isTauri" class="backups">
+      <details v-if="isTauri" :open="openSections.has('files')" @toggle="onToggle('files', $event)">
+        <summary>{{ t('settings.filesSection') }}</summary>
+        <div class="backups">
         <div class="col">
           <strong>{{ t('settings.showFiles') }}</strong>
           <span class="muted small">{{ t('settings.showFilesHint') }}</span>
         </div>
         <button @click="emit('open', 'relink')" :disabled="!show.missingFiles.size">{{ t('relink.open') }}</button>
         <button @click="emit('open', 'collect')">{{ t('collect.open') }}</button>
-      </div>
-      <div v-if="isTauri" class="backups">
+        </div>
+        <div class="backups">
         <div class="col">
           <strong>{{ t('settings.backups') }}</strong>
           <span class="muted small">{{ t('settings.backupsHint') }}</span>
         </div>
         <button @click="openBackups">{{ t('settings.openBackups') }}</button>
-      </div>
+        </div>
+
+      </details>
 
       <p class="muted small footer-note">
         {{ isTauri ? t('settings.footerDesktop') : t('settings.footerBrowser') }}
@@ -736,24 +740,83 @@ details > :not(summary) {
 .bad {
   color: var(--warn);
 }
-/* outputs: one row per bus */
+/* buses (audio and video): switch, number / kind, name, device / details, state, delete */
 .buses {
   display: grid;
-  /* fixed name and device columns, so every row lines up; the info column wraps */
-  grid-template-columns: 200px 340px minmax(0, 1fr);
-  gap: 8px 12px;
+  grid-template-columns: 16px 22px 170px 320px minmax(0, 1fr) 28px;
+  gap: 8px 10px;
   align-items: center;
 }
-/* narrow window: the info goes under the device */
+.vbuses {
+  grid-template-columns: 16px 64px 170px 320px minmax(0, 1fr) 28px;
+}
+.buses .remove {
+  justify-self: end;
+  padding: 4px;
+  color: var(--text-3);
+}
+.buses .remove:hover:not(:disabled) {
+  color: var(--warn);
+}
+.cell-name {
+  min-width: 0;
+  width: 100%;
+}
+.kind {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.details {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.details .url {
+  min-width: 0;
+  flex: 1;
+}
+.adds {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+/* help under the video buses: a plain link-like toggle, not a section */
+details.hints {
+  margin-top: 10px;
+  border: none;
+  background: none;
+}
+details.hints > summary {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  border: none;
+  color: var(--text-3);
+}
+details.hints > :not(summary) {
+  margin: 6px 0 0;
+}
+/* narrow window: state under the device */
 @media (max-width: 780px) {
-  .buses {
-    grid-template-columns: 160px minmax(0, 1fr);
+  .buses,
+  .vbuses {
+    grid-template-columns: 16px 22px minmax(0, 1fr) 28px;
   }
-  .buses .th:nth-child(3) {
+  .vbuses {
+    grid-template-columns: 16px 56px minmax(0, 1fr) 28px;
+  }
+  .buses .th:nth-child(4),
+  .buses .th:nth-child(5) {
     display: none;
   }
+  .buses .native-dev,
+  .buses > :deep(.picker),
+  .buses .details,
   .bus-info {
-    grid-column: 2;
+    grid-column: 3 / 5;
   }
   .devices {
     grid-template-columns: minmax(0, 1fr) 130px 130px;
