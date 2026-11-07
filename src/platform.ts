@@ -93,6 +93,19 @@ export async function saveShowFile(json: string | ((path: string) => string), cu
   return `${suggestedName}.cuerider`
 }
 
+/** a text file the user picks */
+export async function openTextFile(filter: { name: string; extensions: string[] }): Promise<string | null> {
+  if (isTauri) {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const path = await open({ multiple: false, filters: [filter] })
+    if (!path || Array.isArray(path)) return null
+    const { readTextFile } = await import('@tauri-apps/plugin-fs')
+    return readTextFile(path)
+  }
+  const [f] = await browserPick(filter.extensions.map((e) => '.' + e).join(','), false)
+  return f ? f.text() : null
+}
+
 export async function openShowFile(): Promise<{ path: string; json: string } | null> {
   if (isTauri) {
     const { open } = await import('@tauri-apps/plugin-dialog')

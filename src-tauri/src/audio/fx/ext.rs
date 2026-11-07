@@ -169,6 +169,8 @@ pub struct Segment {
   /// automation slots in use: (plugin, parameter)
   autos: [(u32, u32); AUTO_SLOTS],
   n_autos: usize,
+  /// frames played from the host's output (not the dry fallback)
+  pub wet: Arc<AtomicU64>,
   /// told to the host when dropped (off the audio thread: chains go to the trash)
   host: Weak<Inner>,
 }
@@ -229,7 +231,11 @@ impl Segment {
           continue;
         }
         let p = pos - d;
-        let ring = if p < done && done - p <= cap - frames as u64 { outr } else { inr };
+        let wet = p < done && done - p <= cap - frames as u64;
+        if wet {
+          self.wet.fetch_add(1, Ordering::Relaxed);
+        }
+        let ring = if wet { outr } else { inr };
         let at = (p % cap) as usize * ch;
         for (c, s) in frame.iter_mut().enumerate() {
           *s = unsafe { *ring.add(at + c) };
@@ -331,7 +337,6 @@ struct Proc {
 }
 
 struct Inner {
-  next: AtomicU64,
   segs: Mutex<HashMap<u64, SegReg>>,
   /// plugin info from "ready" (by segment, plugin)
   info: Mutex<HashMap<(u64, usize), Value>>,
@@ -345,6 +350,9 @@ struct Inner {
   emit: Mutex<Option<Box<dyn Fn(FxEvent) + Send>>>,
   me: Mutex<Weak<Inner>>,
 }
+
+/// segment numbers, for the whole process
+static NEXT_SEG: AtomicU64 = AtomicU64::new(1);
 
 /// the plugin host: one process, started at the first plugin
 #[derive(Clone)]
@@ -367,13 +375,23 @@ fn host_exe() -> Result<PathBuf, String> {
     return Err("the plugin host is not included in this build".into());
   }
   let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-  for b in HOST_EXE.iter().step_by(61) {
+  // every byte: two builds must never share a name (the old one would be run)
+  for b in HOST_EXE.iter() {
     h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
   }
   let dir = local_dir().join("fxhost");
   let path = dir.join(format!("cuerider-fxhost-{}-{h:016x}.exe", HOST_EXE.len()));
   if !path.exists() {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // earlier versions (an update): removed, unless one is still running
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+      for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.starts_with("cuerider-fxhost-") && n.ends_with(".exe") {
+          let _ = std::fs::remove_file(e.path());
+        }
+      }
+    }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, HOST_EXE).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
@@ -396,7 +414,6 @@ impl FxHost {
     let pid = std::process::id();
     let wake_name = format!(r"Local\CueRider-fx-{pid}-wake");
     let inner = Arc::new(Inner {
-      next: AtomicU64::new(1),
       segs: Mutex::new(HashMap::new()),
       info: Mutex::new(HashMap::new()),
       proc: Mutex::new(None),
@@ -426,7 +443,8 @@ impl FxHost {
     #[cfg(windows)]
     {
       let ch = ch.clamp(1, MAXC);
-      let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+      // unique in the process (its shared memory is named by it)
+      let id = NEXT_SEG.fetch_add(1, Ordering::Relaxed);
       let shm = format!(r"Local\CueRider-fx-{}-{id}", std::process::id());
       let mem = SegMem::create(&shm, seg_bytes(ch))?;
       unsafe {
@@ -441,11 +459,12 @@ impl FxHost {
       // block, or the mixer's largest when it is not known yet
       let block = if block > 0 { block } else { crate::audio::mixer::BLOCK };
       let delay = (block + margin).min(MAX_DELAY);
-      let seg = Segment { id, mem, wake: self.0.wake.clone(), ch, written: 0, delay, margin, fixed: true, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, host: Arc::downgrade(&self.0) };
+      let seg = Segment { id, mem, wake: self.0.wake.clone(), ch, written: 0, delay, margin, fixed: true, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, wet: Arc::new(AtomicU64::new(0)), host: Arc::downgrade(&self.0) };
       let reg = SegReg { owner: owner.to_string(), specs: run.to_vec(), ch, rate, shm, editor, _hold: None };
       let msg = create_msg(id, &reg);
       self.0.segs.lock().unwrap().insert(id, reg);
-      if let Err(e) = self.0.send(&msg) {
+      // a host started now gets every segment there is, this one included: not twice
+      if let Err(e) = self.0.send_create(&msg) {
         log::warn!("plugin host: {e}");
         self.0.emit_all(owner, run, "error", json!(e));
       }
@@ -494,6 +513,31 @@ impl FxHost {
   /// opens the window of `owner`'s plugin in slot `slot`; a cue with nothing playing gets an
   /// editor instance made from `run` (its run of plugins), kept until `release`
   pub fn gui(&self, owner: &str, slot: &str, run: &[FxSpec]) -> Result<(), String> {
+    let (seg, sub) = self.instance(owner, slot, run)?;
+    self.0.send(&json!({"op": "gui", "seg": seg, "sub": sub}))
+  }
+
+  /// loads one of the plugin's own presets into `owner`'s plugin in slot `slot` (its state
+  /// comes back as an event and is kept in the show)
+  pub fn load_preset(&self, owner: &str, slot: &str, run: &[FxSpec], preset: &Value) -> Result<(), String> {
+    let (seg, sub) = self.instance(owner, slot, run)?;
+    self.0.send(&json!({"op": "loadPreset", "seg": seg, "sub": sub, "kind": preset["kind"], "location": preset["location"], "loadKey": preset["loadKey"]}))
+  }
+
+  /// the plugin's own presets (each library asked in a host process of its own)
+  pub fn plugin_presets(path: &str, plugin_id: &str) -> Result<Value, String> {
+    let exe = host_exe()?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--presets").arg(path).arg(plugin_id).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    no_window(&mut cmd);
+    let text = run_with_timeout(cmd, Duration::from_secs(60)).ok_or("the plugin crashed or hung while listing its presets")?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(v["presets"].clone())
+  }
+
+  /// the newest instance of `owner`'s plugin in slot `slot`; none (a cue not playing): an
+  /// editor instance made from `run`, kept until `release`
+  fn instance(&self, owner: &str, slot: &str, run: &[FxSpec]) -> Result<(u64, usize), String> {
     let found = {
       let segs = self.0.segs.lock().unwrap();
       // the newest segment of the owner that has the slot
@@ -511,7 +555,7 @@ impl FxHost {
         (id, k)
       }
     };
-    self.0.send(&json!({"op": "gui", "seg": seg, "sub": sub}))
+    Ok((seg, sub))
   }
 
   /// the editor instances of `owner` (its inspector closed)
@@ -696,6 +740,18 @@ impl Inner {
     }
   }
 
+  /// a segment's creation: sent, unless the host is started by it (it got them all then)
+  fn send_create(&self, msg: &Value) -> Result<(), String> {
+    {
+      let mut p = self.proc.lock().unwrap();
+      if p.is_none() {
+        *p = Some(self.spawn()?);
+        return Ok(());
+      }
+    }
+    self.send(msg)
+  }
+
   fn send(&self, msg: &Value) -> Result<(), String> {
     let mut p = self.proc.lock().unwrap();
     if p.is_none() {
@@ -817,6 +873,16 @@ impl Inner {
     if ev == "ready" {
       self.info.lock().unwrap().insert((seg, sub), v.clone());
     }
+    // the values the plugin reports keep its parameter list current (a reloaded page asks)
+    if ev == "param" {
+      if let (Some(id), Some(val)) = (v["id"].as_u64(), v["value"].as_f64()) {
+        if let Some(info) = self.info.lock().unwrap().get_mut(&(seg, sub)) {
+          if let Some(p) = info["params"].as_array_mut().and_then(|ps| ps.iter_mut().find(|p| p["id"].as_u64() == Some(id))) {
+            p["value"] = json!(val);
+          }
+        }
+      }
+    }
     self.emit(FxEvent { owner, slot, kind: ev.to_string(), data: v });
   }
 }
@@ -862,7 +928,7 @@ mod tests {
   fn a_segment_plays_the_host_output_or_dry_a_fixed_delay_behind() {
     let host = FxHost::new();
     let mem = SegMem::create(r"Local\CueRider-fx-test-seg", seg_bytes(1)).unwrap();
-    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, fixed: false, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, host: Weak::new() };
+    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, fixed: false, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, wet: Arc::new(AtomicU64::new(0)), host: Weak::new() };
     // no host: dry, delayed
     let mut out = Vec::new();
     for b in 0..4 {
@@ -897,7 +963,7 @@ mod tests {
   fn faded_plugin_values_go_through_the_shared_memory() {
     let host = FxHost::new();
     let mem = SegMem::create(r"Local\CueRider-fx-test-auto", seg_bytes(1)).unwrap();
-    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, fixed: false, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, host: Weak::new() };
+    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, fixed: false, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, wet: Arc::new(AtomicU64::new(0)), host: Weak::new() };
     seg.automate(1, 7, 0.25);
     seg.automate(1, 7, 0.5);
     seg.automate(0, 3, 1.0);
@@ -908,10 +974,156 @@ mod tests {
     assert_eq!(std::mem::size_of::<SegHeader>(), 808);
   }
 
+  /// Surge XT Effects, if installed (a third-party plugin): CLAP's standard folder
+  fn surge_fx() -> Option<String> {
+    let p = std::path::PathBuf::from(std::env::var_os("COMMONPROGRAMFILES")?).join(r"CLAP\Surge Synth Team\Surge XT Effects.clap");
+    p.exists().then(|| p.to_string_lossy().into_owned())
+  }
+
+  fn clap_spec(id: &str, path: &str, plugin: &str, state: Option<String>, params: &[(&str, f32)]) -> FxSpec {
+    FxSpec {
+      id: id.into(),
+      kind: super::super::FxKind::Clap,
+      bypass: false,
+      params: params.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+      clap: Some(super::super::ClapRef { path: path.into(), plugin_id: plugin.into(), name: String::new(), state }),
+    }
+  }
+
+  fn wait_for(events: &Arc<Mutex<Vec<FxEvent>>>, secs: u64, f: impl Fn(&FxEvent) -> bool) -> Option<FxEvent> {
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(secs) {
+      if let Some(e) = events.lock().unwrap().iter().find(|e| f(e)) {
+        return Some(e.clone());
+      }
+      std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+  }
+
+  /// a third-party plugin through the whole path: found by the scan, made in the host, its
+  /// parameters listed, sound through it, a value set, its state saved, and a new instance
+  /// made from that state having the value
+  #[test]
+  fn a_third_party_plugin_works_end_to_end() {
+    let _heavy = crate::audio::HEAVY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = surge_fx() else { return };
+    if HOST_EXE.is_empty() {
+      return;
+    }
+    const ID: &str = "org.surge-synth-team.surge-xt-fx";
+    let found = FxHost::scan(&[], true).unwrap();
+    assert!(found.as_array().unwrap().iter().any(|p| p["id"] == ID), "scan: {found}");
+
+    let host = FxHost::new();
+    let events = Arc::new(Mutex::new(Vec::<FxEvent>::new()));
+    let ev2 = events.clone();
+    host.set_emitter(Box::new(move |e| ev2.lock().unwrap().push(e)));
+    let mut seg = host.segment(&[clap_spec("s", &path, ID, None, &[])], 2, 48000, 480, "cue:surge").expect("segment");
+    let ready = wait_for(&events, 20, |e| e.kind == "ready").expect("the plugin did not start");
+    let params = ready.data["params"].as_array().cloned().unwrap_or_default();
+    assert!(!params.is_empty(), "no parameters");
+    assert!(seg.ready());
+    // sound goes through (blocks a device would ask for)
+    let mut energy = 0f32;
+    for b in 0..80 {
+      let mut buf: Vec<f32> = (0..480).flat_map(|i| { let v = 0.3 * ((b * 480 + i) as f32 * 0.05).sin(); [v, v] }).collect();
+      seg.process(&mut buf, 480, 2);
+      if b > 40 {
+        energy += buf.iter().map(|v| v * v).sum::<f32>();
+      }
+      std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(energy > 0.1, "silence out of the plugin: {energy}");
+    // a value set from CueRider (a parameter with a range), then its state saved
+    // its wet/dry mix (else a continuous, automatable one)
+    let p = params
+      .iter()
+      .find(|p| p["name"] == "Output Mix")
+      .or_else(|| params.iter().find(|p| p["max"].as_f64() > p["min"].as_f64() && p["flags"].as_u64().unwrap_or(0) & (1 | 4 | 8) == 0 && p["flags"].as_u64().unwrap_or(0) & 32 != 0))
+      .expect("a continuous parameter");
+    let (pid, min, max) = (p["id"].as_u64().unwrap(), p["min"].as_f64().unwrap(), p["max"].as_f64().unwrap());
+    let want = min + (max - min) * 0.73;
+    // states saved before (a plugin may mark itself changed when it starts) do not count
+    std::thread::sleep(Duration::from_millis(1200));
+    events.lock().unwrap().clear();
+    host.update("cue:surge", &[clap_spec("s", &path, ID, None, &[(&pid.to_string(), want as f32)])]);
+    // the value reaches the plugin with the next blocks; its state is saved a moment later
+    let t = std::time::Instant::now();
+    let mut state = None;
+    while t.elapsed() < Duration::from_secs(10) && state.is_none() {
+      let mut buf = vec![0f32; 960];
+      seg.process(&mut buf, 480, 2);
+      std::thread::sleep(Duration::from_millis(10));
+      state = events.lock().unwrap().iter().rev().find(|e| e.kind == "state").cloned();
+    }
+    // the running plugin has the value (asked for its parameters again)
+    let segid = seg.id;
+    events.lock().unwrap().clear();
+    host.0.send(&json!({"op": "info", "seg": segid, "sub": 0})).unwrap();
+    let now = wait_for(&events, 5, |e| e.kind == "ready").unwrap();
+    let v = now.data["params"].as_array().unwrap().iter().find(|x| x["id"].as_u64() == Some(pid)).unwrap()["value"].as_f64().unwrap();
+    assert!((v - want).abs() <= (max - min) * 0.01, "the value did not reach the plugin: {v}");
+    let state = state.expect("no state saved after a change");
+    let data = state.data["data"].as_str().unwrap().to_string();
+    assert!(!data.is_empty());
+    drop(seg);
+    // a new instance from that state has the value
+    events.lock().unwrap().clear();
+    let mut seg2 = host.segment(&[clap_spec("s2", &path, ID, Some(data), &[])], 2, 48000, 480, "cue:surge2").expect("segment");
+    wait_for(&events, 20, |e| e.kind == "ready" && e.owner == "cue:surge2").expect("the plugin did not start again");
+    // some plugins take a state in on their audio thread: a few blocks, then what it says
+    for _ in 0..30 {
+      let mut buf = vec![0f32; 960];
+      seg2.process(&mut buf, 480, 2);
+      std::thread::sleep(Duration::from_millis(10));
+    }
+    let got = host.info("cue:surge2").into_iter().next().map(|(_, v)| v).unwrap();
+    let got = got["params"].as_array().unwrap().iter().find(|x| x["id"].as_u64() == Some(pid)).unwrap()["value"].as_f64().unwrap();
+    assert!((got - want).abs() <= (max - min) * 0.01, "state did not keep the value: {got} vs {want}");
+  }
+
+  /// a plugin's own presets: listed (preset discovery), one loaded (preset-load), its new
+  /// state reported back
+  #[test]
+  fn a_plugins_own_presets_are_listed_and_loaded() {
+    let _heavy = crate::audio::HEAVY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = surge_fx() else { return };
+    let path = fx.replace("Surge XT Effects.clap", "Surge XT.clap");
+    if HOST_EXE.is_empty() || !std::path::Path::new(&path).exists() {
+      return;
+    }
+    const ID: &str = "org.surge-synth-team.surge-xt";
+    let presets = FxHost::plugin_presets(&path, ID).unwrap();
+    let list = presets.as_array().unwrap();
+    assert!(list.len() > 10, "{} presets", list.len());
+    let host = FxHost::new();
+    let events = Arc::new(Mutex::new(Vec::<FxEvent>::new()));
+    let ev2 = events.clone();
+    host.set_emitter(Box::new(move |e| ev2.lock().unwrap().push(e)));
+    let run = [clap_spec("s", &path, ID, None, &[])];
+    let mut seg = host.segment(&run, 2, 48000, 480, "cue:presets").expect("segment");
+    wait_for(&events, 20, |e| e.kind == "ready").expect("the plugin did not start");
+    std::thread::sleep(Duration::from_millis(1200));
+    events.lock().unwrap().clear();
+    host.load_preset("cue:presets", "s", &run, &list[3]).unwrap();
+    let t = std::time::Instant::now();
+    let mut state = None;
+    while t.elapsed() < Duration::from_secs(10) && state.is_none() {
+      let mut buf = vec![0f32; 960];
+      seg.process(&mut buf, 480, 2);
+      std::thread::sleep(Duration::from_millis(10));
+      state = events.lock().unwrap().iter().find(|e| e.kind == "state").cloned();
+    }
+    assert!(state.is_some(), "no state after loading a preset: {:?}", events.lock().unwrap().iter().map(|e| (&e.kind, &e.data["msg"])).collect::<Vec<_>>());
+    assert!(!events.lock().unwrap().iter().any(|e| e.kind == "error"));
+  }
+
   /// the real host with a real CLAP plugin (CueRider Send, built next to the app: it
   /// passes its track through): the sound comes back through the host, delayed
   #[test]
   fn a_clap_plugin_runs_in_the_host() {
+    let _heavy = crate::audio::HEAVY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     if HOST_EXE.is_empty() {
       return;
     }

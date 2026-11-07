@@ -12,6 +12,8 @@ import DevicePicker from './DevicePicker.vue'
 import Modal from './dialogs/Modal.vue'
 import EffectsChain from './EffectsChain.vue'
 import { fx, scanPlugins, setExtraPaths } from '../engine/effects'
+import { exportPresets, importPresets } from '../engine/fxPresets'
+import { openTextFile, saveTextFile } from '../platform'
 import BusSelect from './BusSelect.vue'
 import { oscStatus } from '../engine/oscControl'
 import { midiState, learnMidi, applyLearned, cancelLearn, describeMidi, getMidiAccess, sendMidiBytes } from '../engine/midi'
@@ -56,6 +58,20 @@ const supportsSink = audioEngine().supportsDeviceSelection
 const native = nativeAudio()
 /** desktop app: buses play through the native engine (browser: the web pickers) */
 const nativeOn = computed(() => native.available)
+// effect presets of this computer, to and from a file
+const PRESET_FILTER = { name: 'CueRider presets', extensions: ['cuerider-presets', 'json'] }
+const presetNote = ref('')
+async function exportFxPresets() {
+  presetNote.value = (await saveTextFile(exportPresets(), 'effects.cuerider-presets', 'cuerider-presets')) ? t('fx.presetsExported') : ''
+}
+async function importFxPresets() {
+  try {
+    const text = await openTextFile(PRESET_FILTER)
+    if (text) presetNote.value = t('fx.presetsImported', { n: importPresets(text) })
+  } catch (e) {
+    presetNote.value = String((e as Error)?.message ?? e)
+  }
+}
 /** the effects dialog of a bus or an input */
 const fxDialog = ref<{ owner: string; target: { effects?: FxSlot[] }; title: string } | null>(null)
 if (native.available && !fx.scanned) void scanPlugins()
@@ -597,6 +613,12 @@ function onToggle(sec: Section, e: Event) {
             <input class="paths" :value="fx.extraPaths.join('; ')" :placeholder="t('fx.extraPathsPh')" @change="setExtraPaths(($event.target as HTMLInputElement).value.split(';').map((x) => x.trim()))" />
           </div>
           <p v-for="e in fx.scanErrors" :key="e.path" class="warn small mono">{{ e.path }}: {{ e.error }}</p>
+          <div class="row">
+            <span class="small">{{ t('fx.presetsTitle') }}:</span>
+            <button type="button" class="small-btn" @click="exportFxPresets">{{ t('fx.presetsExport') }}</button>
+            <button type="button" class="small-btn" @click="importFxPresets">{{ t('fx.presetsImport') }}</button>
+            <span v-if="presetNote" class="small muted">{{ presetNote }}</span>
+          </div>
           <p class="muted small">{{ t('fx.clapHint') }}</p>
         </div>
         <div v-if="nativeOn && deviceRows.length" class="devices">

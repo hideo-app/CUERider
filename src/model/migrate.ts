@@ -7,6 +7,7 @@ import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type 
 import { straightRoutes } from './matrix'
 import { fixEffects } from './effects'
 import { cleanGeometry } from './geometry'
+import { cleanPresets } from '../engine/fxPresets'
 import { uid } from '../utils/format'
 
 type Raw = Record<string, unknown>
@@ -198,6 +199,9 @@ function fixBuses(settings: ShowSettings, raw: Raw, lists: CueList[]) {
     else delete b.effects
   }
   settings.buses = buses
+  const presets = cleanPresets(raw.fxPresets)
+  if (Object.keys(presets).length) settings.fxPresets = presets
+  else delete settings.fxPresets
   fixPatches(settings, raw)
   fixInputs(settings, raw, lists)
 

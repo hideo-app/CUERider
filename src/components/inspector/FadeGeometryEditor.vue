@@ -46,7 +46,7 @@ defineExpose({ setFromTarget })
       <input type="range" min="-360" max="360" step="0.5" v-model.number="cue.geometry.rotation.value" :disabled="!cue.geometry.rotation.enabled" />
       <span class="val">{{ cue.geometry.rotation.value }}°</span>
     </div>
-    <template v-if="target.type === 'video'">
+    <template v-if="target.type === 'video' || target.type === 'text'">
       <label class="check"><input type="checkbox" v-model="cue.geometry.crop.enabled" /> {{ t('geo.crop') }}</label>
       <div class="crop">
         <span v-for="side in ['l', 'r', 't', 'b'] as const" :key="side" class="side">

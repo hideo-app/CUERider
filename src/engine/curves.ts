@@ -27,20 +27,6 @@ export function shape(kind: FadeCurveKind, t: number, rising: boolean, intensity
   }
 }
 
-let linearOk: boolean | null = null
-
-/**
- * a Fade cue's curve as a CSS easing (picture fades on the web outputs): sampled with
- * `linear()` where the browser has it, else the closest built-in one
- */
-export function cssEasing(kind: FadeCurveKind | undefined, intensity = 0.5, rising = true): string {
-  if (!kind || kind === 'linear') return 'linear'
-  if (linearOk === null) linearOk = typeof CSS !== 'undefined' && !!CSS.supports?.('transition-timing-function', 'linear(0, 1)')
-  if (!linearOk) return kind === 'scurve' ? 'ease-in-out' : rising ? 'ease-out' : 'ease-in'
-  const pts = Array.from({ length: 21 }, (_, i) => shape(kind, i / 20, rising, intensity).toFixed(4))
-  return `linear(${pts.join(', ')})`
-}
-
 /**
  * Gain curve. S-curves interpolate in dB (natural to the ear), linear and parametric
  * work on linear gain (equal-gain / equal-power).

@@ -62,6 +62,16 @@ pub struct Library {
   entry: *const clap_plugin_entry,
 }
 
+impl Library {
+  /// another factory of the library (preset discovery)
+  pub fn get_factory(&self, id: &CStr) -> Option<*const c_void> {
+    unsafe {
+      let f = (*self.entry).get_factory?(id.as_ptr());
+      if f.is_null() { None } else { Some(f) }
+    }
+  }
+}
+
 impl Drop for Library {
   fn drop(&mut self) {
     unsafe {
@@ -197,6 +207,8 @@ unsafe extern "C" fn get_extension(_host: *const clap_host, id: *const c_char) -
     &HOST_TIMER as *const _ as *const c_void
   } else if id == CLAP_EXT_AUDIO_PORTS {
     &HOST_PORTS as *const _ as *const c_void
+  } else if id == clap_sys::ext::preset_load::CLAP_EXT_PRESET_LOAD || id == clap_sys::ext::preset_load::CLAP_EXT_PRESET_LOAD_COMPAT {
+    &HOST_PRESET_LOAD as *const _ as *const c_void
   } else {
     std::ptr::null()
   }
@@ -250,6 +262,17 @@ unsafe extern "C" fn ports_supported(_host: *const clap_host, _flag: u32) -> boo
 }
 unsafe extern "C" fn ports_rescan(_host: *const clap_host, _flags: u32) {}
 static HOST_PORTS: clap_host_audio_ports = clap_host_audio_ports { is_rescan_flag_supported: Some(ports_supported), rescan: Some(ports_rescan) };
+
+unsafe extern "C" fn preset_error(_host: *const clap_host, _kind: u32, _loc: *const c_char, _key: *const c_char, _err: i32, msg: *const c_char) {
+  crate::out(json!({"ev": "log", "severity": 2, "msg": format!("preset: {}", cstr(msg))}));
+}
+unsafe extern "C" fn preset_loaded(host: *const clap_host, _kind: u32, _loc: *const c_char, _key: *const c_char) {
+  // its new values: saved, and shown again
+  ctx(host).dirty.store(true, Ordering::Release);
+  ctx(host).rescan.store(true, Ordering::Release);
+  wake_main(WM_FLAGS);
+}
+static HOST_PRESET_LOAD: clap_sys::ext::preset_load::clap_host_preset_load = clap_sys::ext::preset_load::clap_host_preset_load { on_error: Some(preset_error), loaded: Some(preset_loaded) };
 
 unsafe extern "C" fn gui_hints_changed(_host: *const clap_host) {}
 unsafe extern "C" fn gui_request_resize(host: *const clap_host, w: u32, h: u32) -> bool {
@@ -642,7 +665,8 @@ impl Plug {
         return;
       }
       if run == RUN_ACTIVE {
-        if !(*self.plugin).start_processing.is_none_or(|s| s(self.plugin)) {
+        let ok = (*self.plugin).start_processing.is_none_or(|s| s(self.plugin));
+        if !ok {
           return;
         }
         self.run.store(RUN_PROCESSING, Ordering::Release);

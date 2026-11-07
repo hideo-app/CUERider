@@ -474,7 +474,9 @@ impl Voice {
     }
     self.fx = Some(fx);
     self.ahead_src = self.consumed;
-    self.tail_left = lat - left;
+    // the chain holds `lat` frames whatever was read ahead (a late start reads less): all
+    // of them come out at the end
+    self.tail_left = lat;
     self.prime = PRIME_FED;
     false
   }
@@ -1090,6 +1092,39 @@ mod tests {
     assert!(with_fx[n..].iter().all(|f| *f == 0));
     // the position is the one heard (not the frames read ahead)
     assert!(elapsed <= 0.5 + 1e-6, "{elapsed}");
+  }
+
+  /// a cue with a plugin in the host process (CueRider Send passes its sound on): read ahead
+  /// by the host's delay, it plays on time, sample for sample
+  #[test]
+  fn a_plugin_in_the_host_stays_on_time() {
+    let _heavy = crate::audio::HEAVY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/daw-plugin/release/cuerider_clap.dll");
+    if !dll.exists() || !crate::audio::fx::ext::host_included() {
+      return;
+    }
+    let p = write_ramp(48000, 24000);
+    let (plain, _) = frames_played(&p, None);
+    let host = crate::audio::fx::ext::FxHost::new();
+    let spec: Vec<crate::audio::fx::FxSpec> = vec![serde_json::from_value(serde_json::json!({
+      "id": "s", "kind": "clap", "clap": { "path": dll.to_string_lossy(), "pluginId": "org.cuerider.send" }
+    }))
+    .unwrap()];
+    let chain = Box::new(Chain::build(&spec, 1, 48000, 480, Some(&host), "cue:t"));
+    let t = std::time::Instant::now();
+    while !chain.ready() && t.elapsed() < Duration::from_secs(10) {
+      std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(chain.ready());
+    assert!(chain.latency() >= 480);
+    let wet = chain.wet_counters();
+    let (with_fx, _) = frames_played(&p, Some(chain));
+    let n = plain.iter().rposition(|f| *f != 0).unwrap() + 1;
+    assert_eq!(&with_fx[..n], &plain[..n]);
+    // and it came through the plugin (not the dry fallback): the test plays ten times
+    // faster than real time, so under load the host may not keep up all the way
+    let w = wet[0].load(std::sync::atomic::Ordering::Relaxed) as usize;
+    assert!(w * 3 > n, "{w} of {n} frames through the plugin");
   }
 
   #[test]

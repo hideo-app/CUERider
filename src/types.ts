@@ -442,7 +442,7 @@ export interface TextCue extends CueBase {
   fadeOut: number
   target: VideoTarget
   opacity: number
-  /** position, scale, rotation, layer on the output (crop does not apply) */
+  /** position, scale, rotation, crop, layer on the output */
   geometry?: Geometry
 }
 
@@ -717,6 +717,8 @@ export interface AuditionSettings {
 export interface ShowSettings {
   /** buses on one device wait for the slowest one's effects (default on) */
   alignBuses?: boolean
+  /** effect presets saved in the show (by effect kind / plugin id) */
+  fxPresets?: Record<string, import('./model/effects').FxPreset[]>
   /** audio patches, in order (at least one) */
   patches: AudioPatch[]
   /** audio inputs, in order */

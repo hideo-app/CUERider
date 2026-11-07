@@ -49,9 +49,9 @@ export interface FxEvent {
 
 /** CLAP param flag: stepped (integers) */
 export const CLAP_PARAM_IS_STEPPED = 1
-/** CLAP param flags: hidden, read-only */
-const CLAP_PARAM_HIDDEN = 1 << 4
-const CLAP_PARAM_READONLY = 1 << 5
+/** CLAP param flags: hidden, read-only (clap/ext/params.h) */
+const CLAP_PARAM_HIDDEN = 1 << 2
+const CLAP_PARAM_READONLY = 1 << 3
 
 export function visibleParams(info: ClapInfo | undefined): ClapParamInfo[] {
   return (info?.params ?? []).filter((p) => !(p.flags & (CLAP_PARAM_HIDDEN | CLAP_PARAM_READONLY)))
@@ -166,13 +166,50 @@ export function fxMeters(owners: string[]): Promise<Record<string, FxMeter>> {
 export async function fxGui(owner: string, slotId: string, chain: FxSlot[]): Promise<void> {
   await listenFx()
   // the consecutive CLAP slots around this one: the run the engine would make
+  const run = runAround(chain, slotId)
+  if (!run.length) return
+  await tauriInvoke('fx_gui', { owner, slot: slotId, run })
+}
+
+/** one of a plugin's own presets (CLAP preset discovery) */
+export interface PluginPreset {
+  name: string
+  kind: number
+  location: string | null
+  loadKey: string | null
+  factory: boolean
+}
+
+const pluginPresetCache = reactive<Record<string, PluginPreset[] | 'loading'>>({})
+
+/** a plugin's own presets (asked once per plugin) */
+export function pluginPresets(path: string, pluginId: string): PluginPreset[] {
+  const k = `${path}|${pluginId}`
+  const v = pluginPresetCache[k]
+  if (v === undefined && isTauri) {
+    pluginPresetCache[k] = 'loading'
+    void tauriInvoke<PluginPreset[]>('fx_plugin_presets', { path, pluginId })
+      .then((list) => (pluginPresetCache[k] = list ?? []))
+      .catch(() => (pluginPresetCache[k] = []))
+  }
+  return Array.isArray(v) ? v : []
+}
+
+/** the run of CLAP slots around `slotId` (what the engine makes as one instance group) */
+function runAround(chain: FxSlot[], slotId: string): FxSlot[] {
   const i = chain.findIndex((s) => s.id === slotId)
-  if (i < 0) return
+  if (i < 0) return []
   let a = i
   let b = i
   while (a > 0 && chain[a - 1].kind === 'clap') a--
   while (b + 1 < chain.length && chain[b + 1].kind === 'clap') b++
-  await tauriInvoke('fx_gui', { owner, slot: slotId, run: chain.slice(a, b + 1) })
+  return chain.slice(a, b + 1)
+}
+
+/** loads one of the plugin's own presets (its state comes back to the show) */
+export async function fxLoadPluginPreset(owner: string, slotId: string, chain: FxSlot[], preset: PluginPreset): Promise<void> {
+  await listenFx()
+  await tauriInvoke('fx_load_preset', { owner, slot: slotId, run: runAround(chain, slotId), preset })
 }
 
 /** the plugins an editor started for `owner` are not needed now */

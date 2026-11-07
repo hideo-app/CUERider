@@ -552,4 +552,90 @@ mod tests {
     super::compile("vs", "vs_4_0").expect("vertex shader");
     super::compile("ps", "ps_4_0").expect("pixel shader");
   }
+
+  use super::{Gpu, Rect, Source};
+  use crate::video::geometry::{place, Crop, GeoRamps, Geometry};
+
+  const W: u32 = 160;
+  const H: u32 = 90;
+
+  /// draws a full-canvas picture placed by `g`, returns the BGRA pixels
+  fn render(g: Geometry, src: impl Fn(&Gpu) -> (Source<'static>, [f32; 4])) -> Vec<u8> {
+    let gpu = Gpu::offscreen(W, H).expect("Direct3D 11 device");
+    gpu.begin([0.0, 0.0, 0.0, 1.0]);
+    let (s, uv) = src(&gpu);
+    let now = GeoRamps::new(g, false).at(std::time::Instant::now());
+    let (rect, uv, rot, pivot) = place(Rect { x: 0.0, y: 0.0, w: W as f32, h: H as f32 }, uv, &now, W as f32, H as f32);
+    gpu.draw_turned(s, rect, uv, 1.0, rot, pivot);
+    let mut out = Vec::new();
+    assert!(gpu.read(&mut out));
+    out
+  }
+
+  /// red at a pixel (BGRA)
+  fn red(px: &[u8], x: u32, y: u32) -> bool {
+    let i = ((y * W + x) * 4) as usize;
+    px[i + 2] > 200 && px[i + 1] < 50
+  }
+
+  fn red_source(_: &Gpu) -> (Source<'static>, [f32; 4]) {
+    (Source::Color([1.0, 0.0, 0.0, 1.0]), [0.0, 0.0, 1.0, 1.0])
+  }
+
+  #[test]
+  fn a_picture_lands_where_its_geometry_says() {
+    // half size, a quarter right and down: the bottom-right quarter
+    let px = render(Geometry { x: 25.0, y: 25.0, scale: 0.5, ..Default::default() }, red_source);
+    assert!(red(&px, 120, 67) && red(&px, 82, 47) && red(&px, 158, 88));
+    assert!(!red(&px, 40, 22) && !red(&px, 120, 22) && !red(&px, 40, 67) && !red(&px, 78, 44));
+  }
+
+  #[test]
+  fn a_picture_turns_around_its_centre() {
+    // a thin wide bar turned 90°: it stands upright through the centre
+    let px = render(Geometry { scale: 1.0, scale_y: Some(0.1), rotation: 90.0, ..Default::default() }, red_source);
+    assert!(red(&px, 80, 10) && red(&px, 80, 80) && red(&px, 80, 45));
+    assert!(!red(&px, 20, 45) && !red(&px, 140, 45));
+  }
+
+  /// a real video frame (NV12): crop takes its texture coordinates, the left half black
+  /// cut away leaves only white
+  #[test]
+  fn crop_of_a_video_frame_takes_its_texture_part() {
+    let gpu = Gpu::offscreen(W, H).expect("Direct3D 11 device");
+    let (fw, fh) = (64usize, 32usize);
+    let mut tex = gpu.video_texture(fw as u32, fh as u32).unwrap();
+    let mut data = vec![128u8; fw * fh + fw * fh / 2];
+    for y in 0..fh {
+      for x in 0..fw {
+        data[y * fw + x] = if x < fw / 2 { 0 } else { 255 };
+      }
+    }
+    gpu.upload(&mut tex, &data, true, true);
+    let draw = |crop: f64| {
+      gpu.begin([0.0, 0.0, 1.0, 1.0]);
+      let now = GeoRamps::new(Geometry { crop: Crop { l: crop, ..Default::default() }, ..Default::default() }, false).at(std::time::Instant::now());
+      let (rect, uv, rot, pivot) = place(Rect { x: 0.0, y: 0.0, w: W as f32, h: H as f32 }, [0.0, 0.0, 1.0, 1.0], &now, W as f32, H as f32);
+      gpu.draw_turned(Source::Video(&tex), rect, uv, 1.0, rot, pivot);
+      let mut out = Vec::new();
+      assert!(gpu.read(&mut out));
+      out
+    };
+    let px = |out: &Vec<u8>, x: u32| out[((45 * W + x) * 4) as usize..((45 * W + x) * 4 + 3) as usize].to_vec();
+    // uncut: black left, white right
+    let full = draw(0.0);
+    assert!(px(&full, 20).iter().all(|v| *v < 30) && px(&full, 140).iter().all(|v| *v > 220));
+    // left half cut: blue background left, the white right half where it was
+    let cut = draw(50.0);
+    assert_eq!(px(&cut, 20)[0], 255, "{:?}", px(&cut, 20));
+    assert!(px(&cut, 20)[2] < 30);
+    assert!(px(&cut, 140).iter().all(|v| *v > 220), "{:?}", px(&cut, 140));
+  }
+
+  #[test]
+  fn crop_cuts_the_picture_not_moves_it() {
+    let px = render(Geometry { crop: Crop { l: 50.0, r: 0.0, t: 0.0, b: 25.0 }, ..Default::default() }, red_source);
+    assert!(red(&px, 120, 30) && red(&px, 82, 60));
+    assert!(!red(&px, 40, 30) && !red(&px, 120, 80));
+  }
 }

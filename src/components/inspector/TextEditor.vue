@@ -95,7 +95,7 @@ const previewStyle = computed(() => {
         <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
       </select>
       <label>{{ t('geo.title') }}</label>
-      <GeometryEditor :target="cue" @change="transport.cueGeometryChanged(cue)" />
+      <GeometryEditor :target="cue" crop @change="transport.cueGeometryChanged(cue)" />
     </div>
   </div>
 </template>

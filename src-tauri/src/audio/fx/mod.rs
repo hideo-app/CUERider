@@ -321,6 +321,12 @@ impl Chain {
     self.slots.iter().filter_map(|s| if let Fx::Ext(seg) = &s.fx { Some(seg.delay()) } else { None }).filter(|d| *d > 0).min().unwrap_or(usize::MAX)
   }
 
+  /// frames each plugin run played from its host (tests: not the dry fallback)
+  #[cfg(test)]
+  pub fn wet_counters(&self) -> Vec<Arc<std::sync::atomic::AtomicU64>> {
+    self.slots.iter().filter_map(|s| if let Fx::Ext(seg) = &s.fx { Some(seg.wet.clone()) } else { None }).collect()
+  }
+
   /// the plugins' host has processed everything given to it
   pub fn caught_up(&self) -> bool {
     self.slots.iter().all(|s| if let Fx::Ext(seg) = &s.fx { seg.caught_up() } else { true })

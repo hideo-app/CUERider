@@ -14,6 +14,7 @@
 #![cfg_attr(not(test), windows_subsystem = "console")]
 
 mod plugin;
+mod presets;
 mod shm;
 
 use std::collections::{HashMap, VecDeque};
@@ -91,6 +92,16 @@ fn main() {
     let v = match plugin::load_library(&path) {
       Ok(lib) => json!({"plugins": plugin::describe(&lib), "error": ""}),
       Err(e) => json!({"plugins": [], "error": e}),
+    };
+    println!("{v}");
+    return;
+  }
+  if let Some(i) = args.iter().position(|a| a == "--presets") {
+    let path = args.get(i + 1).cloned().unwrap_or_default();
+    let id = args.get(i + 2).cloned().unwrap_or_default();
+    let v = match plugin::load_library(&path) {
+      Ok(lib) => presets::list(&lib, &id),
+      Err(e) => json!({"presets": [], "error": e}),
     };
     println!("{v}");
     return;
@@ -206,11 +217,23 @@ fn run_segment(s: &Seg, work: &mut Work) {
   }
   let w = h.in_written.load(Ordering::Acquire);
   let mut d = h.out_written.load(Ordering::Relaxed);
-  // far behind (we were stopped, or CueRider started over): from close to now
-  if w < d || w - d > cap / 2 {
-    d = w.saturating_sub(MAX_BLOCK as u64);
-  }
   let (inr, outr) = (s.map.input(), s.map.output());
+  if w < d {
+    d = w;
+  }
+  // far behind (we were held up): from close to now. What is skipped plays dry: CueRider
+  // takes everything below `out_written` as done
+  if w - d > cap / 2 {
+    let to = w.saturating_sub(MAX_BLOCK as u64);
+    for pos in d..to {
+      let at = (pos % cap) as usize * s.map.ch;
+      for c in 0..s.map.ch {
+        unsafe { *outr.add(at + c) = *inr.add(at + c) };
+      }
+    }
+    d = to;
+    h.out_written.store(d, Ordering::Release);
+  }
   while d < w {
     let n = ((w - d) as usize).min(MAX_BLOCK);
     for f in 0..n {
@@ -274,6 +297,20 @@ fn commands() {
         }
       }
       "gui" => open_gui(seg, sub),
+      // its parameters and values again (a page that reloaded, a check)
+      "info" => with_plug(seg, sub, |p| ready(seg, sub, p)),
+      "loadPreset" => {
+        let kind = v["kind"].as_u64().unwrap_or(0) as u32;
+        let (loc, key) = (v["location"].as_str().map(str::to_string), v["loadKey"].as_str().map(str::to_string));
+        with_plug(seg, sub, |p| {
+          if unsafe { presets::load(p.plugin, kind, loc.as_deref(), key.as_deref()) } {
+            ready(seg, sub, p);
+          } else {
+            out(json!({"ev": "error", "seg": seg, "sub": sub, "msg": "the plugin did not load the preset"}));
+          }
+        });
+        mark(seg, sub);
+      }
       _ => {}
     }
   }
@@ -300,6 +337,10 @@ fn ready(seg: u64, sub: usize, p: &Plug) {
 }
 
 fn create(seg: u64, v: &Value) {
+  // already there (sent twice): the one running stays
+  if seg_of(seg).is_some() {
+    return;
+  }
   let map = match SegMap::open(v["shm"].as_str().unwrap_or("")) {
     Ok(m) => m,
     Err(e) => {

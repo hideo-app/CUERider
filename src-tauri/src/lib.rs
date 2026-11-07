@@ -166,6 +166,8 @@ pub fn run() {
       audio::audio_fx_meters,
       audio::fx_scan,
       audio::fx_gui,
+      audio::fx_plugin_presets,
+      audio::fx_load_preset,
       audio::fx_release,
       audio::fx_info,
       audio::fx_host_included,

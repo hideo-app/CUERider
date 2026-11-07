@@ -1913,6 +1913,18 @@ pub fn fx_gui(owner: String, slot: String, run: Vec<FxSpec>, engine: EngineState
   engine.fx_host.gui(&owner, &slot, &run)
 }
 
+/// the plugin's own presets (CLAP preset discovery)
+#[tauri::command]
+pub async fn fx_plugin_presets(path: String, plugin_id: String) -> Result<serde_json::Value, String> {
+  tauri::async_runtime::spawn_blocking(move || FxHost::plugin_presets(&path, &plugin_id)).await.map_err(|e| e.to_string())?
+}
+
+/// loads one of the plugin's own presets into `owner`'s slot `slot`
+#[tauri::command]
+pub fn fx_load_preset(owner: String, slot: String, run: Vec<FxSpec>, preset: serde_json::Value, engine: EngineState<'_>) -> Result<(), String> {
+  engine.fx_host.load_preset(&owner, &slot, &run, &preset)
+}
+
 /// the plugins an editor opened for `owner` are not needed any more
 #[tauri::command]
 pub fn fx_release(owner: String, engine: EngineState<'_>) {
@@ -1936,6 +1948,10 @@ pub fn fx_host_included() -> bool {
 pub fn audio_volume(bus: String, db: f32, engine: EngineState<'_>) -> Result<(), String> {
   engine.volume(&bus, db)
 }
+
+/// tests that load the machine (plugins, real-time timing) run one at a time
+#[cfg(test)]
+pub(crate) static HEAVY_TESTS: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -2004,6 +2020,7 @@ mod tests {
   /// a bus on a virtual device (OBS source, web output) is mixed by its own clock into the sink
   #[test]
   fn plays_into_a_virtual_device() {
+    let _heavy = crate::audio::HEAVY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let path = source::tests::write_wav(48000, 0.5);
     let got = test_sink("test:sink");
     let engine = AudioEngine::start_with(Box::new(|_| {}));

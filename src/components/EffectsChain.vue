@@ -6,11 +6,12 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { AppWindow, ChevronRight, GripVertical, Power, Search, Trash2 } from 'lucide-vue-next'
 import type { FxKind, FxSlot } from '../types'
 import { FX_PARAMS, MAX_FX, formatFx, fxValue, newFxSlot, type FxParamDef } from '../model/effects'
-import { fx, fxGui, fxMeters, fxRefreshInfo, fxRelease, scanPlugins, visibleParams, CLAP_PARAM_IS_STEPPED, type ClapParamInfo } from '../engine/effects'
+import { fx, fxGui, fxLoadPluginPreset, fxMeters, fxRefreshInfo, fxRelease, pluginPresets, scanPlugins, visibleParams, CLAP_PARAM_IS_STEPPED, type ClapParamInfo } from '../engine/effects'
 import { nativeAudio } from '../engine/nativeAudio'
 import { t, type MessageKey } from '../i18n'
 import EqEditor from './EqEditor.vue'
-import { applyPreset, deletePreset, presetsFor, savePreset } from '../engine/fxPresets'
+import { applyPreset, deletePreset, presetsFor, savePreset, type PresetMap } from '../engine/fxPresets'
+import { useShowStore } from '../stores/show'
 import { useTransportStore } from '../stores/transport'
 
 const props = defineProps<{
@@ -22,6 +23,7 @@ const emit = defineEmits<{ change: [] }>()
 
 const native = nativeAudio()
 const transport = useTransportStore()
+const show = useShowStore()
 const list = computed(() => props.target.effects ?? [])
 const expanded = reactive(new Set<string>())
 const BUILTIN: Exclude<FxKind, 'clap'>[] = ['eq', 'comp', 'limiter', 'gate', 'delay']
@@ -91,27 +93,47 @@ function drop(i: number) {
 
 // ---------- presets (this computer)
 const presetName = reactive<Record<string, string>>({})
+/** save into the show (it travels with it) rather than on this computer */
+const presetInShow = reactive<Record<string, boolean>>({})
+/** the show's presets (made when the first one is saved) */
+function showPresets(make = false): PresetMap | undefined {
+  const st = show.show.settings
+  if (!st.fxPresets && make) st.fxPresets = {}
+  return st.fxPresets
+}
 function loadPreset(s: FxSlot, sel: HTMLSelectElement) {
-  const p = presetsFor(s)[Number(sel.value)]
+  const v = sel.value
   sel.value = ''
-  if (!p) return
-  applyPreset(s, p)
-  if (!p.factory) presetName[s.id] = p.name
+  // one of the plugin's own
+  if (v.startsWith('p:') && s.clap) {
+    const p = pluginPresets(s.clap.path, s.clap.pluginId)[Number(v.slice(2))]
+    if (p) void fxLoadPluginPreset(props.owner, s.id, list.value, p).catch((e) => (guiError.value = String((e as Error)?.message ?? e)))
+    return
+  }
+  const e = presetsFor(s, showPresets())[Number(v)]
+  if (!e) return
+  applyPreset(s, e.p)
+  if (e.where !== 'factory') {
+    presetName[s.id] = e.p.name
+    presetInShow[s.id] = e.where === 'show'
+  }
   changed()
 }
 function keepPreset(s: FxSlot) {
   const n = presetName[s.id]?.trim()
-  if (n) savePreset(s, n)
+  if (n) savePreset(s, n, presetInShow[s.id] ? showPresets(true) : undefined)
 }
-/** the name typed is one of the presets saved here */
+/** the name typed is one of the presets saved where the switch says */
 function ownPreset(s: FxSlot): boolean {
   const n = presetName[s.id]?.trim()
-  return !!n && presetsFor(s).some((p) => !p.factory && p.name === n)
+  const where = presetInShow[s.id] ? 'show' : 'local'
+  return !!n && presetsFor(s, showPresets()).some((e) => e.where === where && e.p.name === n)
 }
 function dropPreset(s: FxSlot) {
-  deletePreset(s, presetName[s.id] ?? '')
+  deletePreset(s, presetName[s.id] ?? '', presetInShow[s.id] ? 'show' : 'local', showPresets())
   presetName[s.id] = ''
 }
+const placeLabel = (w: string) => (w === 'factory' ? t('fx.presetFactory') : w === 'show' ? t('fx.presetShow') : t('fx.presetLocal'))
 
 // ---------- built-in parameters
 function setParam(s: FxSlot, key: string, v: number) {
@@ -236,9 +258,13 @@ onBeforeUnmount(() => {
           <div class="presets">
             <select :aria-label="t('fx.presets')" @change="loadPreset(s, ($event.target as HTMLSelectElement))">
               <option value="">{{ t('fx.presets') }}</option>
-              <option v-for="(p, pi) in presetsFor(s)" :key="pi" :value="pi">{{ p.factory ? t(p.name as MessageKey) : p.name }}</option>
+              <option v-for="(e, pi) in presetsFor(s, showPresets())" :key="pi" :value="pi">{{ e.where === 'factory' ? t(e.p.name as MessageKey) : e.p.name }} · {{ placeLabel(e.where) }}</option>
+              <optgroup v-if="s.clap && pluginPresets(s.clap.path, s.clap.pluginId).length" :label="t('fx.presetPlugin')">
+                <option v-for="(p, pi) in pluginPresets(s.clap.path, s.clap.pluginId)" :key="'p' + pi" :value="'p:' + pi">{{ p.name }}</option>
+              </optgroup>
             </select>
             <input v-model="presetName[s.id]" :placeholder="t('fx.presetName')" @keydown.enter="keepPreset(s)" />
+            <label class="check small" :title="t('fx.presetInShowHint')"><input type="checkbox" v-model="presetInShow[s.id]" /> {{ t('fx.presetInShow') }}</label>
             <button type="button" class="small-btn" :disabled="!presetName[s.id]?.trim()" @click="keepPreset(s)">{{ t('fx.presetSave') }}</button>
             <button v-if="ownPreset(s)" type="button" class="small-btn" @click="dropPreset(s)">{{ t('fx.presetDelete') }}</button>
           </div>
