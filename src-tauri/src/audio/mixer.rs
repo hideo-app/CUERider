@@ -93,7 +93,28 @@ pub enum Cmd {
   FxParam { id: u32, slot: u16, param: u32, value: f32 },
   /// new effects for a voice (`BUS_ID`: for the bus); None = none
   FxChain { id: u32, chain: Option<Box<Chain>> },
+  /// a Fade cue on effect parameters of a voice (`BUS_ID`: of the bus)
+  FxFade { id: u32, fades: Box<[FxFadeRt]> },
+  /// delay the bus by `frames` (latency alignment with the other buses of its device);
+  /// `line`: the delay memory, made off the audio thread
+  Align { frames: u32, line: Option<Box<[f32]>> },
 }
+
+/// one parameter of a Fade cue on effects, as the mixer takes it
+#[derive(Clone, Copy, Debug)]
+pub struct FxFadeRt {
+  pub slot: u16,
+  pub param: u32,
+  /// NaN = from where it is
+  pub from: f32,
+  pub to: f32,
+  pub frames: u64,
+  pub curve: Curve,
+  pub intensity: f32,
+}
+
+/// frames a bus can be delayed by to line up with the others
+pub const ALIGN_MAX: usize = 8192;
 
 /// what the audio thread hands back to be freed elsewhere (only ever dropped)
 #[allow(dead_code)]
@@ -103,6 +124,8 @@ pub enum Trash {
   Matrix(Box<Mat>),
   Routing(Box<Routing>),
   Chain(Box<Chain>),
+  FxFades(Box<[FxFadeRt]>),
+  Line(Box<[f32]>),
 }
 
 pub struct Voice {
@@ -148,7 +171,18 @@ pub struct Voice {
   hist: [[f32; MAXC]; 4],
   /// its effects (on the stream's channels, before the fader)
   fx: Option<Box<Chain>>,
+  /// look-ahead for effects that delay the sound (a file is read ahead by their latency, so
+  /// what is heard stays on time): NONE → FED (waiting for the host) → DONE
+  prime: u8,
+  /// source frames read ahead (not heard yet)
+  ahead_src: u64,
+  /// silence still to push through the effects after the stream's end (their tail)
+  tail_left: usize,
 }
+
+const PRIME_NONE: u8 = 0;
+const PRIME_FED: u8 = 1;
+const PRIME_DONE: u8 = 2;
 
 pub struct VoiceInit {
   pub id: u32,
@@ -213,13 +247,17 @@ impl Voice {
       frac: 0.0,
       hist: [[0.0; MAXC]; 4],
       fx: init.fx.filter(|c| !c.is_empty()),
+      prime: PRIME_NONE,
+      ahead_src: 0,
+      tail_left: 0,
     });
     (v, shared)
   }
 
   /// file seconds played since the cue's start point
   fn file_elapsed(&self) -> f64 {
-    self.lead + self.consumed as f64 / self.source.rate as f64
+    // what has been heard: the frames read ahead for the effects are not yet
+    self.lead + self.consumed.saturating_sub(self.ahead_src) as f64 / self.source.rate as f64
   }
 
   /// cue seconds left (None: endless loop, or length not known yet)
@@ -316,7 +354,7 @@ impl Voice {
 
   /// adds `frames` frames into `out` (`outs` cue outputs, interleaved); `pre` holds the
   /// stream's frames meanwhile (its effects run there); false once the voice is over
-  fn render(&mut self, out: &mut [f32], frames: usize, outs: usize, rate: u32, latency_us: u64, pre: &mut [f32]) -> bool {
+  fn render(&mut self, out: &mut [f32], frames: usize, outs: usize, rate: u32, latency_us: u64, pre: &mut [f32], bus_lat: usize) -> bool {
     if self.state == ST_ENDED {
       return false;
     }
@@ -329,6 +367,9 @@ impl Voice {
       }
       // its plugins starting in the host (not for ever: then it plays, those dry)
       if self.fx.as_ref().is_some_and(|f| !f.ready()) && self.issued.elapsed() < FX_WAIT {
+        return true;
+      }
+      if !self.look_ahead(pre, rate) {
         return true;
       }
       self.state = ST_PLAYING;
@@ -361,7 +402,87 @@ impl Voice {
       }
     }
 
-    // 1. the stream's frames for the whole block (resampled when its rate or speed differs)
+    // 1. the stream's frames for the whole block
+    let (got, ran_out) = self.pull(pre, frames, ch, rate);
+
+    // 2. its effects, before the fader
+    if let Some(fx) = self.fx.as_mut() {
+      fx.process(pre, got, ch);
+    }
+
+    self.mix(out, pre, got, ch, outs);
+
+    // out of decoded sound before the end: the decoder fell behind (a gap was heard)
+    if ran_out && self.splice.is_none() && !self.source.finished() {
+      super::perf::UNDERRUNS.fetch_add(1, Ordering::Relaxed);
+    }
+    self.source.shared.read.store(self.src_read, Ordering::Relaxed);
+    // the position heard: what the bus's own effects still hold back is not yet
+    let heard = self.file_elapsed() / self.speed - bus_lat as f64 / rate as f64;
+    self.shared.elapsed.store(heard.max(0.0).to_bits(), Ordering::Relaxed);
+    self.shared.level_db.store(gain_to_db(self.level.value()).to_bits(), Ordering::Relaxed);
+    if ran_out && self.splice.is_none() && self.source.finished() && self.tail_left == 0 {
+      return false;
+    }
+    if self.stop_when_done && !self.level.is_ramping() {
+      return false;
+    }
+    true
+  }
+
+  /// effects that delay the sound, on a file: their first `latency` frames go through them
+  /// before the voice starts (their output dropped), so from then on what comes out is on
+  /// time with the file. False while it waits (source not ready, host still processing)
+  fn look_ahead(&mut self, pre: &mut [f32], rate: u32) -> bool {
+    if self.prime == PRIME_DONE {
+      return true;
+    }
+    let Some(fx) = self.fx.as_ref() else {
+      self.prime = PRIME_DONE;
+      return true;
+    };
+    let lat = fx.latency();
+    // a live input cannot be read ahead (its effects' latency stays)
+    if lat == 0 || self.source.live.is_some() {
+      self.prime = PRIME_DONE;
+      return true;
+    }
+    let late = self.issued.elapsed() >= FX_WAIT;
+    if self.prime == PRIME_FED {
+      if !fx.caught_up() && !late {
+        return false;
+      }
+      self.prime = PRIME_DONE;
+      return true;
+    }
+    let step = self.source.rate as f64 / rate as f64 * self.speed;
+    let need = (lat as f64 * step) as usize + 8;
+    if self.source.frames_ready() < need.min(self.source.capacity_frames() / 2) && !self.source.shared.eof.load(Ordering::Acquire) && !late {
+      return false;
+    }
+    let ch = self.source.shared.channels();
+    let chunk = fx.max_chunk().clamp(1, BLOCK);
+    let mut fx = self.fx.take().unwrap();
+    let mut left = lat;
+    while left > 0 {
+      let (got, _) = self.pull(pre, left.min(chunk), ch, rate);
+      if got == 0 {
+        break;
+      }
+      fx.process(pre, got, ch);
+      left -= got;
+    }
+    self.fx = Some(fx);
+    self.ahead_src = self.consumed;
+    self.tail_left = lat - left;
+    self.prime = PRIME_FED;
+    false
+  }
+
+  /// the stream's next `frames` frames into `pre` (`ch` wide), resampled when its rate or
+  /// speed differs; once it has ended, silence while the effects' look-ahead empties.
+  /// Returns the frames given and whether it ran out
+  fn pull(&mut self, pre: &mut [f32], frames: usize, ch: usize, rate: u32) -> (usize, bool) {
     let step = self.source.rate as f64 / rate as f64 * self.speed;
     let mut got = 0;
     let mut ran_out = false;
@@ -407,13 +528,19 @@ impl Voice {
       pre[got * ch..got * ch + ch].copy_from_slice(&frame[..ch]);
       got += 1;
     }
-
-    // 2. its effects, before the fader
-    if let Some(fx) = self.fx.as_mut() {
-      fx.process(pre, got, ch);
+    // the end: the effects' look-ahead still holds the last frames, pushed out by silence
+    if ran_out && self.splice.is_none() && self.source.finished() && self.tail_left > 0 {
+      let n = (frames - got).min(self.tail_left);
+      pre[got * ch..(got + n) * ch].fill(0.0);
+      got += n;
+      self.tail_left -= n;
+      ran_out = got < frames;
     }
+    (got, ran_out)
+  }
 
-    // 3. level, fades, ducking, matrix, pan → the cue's outputs
+  /// level, fades, ducking, matrix, pan: `got` frames of `pre` added into the cue's outputs
+  fn mix(&mut self, out: &mut [f32], pre: &[f32], got: usize, ch: usize, outs: usize) {
     let mut mat = [0f32; MAXC * MAXC];
     let mut done = 0;
     while done < got {
@@ -455,21 +582,6 @@ impl Voice {
       }
       done += n;
     }
-
-    // out of decoded sound before the end: the decoder fell behind (a gap was heard)
-    if ran_out && self.splice.is_none() && !self.source.finished() {
-      super::perf::UNDERRUNS.fetch_add(1, Ordering::Relaxed);
-    }
-    self.source.shared.read.store(self.src_read, Ordering::Relaxed);
-    self.shared.elapsed.store((self.file_elapsed() / self.speed).to_bits(), Ordering::Relaxed);
-    self.shared.level_db.store(gain_to_db(self.level.value()).to_bits(), Ordering::Relaxed);
-    if ran_out && self.splice.is_none() && self.source.finished() {
-      return false;
-    }
-    if self.stop_when_done && !self.level.is_ramping() {
-      return false;
-    }
-    true
   }
 }
 
@@ -493,12 +605,18 @@ pub struct BusMixer {
   pre: Vec<f32>,
   /// the bus's effects (on the cue outputs, before the bus volume and the patch)
   fx: Option<Box<Chain>>,
+  /// latency alignment: a delay line (cue outputs interleaved), its length, write position
+  align: Option<Box<[f32]>>,
+  align_frames: usize,
+  align_pos: usize,
+  /// the latency of its effects, frames (the control side lines the buses up with it)
+  pub fx_latency: Arc<AtomicU32>,
   pub peaks: Peaks,
 }
 
 impl BusMixer {
   pub fn new(cmds: rtrb::Consumer<Cmd>, trash: rtrb::Producer<Trash>, peaks: Peaks) -> Self {
-    BusMixer { cmds, trash, voices: Vec::with_capacity(MAX_VOICES), volume: Param::new(1.0), routing: Routing::stereo(0), scratch: vec![0.0; BLOCK * MAXC], pre: vec![0.0; BLOCK * MAXC], fx: None, peaks }
+    BusMixer { cmds, trash, voices: Vec::with_capacity(MAX_VOICES), volume: Param::new(1.0), routing: Routing::stereo(0), scratch: vec![0.0; BLOCK * MAXC], pre: vec![0.0; BLOCK * MAXC], fx: None, align: None, align_frames: 0, align_pos: 0, fx_latency: Arc::new(AtomicU32::new(0)), peaks }
   }
 
   fn retire(trash: &mut rtrb::Producer<Trash>, mut v: Box<Voice>) {
@@ -563,6 +681,10 @@ impl BusMixer {
             v.consumed = 0;
             v.src_read = 0;
             v.lead_known = false;
+            // effects that delay the sound look ahead again from the new position
+            v.prime = PRIME_NONE;
+            v.ahead_src = 0;
+            v.tail_left = 0;
             v.frac = 0.0;
             v.hist = [[0.0; MAXC]; 4];
             if v.state == ST_PLAYING {
@@ -608,6 +730,31 @@ impl BusMixer {
             fx.set_param(slot as usize, param, value);
           }
         }
+        Cmd::FxFade { id, fades } => {
+          let fx = if id == BUS_ID { self.fx.as_mut() } else { self.voices.iter_mut().find(|v| v.id == id).and_then(|v| v.fx.as_mut()) };
+          if let Some(fx) = fx {
+            for f in fades.iter() {
+              fx.fade(f.slot as usize, f.param, f.from, f.to, f.frames, f.curve, f.intensity);
+            }
+          }
+          let _ = self.trash.push(Trash::FxFades(fades));
+        }
+        Cmd::Align { frames, line } => {
+          if let Some(l) = line {
+            if let Some(old) = self.align.replace(l) {
+              let _ = self.trash.push(Trash::Line(old));
+            }
+            self.align_pos = 0;
+          }
+          let want = (frames as usize).min(ALIGN_MAX - 1);
+          if want != self.align_frames {
+            // a jump in the delay: start the line over in silence (a short dip, not a repeat)
+            if let Some(l) = self.align.as_mut() {
+              l.fill(0.0);
+            }
+            self.align_frames = want;
+          }
+        }
         Cmd::FxChain { id, chain } => {
           let chain = chain.filter(|c| !c.is_empty());
           let old = if id == BUS_ID {
@@ -636,9 +783,14 @@ impl BusMixer {
       let n = BLOCK.min(frames - done);
       let buf = &mut self.scratch[..n * outs];
       buf.fill(0.0);
+      // what this bus holds its sound back by (its effects, its alignment): the voices
+      // report their position as heard
+      let chain_lat = self.fx.as_ref().map_or(0, |f| f.latency());
+      self.fx_latency.store(chain_lat as u32, Ordering::Relaxed);
+      let bus_lat = chain_lat + self.align_frames;
       let mut i = 0;
       while i < self.voices.len() {
-        let alive = self.voices[i].render(buf, n, outs, rate, latency_us, &mut self.pre);
+        let alive = self.voices[i].render(buf, n, outs, rate, latency_us, &mut self.pre, bus_lat);
         if let Some(s) = self.voices[i].spent.take() {
           let _ = self.trash.push(Trash::Source(s));
         }
@@ -651,6 +803,21 @@ impl BusMixer {
       }
       if let Some(fx) = self.fx.as_mut() {
         fx.process(buf, n, outs);
+      }
+      if self.align_frames > 0 {
+        if let Some(line) = self.align.as_mut() {
+          let len = line.len() / MAXC;
+          for f in 0..n {
+            let w = self.align_pos;
+            let r = (w + len - self.align_frames) % len;
+            for c in 0..outs {
+              let x = buf[f * outs + c];
+              line[w * MAXC + c] = x;
+              buf[f * outs + c] = line[r * MAXC + c];
+            }
+            self.align_pos = (w + 1) % len;
+          }
+        }
       }
       let (v0, v1) = self.volume.advance(n);
       let routes = self.routing.routes();
@@ -690,7 +857,7 @@ mod tests {
   use super::*;
   use crate::audio::matrix::{MatrixSpec, Route};
   use crate::audio::plan::PlanSpec;
-  use crate::audio::source::tests::{write_dc, write_wav};
+  use crate::audio::source::tests::{frame_no, write_dc, write_ramp, write_wav};
   use crate::audio::source::Start;
   use std::time::Duration;
 
@@ -880,5 +1047,61 @@ mod tests {
     assert!(blocks <= 12, "{blocks}");
     assert_eq!(shared.splices.load(Ordering::Relaxed), 1);
     assert!((shared.elapsed() - 0.1).abs() < 0.011, "{}", shared.elapsed());
+  }
+
+  /// every frame a voice plays, as frame numbers of a ramp file (left output)
+  fn frames_played(p: &str, fx: Option<Box<Chain>>) -> (Vec<i64>, f64) {
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, shared) = Voice::new(VoiceInit { fx, ..init(1) }, open(p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Add(v)).ok();
+    let mut all = Vec::new();
+    let mut last_elapsed = 0.0;
+    for _ in 0..400 {
+      let mut out = vec![0.0f32; 480 * 2];
+      m.render(&mut out, 2, 48000, 0);
+      all.extend(out.iter().step_by(2).map(|v| frame_no(*v)));
+      if shared.state.load(Ordering::Relaxed) == ST_PLAYING {
+        last_elapsed = shared.elapsed();
+      }
+      if !m.has_voices() {
+        break;
+      }
+      std::thread::sleep(Duration::from_millis(1));
+    }
+    // from the first sound on
+    let first = all.iter().position(|f| *f != 0).unwrap_or(0);
+    (all[first.saturating_sub(1)..].to_vec(), last_elapsed)
+  }
+
+  /// effects that delay the sound (a limiter's look-ahead) on a file: the voice reads ahead
+  /// by their latency, so what comes out is the file on time, end included
+  #[test]
+  fn effects_with_latency_stay_on_time() {
+    let p = write_ramp(48000, 24000);
+    let (plain, _) = frames_played(&p, None);
+    // ceiling at 0 dB: the ramp is never limited, only delayed by the look-ahead
+    let spec: Vec<crate::audio::fx::FxSpec> = vec![serde_json::from_str(r#"{"id":"l","kind":"limiter","params":{"ceiling":0}}"#).unwrap()];
+    let chain = Box::new(Chain::build(&spec, 1, 48000, 0, None, "t"));
+    assert!(chain.latency() > 0);
+    let (with_fx, elapsed) = frames_played(&p, Some(chain));
+    // the same frames in the same order: no delay, no frame lost at the end
+    let n = plain.iter().rposition(|f| *f != 0).unwrap() + 1;
+    assert_eq!(&with_fx[..n], &plain[..n]);
+    assert!(with_fx[n..].iter().all(|f| *f == 0));
+    // the position is the one heard (not the frames read ahead)
+    assert!(elapsed <= 0.5 + 1e-6, "{elapsed}");
+  }
+
+  #[test]
+  fn a_bus_is_delayed_to_line_up() {
+    let p = write_dc(48000, 0.5, &[0.5]);
+    let (mut m, mut tx, _trash) = mixer();
+    let (v, _) = Voice::new(init(1), open(&p, &PlanSpec::plain(0.0, 0.0)), 48000);
+    tx.push(Cmd::Align { frames: 100, line: Some(vec![0f32; ALIGN_MAX * MAXC].into_boxed_slice()) }).ok();
+    tx.push(Cmd::Add(v)).ok();
+    let mut out = vec![0.0f32; 480 * 2];
+    m.render(&mut out, 2, 48000, 0);
+    let first = out.iter().step_by(2).position(|v| v.abs() > 0.1).unwrap();
+    assert_eq!(first, 100);
   }
 }

@@ -574,11 +574,11 @@ pub mod tests {
   }
 
   /// every sample holds its own frame number (mod 30000): seams are easy to check
-  fn write_ramp(rate: u32, n: usize) -> String {
+  pub fn write_ramp(rate: u32, n: usize) -> String {
     save(&format!("ramp-{rate}-{n}"), wav_bytes(rate, (0..).map(|i: usize| (i % 30000) as i16), n))
   }
 
-  fn frame_no(v: f32) -> i64 {
+  pub fn frame_no(v: f32) -> i64 {
     (v * 32768.0).round() as i64
   }
 

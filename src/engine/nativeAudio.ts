@@ -11,6 +11,7 @@ import type { VoiceOptions } from './mediaVoice'
 import { t } from '../i18n'
 import { buildSegments, SegmentPlan } from './segments'
 import { cueGains, fadeGains } from '../model/matrix'
+import { fx } from './effects'
 import type { FxSlot, PatchRoute } from '../types'
 
 export interface NativeDevice {
@@ -95,6 +96,8 @@ export interface NativeConfig {
   rates: Record<string, number>
   buses: NativeBusConfig[]
   inputs: NativeInputConfig[]
+  /** buses on one device wait for the slowest one's effects */
+  alignBuses: boolean
 }
 
 /** a cue's range and loops, as the engine plans them (see src-tauri/src/audio/plan.rs) */
@@ -502,7 +505,18 @@ export class NativeVoice implements Handle {
         stopWhenDone: spec.stopWhenDone,
       },
       matrix: spec.matrix && this.opts.routing ? fadeGains(this.opts.routing, spec.matrix) : null,
+      fx: (spec.fx ?? []).map((f) => ({ slot: f.slot, key: f.param, to: f.value, from: this.fxFrom(f.slot, f.param) })),
     })
+  }
+
+  /** where a plugin's parameter is now (the engine knows the built-ins' itself) */
+  private fxFrom(slot: string, param: string): number | null {
+    const s = this.opts.effects?.find((x) => x.id === slot)
+    if (!s || s.kind !== 'clap') return null
+    const v = s.params[param]
+    if (typeof v === 'number') return v
+    const info = fx.info[this.opts.fxOwner ?? '']?.[slot]?.params.find((p) => String(p.id) === param)
+    return info ? info.value : null
   }
 
 

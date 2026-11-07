@@ -513,6 +513,18 @@ impl Delay {
   }
 }
 
+/// a parameter's value now (where a fade starts from)
+macro_rules! getter {
+  ($($t:ty),*) => {
+    $(impl $t {
+      pub fn get(&self, p: usize) -> f32 {
+        self.vals.get(p).copied().unwrap_or(0.0)
+      }
+    })*
+  };
+}
+getter!(Eq, Comp, Limiter, Gate, Delay);
+
 #[cfg(test)]
 mod tests {
   use super::*;

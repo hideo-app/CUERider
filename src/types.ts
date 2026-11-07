@@ -1,3 +1,4 @@
+import type { Crop, Geometry } from './model/geometry'
 /**
  * CueRider workspace model (v2), modelled on QLab 5:
  * a workspace holds cue lists and carts; cues form a tree (Group cues have children).
@@ -377,7 +378,7 @@ export interface MediaCueFields {
   matrix: Crosspoints
   /** level of each cue output in dB (missing = 0) */
   outLevels: number[]
-  /** effects on the file's channels, before the fader (desktop audio engine) */
+  /** effects on the file's channels, before the fader */
   effects?: FxSlot[]
   /** -1 left … 0 centre … 1 right (cues with two outputs) */
   pan: number
@@ -409,6 +410,8 @@ export interface VideoCue extends CueBase, MediaCueFields {
   opacity: number
   /** fade in / fade out / stop and transition fades also dissolve the picture, not only the sound */
   fadePicture: boolean
+  /** position, scale, rotation, crop, layer on the output (none = full, as fitted) */
+  geometry?: Geometry
 }
 
 export type TextPosition = 'lowerThird' | 'center' | 'top' | 'bottom'
@@ -439,6 +442,8 @@ export interface TextCue extends CueBase {
   fadeOut: number
   target: VideoTarget
   opacity: number
+  /** position, scale, rotation, layer on the output (crop does not apply) */
+  geometry?: Geometry
 }
 
 export type GroupMode = 'timeline' | 'playlist' | 'startFirstEnter' | 'startFirst' | 'random'
@@ -487,7 +492,28 @@ export interface FadeCue extends CueBase {
   opacity: FadeParam
   /** crosspoints and output levels */
   matrix: MatrixFade
+  /** parameters of the target's effects */
+  effects: { enabled: boolean; targets: FxFadeTarget[] }
+  /** the target's picture: position, scale, rotation, crop */
+  geometry: GeoFadeParams
   stopWhenDone: boolean
+}
+
+/** the geometry a Fade cue moves, each part on or off */
+export interface GeoFadeParams {
+  x: FadeParam
+  y: FadeParam
+  scale: FadeParam
+  rotation: FadeParam
+  crop: FadeParam<Crop>
+}
+
+/** one effect parameter a Fade cue moves: the target's slot (id), its parameter (built-in
+ * key or CLAP id) and the value it goes to */
+export interface FxFadeTarget {
+  slot: string
+  param: string
+  value: number
 }
 
 /** cues that act on another cue */
@@ -687,6 +713,8 @@ export interface AuditionSettings {
 }
 
 export interface ShowSettings {
+  /** buses on one device wait for the slowest one's effects (default on) */
+  alignBuses?: boolean
   /** audio patches, in order (at least one) */
   patches: AudioPatch[]
   /** audio inputs, in order */

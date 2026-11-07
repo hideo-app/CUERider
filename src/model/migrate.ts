@@ -6,6 +6,7 @@ import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUE
 import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type NameFn } from './factory'
 import { straightRoutes } from './matrix'
 import { fixEffects } from './effects'
+import { cleanGeometry } from './geometry'
 import { uid } from '../utils/format'
 
 type Raw = Record<string, unknown>
@@ -62,6 +63,12 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
     m.outLevels = cleanLevels(m.outLevels)
     m.fileChannels = Number.isInteger(m.fileChannels) && (m.fileChannels as number) > 0 ? m.fileChannels : 0
   }
+  // picture geometry: cleaned, none (or all default) = no field
+  if (type === 'video' || type === 'text') {
+    const geo = cleanGeometry(raw.geometry)
+    if (geo) (c as Raw).geometry = geo
+    else delete (c as Raw).geometry
+  }
   // effect chains: cleaned, none = no field
   if (type === 'audio' || type === 'video' || type === 'mic') {
     const fx = fixEffects((c as Raw).effects)
@@ -73,6 +80,31 @@ export function normalizeCue(raw: Raw, names: MigrateNames): Cue {
     f.enabled = f.enabled === true
     f.matrix = cleanMatrix(f.matrix)
     f.outLevels = cleanLevels(f.outLevels)
+    // picture geometry: each part on / off with its value
+    const g = isObj(raw.geometry) ? raw.geometry : {}
+    const part = (k: string, d: number, lo: number, hi: number) => {
+      const p = isObj(g[k]) ? g[k] : {}
+      const v = typeof p.value === 'number' && Number.isFinite(p.value) ? Math.min(hi, Math.max(lo, p.value)) : d
+      return { enabled: p.enabled === true, value: v }
+    }
+    const cp = isObj(g.crop) ? g.crop : {}
+    const cv = isObj(cp.value) ? cp.value : {}
+    const cn = (k: string) => (typeof cv[k] === 'number' && Number.isFinite(cv[k]) ? Math.min(100, Math.max(0, cv[k] as number)) : 0)
+    ;(c as Raw).geometry = {
+      x: part('x', 0, -400, 400),
+      y: part('y', 0, -400, 400),
+      scale: part('scale', 1, 0, 20),
+      rotation: part('rotation', 0, -3600, 3600),
+      crop: { enabled: cp.enabled === true, value: { l: cn('l'), r: cn('r'), t: cn('t'), b: cn('b') } },
+    }
+    const e = isObj(raw.effects) ? raw.effects : {}
+    ;(c as Raw).effects = {
+      enabled: e.enabled === true,
+      targets: (Array.isArray(e.targets) ? e.targets : [])
+        .filter(isObj)
+        .filter((x) => typeof x.slot === 'string' && typeof x.param === 'string' && typeof x.value === 'number' && Number.isFinite(x.value))
+        .map((x) => ({ slot: x.slot, param: x.param, value: x.value })),
+    }
   }
 
   if (type === 'group') {

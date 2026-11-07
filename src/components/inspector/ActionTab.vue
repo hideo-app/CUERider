@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Cue, FadeCurve, GroupMode } from '../../types'
 import { hasTarget, isMediaCue } from '../../types'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
@@ -13,6 +13,8 @@ import MidiCueEditor from './MidiCueEditor.vue'
 import TimecodeCueEditor from './TimecodeCueEditor.vue'
 import MicCueEditor from './MicCueEditor.vue'
 import MatrixEditor from '../MatrixEditor.vue'
+import FadeFxEditor from './FadeFxEditor.vue'
+import FadeGeometryEditor from './FadeGeometryEditor.vue'
 import { busOf } from '../../stores/transport'
 import { isBusId, patchOf, QUEUE_BUS, type Crosspoints } from '../../types'
 
@@ -64,6 +66,8 @@ const fadeTarget = computed<{ fileChannels: number; matrix: Crosspoints; outLeve
   return null
 })
 const targetOutputs = computed(() => fadeTarget.value?.outputs ?? 2)
+const fxFade = ref<InstanceType<typeof FadeFxEditor> | null>(null)
+const geoFade = ref<InstanceType<typeof FadeGeometryEditor> | null>(null)
 const fadeRows = computed(() => {
   const n = fadeTarget.value ? cueChannels(fadeTarget.value) : 2
   return n === 1 ? [t('matrix.mono')] : n === 2 ? ['L', 'R'] : Array.from({ length: n }, (_, i) => String(i + 1))
@@ -112,6 +116,8 @@ function setFromTarget() {
     c.matrix.matrix = cueMatrix(r, targetOutputs.value)
     c.matrix.outLevels = fadeCols.value.map((_, i) => r.outLevels[i] ?? 0)
   }
+  fxFade.value?.setFromTarget()
+  geoFade.value?.setFromTarget()
 }
 </script>
 
@@ -216,6 +222,8 @@ function setFromTarget() {
             <span v-if="cue.matrix.enabled && cue.relative" class="muted small">{{ t('matrix.fadeAbsolute') }}</span>
           </div>
         </template>
+        <FadeGeometryEditor ref="geoFade" :cue="cue" :target="show.cueById(cue.targetId)" />
+        <FadeFxEditor ref="fxFade" :cue="cue" :target="show.cueById(cue.targetId)" />
         <label></label>
         <label class="check"><input type="checkbox" v-model="cue.stopWhenDone" /> {{ t('insp.stopWhenDone') }}</label>
       </div>

@@ -4,6 +4,7 @@
  * back-to-back on the audio clock, so loops have no gap. Rate changes pitch here
  * ("preserve pitch" needs the media-element engine).
  */
+import type { FxSlot } from '../types'
 import type { FadeSpec, Handle } from './handle'
 import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
@@ -194,6 +195,10 @@ export class BufferVoice implements Handle {
     this.devampCb = onSliceEnd ?? null
     this.devampAt = cur ? cur.endWhen : this.ctx.currentTime
     this.fillAhead()
+  }
+
+  setEffects(list: FxSlot[] | undefined) {
+    this.chain.setEffects(list)
   }
 
   fade(spec: FadeSpec) {

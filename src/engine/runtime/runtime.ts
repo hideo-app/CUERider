@@ -8,6 +8,21 @@
 import type { Cue, CueList, GroupCue, ShowSettings, TimecodeCue, TransitionMode, VideoTarget } from '../../types'
 import { isGroupCue, isMediaCue, isVisualCue, mediaEnd } from '../../types'
 import { Timer, TimerHandle, type FadeSpec, type Handle } from '../handle'
+import type { GeoFade } from '../../model/geometry'
+import type { FadeCue } from '../../types'
+
+/** the geometry parts a Fade cue moves (none: undefined) */
+function geoFadeOf(cue: FadeCue): GeoFade | undefined {
+  const g = cue.geometry
+  if (!g) return undefined
+  const out: GeoFade = {}
+  if (g.x.enabled) out.x = g.x.value
+  if (g.y.enabled) out.y = g.y.value
+  if (g.scale.enabled) out.scale = g.scale.value
+  if (g.rotation.enabled) out.rotation = g.rotation.value
+  if (g.crop.enabled) out.crop = { ...g.crop.value }
+  return Object.keys(out).length ? out : undefined
+}
 import { isSkipped, locate } from '../../model/tree'
 import { dbToGain } from '../../utils/format'
 
@@ -418,6 +433,8 @@ export class Runtime {
           rate: cue.rate.enabled ? cue.rate.value : undefined,
           opacity: cue.opacity.enabled ? cue.opacity.value : undefined,
           matrix: cue.matrix.enabled ? { matrix: cue.matrix.matrix, outLevels: cue.matrix.outLevels } : undefined,
+          fx: cue.effects?.enabled && cue.effects.targets.length ? cue.effects.targets.map((x) => ({ ...x })) : undefined,
+          geometry: geoFadeOf(cue),
           stopWhenDone: cue.stopWhenDone,
         }
         const target = this.d.targetOf(cue)

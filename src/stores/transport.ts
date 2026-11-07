@@ -279,7 +279,7 @@ export const useTransportStore = defineStore('transport', () => {
           // video bus off: no picture; the sound (if its bus is on) or the timing only
           if (!outputEnabled(settings.value, route.target)) return soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus), iid) : silentFor(cue)
           const companion = route.separate && soundOn ? videoSound(route.bus, cue, voiceOpts(cue, o, route.bus), `${iid}:sound`) : null
-          const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
+          const p = new VideoProxy(iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion, cue.geometry)
           p.onError = (m) => notify(cueMsg(cue, m))
           p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
           liveVideos.set(iid, { cueId: cue.id, proxy: p, o, key: route.key })
@@ -557,6 +557,7 @@ export const useTransportStore = defineStore('transport', () => {
         playlist: kind === 'group' ? runtime.playlistState(i.iid) : undefined,
         video: h instanceof VideoProxy ? h.liveState() : undefined,
         opacity: h instanceof TextProxy ? h.currentOpacity : undefined,
+        geometry: h instanceof TextProxy ? h.currentGeometry : undefined,
         asrunDay: asrunDayOf.get(i.iid),
       })
     }
@@ -635,7 +636,7 @@ export const useTransportStore = defineStore('transport', () => {
           const offset = restartOffset(elapsed, cue.rate || 1, mediaEnd(cue) - cue.startAt)
           companion = videoSound(route.bus, cue, { ...full, offset, fadeIn: 0 }, `${s.iid}:sound`)
         }
-        const p = new VideoProxy(s.iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion)
+        const p = new VideoProxy(s.iid, route.target, cue.file, opts, cue.fit, cue.holdLastFrame, cue.fileDuration, cue.opacity, route.audio, companion, cue.geometry)
         p.onError = (m) => notify(cueMsg(cue, m))
         p.onNotice = (m) => notify(cueMsg(cue, m), 'info')
         liveVideos.set(s.iid, { cueId: cue.id, proxy: p, o, key: route.key })
@@ -651,7 +652,7 @@ export const useTransportStore = defineStore('transport', () => {
         const onOutput = outputs[cue.target]?.has(s.iid) ?? false
         const tp = new TextProxy(s.iid, cue, 0, elapsed)
         tp.onNotice = (m) => notify(cueMsg(cue, m), 'info')
-        tp.adopt(s.opacity ?? cue.opacity, onOutput, s.paused)
+        tp.adopt(s.opacity ?? cue.opacity, onOutput, s.paused, s.geometry)
         if (onOutput) keepItems.add(s.iid)
         handle = tp
         break
@@ -878,6 +879,7 @@ export const useTransportStore = defineStore('transport', () => {
       }),
       // inputs that are off are not opened
       inputs: settings.value.inputs.filter((i) => i.enabled !== false).map((i) => ({ id: i.id, device: i.device, channels: [...i.channels] })),
+      alignBuses: settings.value.alignBuses !== false,
     }
   }
   if (nativeAudio().available) {
@@ -928,7 +930,10 @@ export const useTransportStore = defineStore('transport', () => {
   }
   /** a cue's chain changed (the inspector): the voices it has playing follow */
   function cueFxChanged(cue: Cue) {
-    if (isMediaCue(cue) || cue.type === 'mic') fxSet(`cue:${cue.id}`, cue.effects)
+    if (!(isMediaCue(cue) || cue.type === 'mic')) return
+    fxSet(`cue:${cue.id}`, cue.effects)
+    // its voices on the Web Audio engine
+    for (const i of runtime.running(cue.id)) runtime.handleOf(i.iid)?.setEffects?.(cue.effects)
   }
   /** the effect slot `slot` of `owner` in the show */
   function fxSlotOf(owner: string, slot: string): FxSlot | undefined {
@@ -965,10 +970,18 @@ export const useTransportStore = defineStore('transport', () => {
     })
   }
 
+  // the Web Audio buses' effects (built-in ones)
+  watch(
+    () => JSON.stringify(busIds(settings.value).map((id) => settings.value.buses[id]?.effects ?? [])),
+    () => {
+      for (const id of busIds(settings.value)) audioEngine().existing(id)?.setEffects(settings.value.buses[id]?.effects)
+    },
+  )
   audioEngine().onCreate = (id, bus) => {
     const r = routingOf(id)
     if (!r) return
     bus.setVolume(r.volume)
+    if (id !== 'audition') bus.setEffects(settings.value.buses[id]?.effects)
     void applyDevice(id, bus, r.deviceId)
   }
   // volumes follow the fader as it moves, on both engines

@@ -53,6 +53,16 @@ struct Seg {
   map: SegMap,
   /// None: a plugin that could not be made (its place passes the sound through)
   plugs: Vec<Option<Box<Plug>>>,
+  /// the automation slots' sequence numbers already taken in (audio thread)
+  auto_seen: [std::sync::atomic::AtomicU32; shm::AUTO_SLOTS],
+}
+
+impl Seg {
+  /// the plugins' total latency, told to CueRider
+  fn publish_latency(&self) {
+    let l: u32 = self.plugs.iter().flatten().filter(|p| !p.bypass.load(Ordering::Relaxed)).map(|p| p.latency()).sum();
+    self.map.header().latency.store(l, Ordering::Release);
+  }
 }
 
 /// what the audio thread runs
@@ -180,6 +190,20 @@ fn run_segment(s: &Seg, work: &mut Work) {
       p.process(work, ch, 0);
     }
   }
+  // parameters faded by CueRider: their newest values as events for the next block
+  for (i, a) in h.auto.iter().enumerate() {
+    let seq = a.seq.load(Ordering::Acquire);
+    if seq != s.auto_seen[i].load(Ordering::Relaxed) {
+      s.auto_seen[i].store(seq, Ordering::Relaxed);
+      let (sub, id, v) = (a.sub.load(Ordering::Relaxed) as usize, a.id.load(Ordering::Relaxed), f64::from_bits(a.value.load(Ordering::Relaxed)));
+      if let Some(Some(p)) = s.plugs.get(sub) {
+        if let Ok(mut q) = p.pending.try_lock() {
+          q.retain(|(i, _)| *i != id);
+          q.push((id, v));
+        }
+      }
+    }
+  }
   let w = h.in_written.load(Ordering::Acquire);
   let mut d = h.out_written.load(Ordering::Relaxed);
   // far behind (we were stopped, or CueRider started over): from close to now
@@ -235,6 +259,9 @@ fn commands() {
       "bypass" => {
         let on = v["on"].as_bool().unwrap_or(false);
         with_plug(seg, sub, |p| p.bypass.store(on, Ordering::Relaxed));
+        if let Some(s) = seg_of(seg) {
+          s.publish_latency();
+        }
       }
       "setState" => {
         let data = v["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok());
@@ -309,7 +336,8 @@ fn create(seg: u64, v: &Value) {
       }
     }
   }
-  let s = Arc::new(Seg { id: seg, map, plugs });
+  let s = Arc::new(Seg { id: seg, map, plugs, auto_seen: std::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)) });
+  s.publish_latency();
   s.map.header().ready.store(1, Ordering::Release);
   MAIN.with(|m| m.borrow_mut().segs.insert(seg, s.clone()));
   if !editor {
@@ -400,6 +428,7 @@ fn flags() {
         p.deactivate();
         p.activate(s.map.header().rate);
         ready(s.id, k, p);
+        s.publish_latency();
       }
       if let Some((w, hgt)) = h.resize.lock().unwrap().take() {
         resize_window(s.id, k, w, hgt);

@@ -19,6 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F4
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::decode::{Cmd, Decoder, Frame, Item};
+use super::geometry::{place, GeoRamps, Geometry};
 use super::gpu::{Gpu, Rect, Source, VideoTex};
 use super::text::{parse_color, TextImage, TextRenderer, TextSpec};
 use super::ndi;
@@ -73,7 +74,7 @@ pub fn start(kind: Kind, id: String, name: String, emit: Emit, clock: ClockFn) -
 // ------------------------------------------------------------------ ramps
 
 #[derive(Clone, Copy)]
-struct Ramp {
+pub(crate) struct Ramp {
   from: f64,
   to: f64,
   start: Instant,
@@ -86,7 +87,10 @@ impl Ramp {
   fn fixed(v: f64) -> Ramp {
     Ramp { from: v, to: v, start: Instant::now(), secs: 0.0, ease: false }
   }
-  fn value(&self, now: Instant) -> f64 {
+  pub(crate) fn fixed_ease(v: f64, ease: bool) -> Ramp {
+    Ramp { from: v, to: v, start: Instant::now(), secs: 0.0, ease }
+  }
+  pub(crate) fn value(&self, now: Instant) -> f64 {
     if self.secs <= 0.0 {
       return self.to;
     }
@@ -94,7 +98,7 @@ impl Ramp {
     let k = if self.ease { k * k * (3.0 - 2.0 * k) } else { k };
     self.from + (self.to - self.from) * k
   }
-  fn go(&mut self, to: f64, secs: f64, now: Instant) {
+  pub(crate) fn go(&mut self, to: f64, secs: f64, now: Instant) {
     *self = Ramp { from: self.value(now), to, start: now, secs: secs.max(0.0), ease: self.ease };
   }
 }
@@ -126,6 +130,8 @@ struct VideoLayer {
   opacity: Ramp,
   /// opacity the cue asks for (relative fades start from it)
   nominal: f64,
+  /// position, scale, rotation, crop, layer
+  geo: GeoRamps,
   fade_in_pending: bool,
   clock: Option<Clock>,
   /// the sound voice to follow, until the engine has it (it starts a moment later)
@@ -165,7 +171,8 @@ enum Event {
 }
 
 impl VideoLayer {
-  fn new(iid: String, z: u64, file: String, opts: Opts, fit: Fit, hold: bool, opacity: f64, clock_ref: Option<ClockRef>) -> VideoLayer {
+  #[allow(clippy::too_many_arguments)]
+  fn new(iid: String, z: u64, file: String, opts: Opts, fit: Fit, hold: bool, opacity: f64, clock_ref: Option<ClockRef>, geometry: Geometry) -> VideoLayer {
     let now = Instant::now();
     let rate = opts.rate();
     let dec = Decoder::spawn(file, opts.plan(), opts.offset.unwrap_or(0.0), rate);
@@ -183,6 +190,7 @@ impl VideoLayer {
       explicit_stop: false,
       opacity: Ramp::fixed(if fade_in { 0.0 } else { opacity }),
       nominal: opacity.clamp(0.0, 1.0),
+      geo: GeoRamps::new(geometry, false),
       fade_in_pending: fade_in,
       clock: None,
       clock_ref,
@@ -440,6 +448,9 @@ impl VideoLayer {
   fn fade(&mut self, spec: &Fade, now: Instant) {
     self.manual_fade = true;
     self.end_fading = false;
+    if let Some(g) = &spec.geometry {
+      self.geo.fade(g, spec.relative, spec.duration, now);
+    }
     if let Some(o) = spec.opacity {
       let to = (if spec.relative { self.nominal * o } else { o }).clamp(0.0, 1.0);
       self.nominal = to;
@@ -499,7 +510,8 @@ impl VideoLayer {
         (Rect { x: 0.0, y: 0.0, w, h }, [mu, mv, u1 - mu, v1 - mv])
       }
     };
-    gpu.draw(Source::Video(tex), rect, uv, self.opacity.value(now) as f32);
+    let (rect, uv, rot, pivot) = place(rect, uv, &self.geo.at(now), w, h);
+    gpu.draw_turned(Source::Video(tex), rect, uv, self.opacity.value(now) as f32, rot, pivot);
   }
 }
 
@@ -511,6 +523,7 @@ struct TextLayer {
   text: String,
   style: TextStyle,
   opacity: Ramp,
+  geo: GeoRamps,
   image: Option<TextImage>,
   /// window size the image was made for
   made_for: (u32, u32),
@@ -553,7 +566,8 @@ impl TextLayer {
     };
     let m = img.margin;
     let rect = Rect { x: x + dx - m, y: y + dy - m, w: img.tex.w as f32, h: img.tex.h as f32 };
-    gpu.draw(Source::Image(&img.tex), rect, [0.0, 0.0, 1.0, 1.0], self.opacity.value(now) as f32);
+    let (rect, uv, rot, pivot) = place(rect, [0.0, 0.0, 1.0, 1.0], &self.geo.at(now), w, h);
+    gpu.draw_turned(Source::Image(&img.tex), rect, uv, self.opacity.value(now) as f32, rot, pivot);
   }
 }
 
@@ -1207,7 +1221,7 @@ impl Player {
         self.announce();
         self.report_ndi();
       }
-      ToOutput::Play { iid, file, opts, fit, hold_last_frame, opacity, clock } => {
+      ToOutput::Play { iid, file, opts, fit, hold_last_frame, opacity, clock, geometry } => {
         if !self.visible() {
           return;
         }
@@ -1217,7 +1231,7 @@ impl Player {
           self.retiring.push(prev);
         }
         let z = self.next_z();
-        self.layers.push(VideoLayer::new(iid, z, file, opts, fit, hold_last_frame, opacity, clock));
+        self.layers.push(VideoLayer::new(iid, z, file, opts, fit, hold_last_frame, opacity, clock, geometry));
       }
       ToOutput::Stop { iid, fade } => {
         if let Some(t) = self.texts.iter_mut().find(|t| t.iid == iid && t.remove_at.is_none()) {
@@ -1238,6 +1252,9 @@ impl Player {
         if let Some(t) = self.texts.iter_mut().find(|t| t.iid == iid && t.remove_at.is_none()) {
           if let Some(o) = spec.opacity {
             t.opacity.go(o.clamp(0.0, 1.0), spec.duration, now);
+          }
+          if let Some(g) = &spec.geometry {
+            t.geo.fade(g, spec.relative, spec.duration, now);
           }
           return;
         }
@@ -1266,11 +1283,11 @@ impl Player {
           l.seek(time, now);
         }
       }
-      ToOutput::Text { iid, text, style, fade_in, opacity } => {
+      ToOutput::Text { iid, text, style, fade_in, opacity, geometry } => {
         self.texts.retain(|t| t.iid != iid);
         let z = self.next_z();
         let opacity = Ramp { from: 0.0, to: opacity.clamp(0.0, 1.0), start: now, secs: fade_in.max(0.0), ease: true };
-        self.texts.push(TextLayer { iid, z, text, style, opacity, image: None, made_for: (0, 0), remove_at: None });
+        self.texts.push(TextLayer { iid, z, text, style, opacity, geo: GeoRamps::new(geometry, true), image: None, made_for: (0, 0), remove_at: None });
       }
       ToOutput::Clear => {
         for t in &mut self.texts {
@@ -1293,7 +1310,7 @@ impl Player {
           position: "center".into(),
           ..Default::default()
         };
-        let layer = TextLayer { iid: String::new(), z: u64::MAX, text: format!("{text}\n{name}"), style, opacity: Ramp::fixed(1.0), image: None, made_for: (0, 0), remove_at: None };
+        let layer = TextLayer { iid: String::new(), z: u64::MAX, text: format!("{text}\n{name}"), style, opacity: Ramp::fixed(1.0), geo: GeoRamps::new(Geometry::default(), true), image: None, made_for: (0, 0), remove_at: None };
         self.ident = Some((now + Duration::from_millis(2500), layer));
       }
       ToOutput::Other => {}
@@ -1397,11 +1414,12 @@ impl Player {
       Video(usize, u8),
       Text(usize),
     }
-    let mut items: Vec<(u64, Item)> = Vec::new();
-    items.extend(self.held.iter().enumerate().map(|(i, l)| (l.z, Item::Video(i, 0))));
-    items.extend(self.retiring.iter().enumerate().map(|(i, l)| (l.z, Item::Video(i, 1))));
-    items.extend(self.layers.iter().enumerate().map(|(i, l)| (l.z, Item::Video(i, 2))));
-    items.extend(self.texts.iter().enumerate().map(|(i, t)| (t.z, Item::Text(i))));
+    // the cues' layers (geometry), then the newest above
+    let mut items: Vec<((i32, u64), Item)> = Vec::new();
+    items.extend(self.held.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), Item::Video(i, 0))));
+    items.extend(self.retiring.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), Item::Video(i, 1))));
+    items.extend(self.layers.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), Item::Video(i, 2))));
+    items.extend(self.texts.iter().enumerate().map(|(i, t)| ((t.geo.layer, t.z), Item::Text(i))));
     items.sort_by_key(|(z, _)| *z);
     for (_, it) in items {
       match it {

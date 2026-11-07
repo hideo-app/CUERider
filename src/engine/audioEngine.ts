@@ -1,3 +1,5 @@
+import type { FxSlot } from '../types'
+import { WebFxChain } from './fxWorklet'
 import { dbToGain } from '../utils/format'
 import { MediaVoice, type VoiceOptions } from './mediaVoice'
 import { BufferVoice } from './bufferVoice'
@@ -59,11 +61,15 @@ export function preloadedCount(): number {
 
 /**
  * One audio bus = its own AudioContext, so it can be routed to its own output device.
- * voices → bus gain → destination (+ splitter/analysers for the meter)
+ * voices → bus input → built-in effects → bus gain → destination (+ splitter/analysers
+ * for the meter)
  */
 export class AudioBus {
   readonly ctx: SinkContext
+  /** where the voices go */
+  readonly input: GainNode
   readonly gain: GainNode
+  private fx: WebFxChain
   private analysers: AnalyserNode[] = []
   private buf = new Float32Array(1024)
   private deviceId = ''
@@ -71,6 +77,8 @@ export class AudioBus {
   constructor() {
     this.ctx = new AudioContext({ latencyHint: 'interactive' }) as SinkContext
     this.gain = this.ctx.createGain()
+    this.input = this.ctx.createGain()
+    this.fx = new WebFxChain(this.ctx, this.input, this.gain, [])
     const splitter = this.ctx.createChannelSplitter(2)
     this.gain.connect(this.ctx.destination)
     this.gain.connect(splitter)
@@ -84,6 +92,11 @@ export class AudioBus {
 
   async unlock() {
     if (this.ctx.state === 'suspended') await this.ctx.resume()
+  }
+
+  /** the bus's effects (built-in ones: CLAP plugins only in the desktop engine) */
+  setEffects(list: FxSlot[] | undefined) {
+    this.fx.set(list)
   }
 
   setVolume(db: number) {
@@ -120,12 +133,12 @@ export class AudioBus {
   }
 
   createVoice(opts: VoiceOptions): MediaVoice {
-    return new MediaVoice(this.ctx, this.gain, takePreloaded(opts.url) ?? new Audio(), opts)
+    return new MediaVoice(this.ctx, this.input, takePreloaded(opts.url) ?? new Audio(), opts)
   }
 
   /** sample-accurate engine for loops / slices */
   createBufferVoice(opts: VoiceOptions): BufferVoice {
-    return new BufferVoice(this.ctx, this.gain, opts)
+    return new BufferVoice(this.ctx, this.input, opts)
   }
 }
 

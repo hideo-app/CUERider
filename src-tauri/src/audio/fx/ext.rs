@@ -48,6 +48,24 @@ pub struct SegHeader {
   pub out_written: AtomicU64,
   /// the host has its plugins running
   pub ready: AtomicU32,
+  /// the plugins' own latency, frames (written by the host)
+  pub latency: AtomicU32,
+  /// parameters faded from CueRider's audio thread: the host turns each changed one into a
+  /// parameter event before processing
+  pub auto: [AutoSlot; AUTO_SLOTS],
+}
+
+pub const AUTO_SLOTS: usize = 32;
+
+#[repr(C)]
+pub struct AutoSlot {
+  /// plugin of the run, parameter id
+  pub sub: AtomicU32,
+  pub id: AtomicU32,
+  /// f64 bits
+  pub value: AtomicU64,
+  /// bumped after each new value
+  pub seq: AtomicU32,
   pub _pad: u32,
 }
 
@@ -146,6 +164,11 @@ pub struct Segment {
   written: u64,
   delay: usize,
   margin: usize,
+  /// the delay was set from the device's block: it stays (the look-ahead counts on it)
+  fixed: bool,
+  /// automation slots in use: (plugin, parameter)
+  autos: [(u32, u32); AUTO_SLOTS],
+  n_autos: usize,
   /// told to the host when dropped (off the audio thread: chains go to the trash)
   host: Weak<Inner>,
 }
@@ -179,7 +202,7 @@ impl Segment {
       if frames > MAX_DELAY {
         return;
       }
-      if self.delay < frames + self.margin {
+      if self.delay < frames + if self.fixed { 0 } else { self.margin } {
         self.delay = (frames + self.margin).min(MAX_DELAY);
       }
       let w = self.written;
@@ -217,6 +240,52 @@ impl Segment {
     {
       let _ = (buf, frames, stride);
     }
+  }
+}
+
+impl Segment {
+  /// frames the run delays its sound by: the read-behind plus the plugins' own latency
+  pub fn latency(&self) -> usize {
+    #[cfg(windows)]
+    return self.delay + self.header().latency.load(Ordering::Relaxed) as usize;
+    #[cfg(not(windows))]
+    self.delay
+  }
+
+  /// how far behind the output is read (0 = not set yet)
+  pub fn delay(&self) -> usize {
+    self.delay
+  }
+
+  /// everything written has been processed by the host
+  pub fn caught_up(&self) -> bool {
+    #[cfg(windows)]
+    return self.header().out_written.load(Ordering::Acquire) >= self.written;
+    #[cfg(not(windows))]
+    true
+  }
+
+  /// a faded parameter's value now (audio thread: atomics only)
+  pub fn automate(&mut self, sub: u32, id: u32, value: f64) {
+    #[cfg(windows)]
+    {
+      let i = match self.autos[..self.n_autos].iter().position(|a| *a == (sub, id)) {
+        Some(i) => i,
+        None if self.n_autos < AUTO_SLOTS => {
+          self.autos[self.n_autos] = (sub, id);
+          self.n_autos += 1;
+          self.n_autos - 1
+        }
+        None => return,
+      };
+      let a = &self.header().auto[i];
+      a.sub.store(sub, Ordering::Relaxed);
+      a.id.store(id, Ordering::Relaxed);
+      a.value.store(value.to_bits(), Ordering::Relaxed);
+      a.seq.fetch_add(1, Ordering::Release);
+    }
+    #[cfg(not(windows))]
+    let _ = (sub, id, value);
   }
 }
 
@@ -349,11 +418,11 @@ impl FxHost {
 
   /// the plugins of `run` (consecutive CLAP slots starting at the chain's slot `start`) as
   /// one segment for `ch` channels at `rate`
-  pub fn segment(&self, run: &[FxSpec], ch: usize, rate: u32, owner: &str) -> Option<Segment> {
-    self.make(run, ch, rate, owner, false)
+  pub fn segment(&self, run: &[FxSpec], ch: usize, rate: u32, block: usize, owner: &str) -> Option<Segment> {
+    self.make(run, ch, rate, block, owner, false)
   }
 
-  fn make(&self, run: &[FxSpec], ch: usize, rate: u32, owner: &str, editor: bool) -> Option<Segment> {
+  fn make(&self, run: &[FxSpec], ch: usize, rate: u32, block: usize, owner: &str, editor: bool) -> Option<Segment> {
     #[cfg(windows)]
     {
       let ch = ch.clamp(1, MAXC);
@@ -367,7 +436,12 @@ impl FxHost {
         h.rate = rate;
         h.capacity = SEG_CAPACITY as u32;
       }
-      let seg = Segment { id, mem, wake: self.0.wake.clone(), ch, written: 0, delay: 0, margin: (MARGIN_S * rate as f64) as usize, host: Arc::downgrade(&self.0) };
+      let margin = (MARGIN_S * rate as f64) as usize;
+      // the read-behind is fixed from the start (a voice looks ahead by it): the device's
+      // block, or the mixer's largest when it is not known yet
+      let block = if block > 0 { block } else { crate::audio::mixer::BLOCK };
+      let delay = (block + margin).min(MAX_DELAY);
+      let seg = Segment { id, mem, wake: self.0.wake.clone(), ch, written: 0, delay, margin, fixed: true, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, host: Arc::downgrade(&self.0) };
       let reg = SegReg { owner: owner.to_string(), specs: run.to_vec(), ch, rate, shm, editor, _hold: None };
       let msg = create_msg(id, &reg);
       self.0.segs.lock().unwrap().insert(id, reg);
@@ -379,7 +453,7 @@ impl FxHost {
     }
     #[cfg(not(windows))]
     {
-      let _ = (run, ch, rate, owner, editor);
+      let _ = (run, ch, rate, block, owner, editor);
       None
     }
   }
@@ -429,7 +503,7 @@ impl FxHost {
       Some(x) => x,
       None => {
         let Some(k) = run.iter().position(|s| s.id == slot) else { return Err("no such plugin".into()) };
-        let seg = self.make(run, 2, 48000, owner, true).ok_or("could not start the plugin")?;
+        let seg = self.make(run, 2, 48000, 0, owner, true).ok_or("could not start the plugin")?;
         let id = seg.id;
         if let Some(r) = self.0.segs.lock().unwrap().get_mut(&id) {
           r._hold = Some(Box::new(seg));
@@ -788,7 +862,7 @@ mod tests {
   fn a_segment_plays_the_host_output_or_dry_a_fixed_delay_behind() {
     let host = FxHost::new();
     let mem = SegMem::create(r"Local\CueRider-fx-test-seg", seg_bytes(1)).unwrap();
-    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, host: Weak::new() };
+    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, fixed: false, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, host: Weak::new() };
     // no host: dry, delayed
     let mut out = Vec::new();
     for b in 0..4 {
@@ -819,6 +893,21 @@ mod tests {
     assert_eq!(got[last], (pos - 320) as f32 * 0.5);
   }
 
+  #[test]
+  fn faded_plugin_values_go_through_the_shared_memory() {
+    let host = FxHost::new();
+    let mem = SegMem::create(r"Local\CueRider-fx-test-auto", seg_bytes(1)).unwrap();
+    let mut seg = Segment { id: 0, mem, wake: host.0.wake.clone(), ch: 1, written: 0, delay: 0, margin: 64, fixed: false, autos: [(0, 0); AUTO_SLOTS], n_autos: 0, host: Weak::new() };
+    seg.automate(1, 7, 0.25);
+    seg.automate(1, 7, 0.5);
+    seg.automate(0, 3, 1.0);
+    let a = &seg.header().auto;
+    assert_eq!((a[0].sub.load(Ordering::Relaxed), a[0].id.load(Ordering::Relaxed), a[0].seq.load(Ordering::Relaxed)), (1, 7, 2));
+    assert_eq!(f64::from_bits(a[0].value.load(Ordering::Relaxed)), 0.5);
+    assert_eq!(a[1].id.load(Ordering::Relaxed), 3);
+    assert_eq!(std::mem::size_of::<SegHeader>(), 808);
+  }
+
   /// the real host with a real CLAP plugin (CueRider Send, built next to the app: it
   /// passes its track through): the sound comes back through the host, delayed
   #[test]
@@ -841,7 +930,7 @@ mod tests {
       params: HashMap::new(),
       clap: Some(super::super::ClapRef { path: dll.to_string_lossy().into(), plugin_id: "org.cuerider.send".into(), name: "Send".into(), state: None }),
     };
-    let mut seg = host.segment(&[spec], 2, 48000, "cue:t").expect("segment");
+    let mut seg = host.segment(&[spec], 2, 48000, 0, "cue:t").expect("segment");
     let t = std::time::Instant::now();
     while !seg.ready() && t.elapsed() < Duration::from_secs(10) {
       std::thread::sleep(Duration::from_millis(10));

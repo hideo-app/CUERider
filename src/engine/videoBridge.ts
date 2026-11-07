@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
 import type { FadeSpec, Handle } from './handle'
 import type { VoiceOptions } from './mediaVoice'
 import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
@@ -30,11 +31,12 @@ export type ToOutput =
       audio: VideoAudio
       /** native output window: follow this native voice's clock (cue seconds + offset) */
       clock?: { id: number; offset: number }
+      geometry?: Geometry
     } & Targeted)
   | ({ t: 'fadeSpec'; spec: FadeSpec } & Targeted)
   | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
-  | ({ t: 'text'; text: string; style: TextStyle; fadeIn: number; opacity: number } & Targeted)
+  | ({ t: 'text'; text: string; style: TextStyle; fadeIn: number; opacity: number; geometry?: Geometry } & Targeted)
   | ({ t: 'stop'; fade: number } & Targeted)
   | ({ t: 'pause' } & Targeted)
   | ({ t: 'resume' } & Targeted)
@@ -347,6 +349,8 @@ const RESYNC_EVERY_MS = 3000
 export interface VideoLiveState {
   levelDb: number
   opacity: number
+  /** where the picture is now (after fades) */
+  geometry?: Geometry
   /** seconds of whole passes the output's own count leaves out */
   elapsedBase: number
   /** same for the companion voice */
@@ -365,6 +369,8 @@ export class VideoProxy implements Handle, LinkedOutput {
   private fit: VideoFit
   private hold: boolean
   private opacity: number
+  /** position, scale, rotation, crop now (followed through fades, for resends) */
+  private geometry: Geometry | undefined
   private audio: VideoAudio
   /** OBS video with its sound on a bus: the sound plays here, the OBS video is muted */
   private companion: Handle | null
@@ -407,7 +413,9 @@ export class VideoProxy implements Handle, LinkedOutput {
     opacity = 1,
     audio: VideoAudio = 'embed',
     companion: Handle | null = null,
+    geometry?: Geometry,
   ) {
+    this.geometry = geometry ? geometryOf(geometry) : undefined
     this.iid = iid
     this.audio = companion ? 'none' : audio
     this.companion = companion
@@ -514,7 +522,7 @@ export class VideoProxy implements Handle, LinkedOutput {
 
   /** what a reloaded page needs to take this video over (see `adopt`) */
   liveState(): VideoLiveState {
-    return { levelDb: this.levelNow, opacity: this.opacity, elapsedBase: this.elapsedBase, companionBase: this.companionBase, shown: this.connected }
+    return { levelDb: this.levelNow, opacity: this.opacity, geometry: this.geometry, elapsedBase: this.elapsedBase, companionBase: this.companionBase, shown: this.connected }
   }
 
   /**
@@ -529,6 +537,7 @@ export class VideoProxy implements Handle, LinkedOutput {
     this._paused = s.paused
     this.levelNow = s.levelDb
     this.opacity = s.opacity
+    if (s.geometry) this.geometry = geometryOf(s.geometry)
     this.elapsedBase = s.onOutput ? s.elapsedBase : 0
     this._elapsed = s.elapsed
     this.lastUpdate = performance.now()
@@ -618,7 +627,7 @@ export class VideoProxy implements Handle, LinkedOutput {
     this.elapsedBase = base
     const opts = { ...this.opts, offset, playCount, volumeDb: this.levelNow, fadeIn: pos > 0.05 ? 0 : this.opts.fadeIn }
     const clock = this.clockRef()
-    this.send({ t: 'play', file: this.file, opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio, ...(clock ? { clock } : {}) })
+    this.send({ t: 'play', file: this.file, opts, fit: this.fit, holdLastFrame: this.hold, opacity: this.opacity, audio: this.audio, ...(clock ? { clock } : {}), ...(this.geometry ? { geometry: this.geometry } : {}) })
     if (this._paused) this.send({ t: 'pause' })
   }
 
@@ -650,6 +659,7 @@ export class VideoProxy implements Handle, LinkedOutput {
 
   fade(spec: FadeSpec) {
     if (spec.opacity !== undefined) this.opacity = Math.max(0, Math.min(1, spec.relative ? this.opacity * spec.opacity : spec.opacity))
+    if (spec.geometry) this.geometry = fadeGeometry(geometryOf(this.geometry), spec.geometry, spec.relative)
     if (spec.level !== undefined) this.levelNow = spec.relative ? this.levelNow + spec.level : spec.level
     // nobody to finish the fade on the output side: end it here
     if (spec.stopWhenDone && !this.connected) setTimeout(() => this.remoteEnded(), spec.duration * 1000)

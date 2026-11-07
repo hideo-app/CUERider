@@ -205,6 +205,10 @@ export class MediaVoice implements Handle {
   }
 
   /** QLab fade: level / pan / rate / opacity, absolute or relative, with a curve */
+  setEffects(list: FxSlot[] | undefined) {
+    this.chain.setEffects(list)
+  }
+
   fade(spec: FadeSpec) {
     if (this.finished) return
     this.manualFade = true

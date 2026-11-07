@@ -11,12 +11,16 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float4 rect; float4 uv; float4 params; float4 color; float4 m0; float4 m1; float4 m2; };
+cbuffer C : register(b0) { float4 rect; float4 uv; float4 params; float4 color; float4 m0; float4 m1; float4 m2; float4 xf; };
 struct V { float4 pos : SV_Position; float2 tex : TEXCOORD0; };
 V vs(uint id : SV_VertexID) {
   float2 k = float2(id & 1, id >> 1);
   V o;
-  o.pos = float4(lerp(rect.x, rect.z, k.x), lerp(rect.y, rect.w, k.y), 0, 1);
+  // rect in pixels, turned by xf (cos, sin) around xf.zw, then to clip space (params.zw = size)
+  float2 p = lerp(rect.xy, rect.zw, k);
+  float2 d = p - xf.zw;
+  p = xf.zw + float2(d.x * xf.x - d.y * xf.y, d.x * xf.y + d.y * xf.x);
+  o.pos = float4(p.x / params.z * 2 - 1, 1 - p.y / params.w * 2, 0, 1);
   o.tex = lerp(uv.xy, uv.zw, k);
   return o;
 }
@@ -46,7 +50,8 @@ struct Consts {
   m0: [f32; 4],
   m1: [f32; 4],
   m2: [f32; 4],
-  _pad: [f32; 4],
+  /// rotation: cos, sin, and the point it turns around (pixels)
+  xf: [f32; 4],
 }
 
 /// a rectangle in window pixels
@@ -411,14 +416,20 @@ impl Gpu {
 
   /// draw `src` into `dst` (window pixels), showing the part `uv` (0..1) of it
   pub fn draw(&self, src: Source, dst: Rect, uv: [f32; 4], opacity: f32) {
-    if opacity <= 0.001 || self.rtv.is_none() {
+    self.draw_turned(src, dst, uv, opacity, 0.0, [0.0, 0.0]);
+  }
+
+  /// as `draw`, turned by `rot` radians (clockwise on screen) around `pivot` (pixels)
+  pub fn draw_turned(&self, src: Source, dst: Rect, uv: [f32; 4], opacity: f32, rot: f32, pivot: [f32; 2]) {
+    if opacity <= 0.001 || self.rtv.is_none() || dst.w <= 0.0 || dst.h <= 0.0 {
       return;
     }
     let (w, h) = (self.w as f32, self.h as f32);
     let mut c = Consts {
-      rect: [dst.x / w * 2.0 - 1.0, 1.0 - dst.y / h * 2.0, (dst.x + dst.w) / w * 2.0 - 1.0, 1.0 - (dst.y + dst.h) / h * 2.0],
+      rect: [dst.x, dst.y, dst.x + dst.w, dst.y + dst.h],
       uv,
-      params: [opacity.min(1.0), 0.0, 0.0, 0.0],
+      params: [opacity.min(1.0), 0.0, w, h],
+      xf: [rot.cos(), rot.sin(), pivot[0], pivot[1]],
       ..Default::default()
     };
     let views: [Option<ID3D11ShaderResourceView>; 2] = match src {
@@ -530,4 +541,15 @@ pub struct ImageTex {
   srv: ID3D11ShaderResourceView,
   pub w: u32,
   pub h: u32,
+}
+
+#[cfg(test)]
+mod tests {
+  /// the shaders compile (they are compiled when an output opens: a mistake would only
+  /// show then)
+  #[test]
+  fn shaders_compile() {
+    super::compile("vs", "vs_4_0").expect("vertex shader");
+    super::compile("ps", "ps_4_0").expect("pixel shader");
+  }
 }

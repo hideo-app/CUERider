@@ -15,6 +15,20 @@ pub struct SegHeader {
   pub in_written: AtomicU64,
   pub out_written: AtomicU64,
   pub ready: AtomicU32,
+  /// the plugins' own latency in frames (written here)
+  pub latency: AtomicU32,
+  /// parameters CueRider's audio thread fades: each changed one becomes an event
+  pub auto: [AutoSlot; AUTO_SLOTS],
+}
+
+pub const AUTO_SLOTS: usize = 32;
+
+#[repr(C)]
+pub struct AutoSlot {
+  pub sub: AtomicU32,
+  pub id: AtomicU32,
+  pub value: AtomicU64,
+  pub seq: AtomicU32,
   pub _pad: u32,
 }
 
@@ -78,6 +92,6 @@ impl Drop for SegMap {
 mod tests {
   #[test]
   fn header_layout() {
-    assert_eq!(std::mem::size_of::<super::SegHeader>(), 40);
+    assert_eq!(std::mem::size_of::<super::SegHeader>(), 808);
   }
 }

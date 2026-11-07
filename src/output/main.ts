@@ -15,6 +15,7 @@ import { t } from '../i18n'
 import { ensurePlatformReady, mediaUrl } from '../platform'
 import './output.css'
 import { startBusAudio } from './busAudio'
+import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
 
 const params = new URLSearchParams(location.search)
 const wsPort = params.get('ws')
@@ -52,15 +53,28 @@ function handle(m: ToOutput) {
       } else post({ t: 'ended', target, iid: m.iid })
       break
     }
-    case 'fadeSpec':
-      if (texts.has(m.iid)) {
-        if (m.spec.opacity !== undefined) setOpacity(texts.get(m.iid)!, m.spec.opacity, m.spec.duration)
+    case 'fadeSpec': {
+      const box = texts.get(m.iid)
+      if (box) {
+        if (m.spec.opacity !== undefined) setOpacity(box, m.spec.opacity, m.spec.duration)
+        if (m.spec.geometry) {
+          const g = fadeGeometry(textGeo.get(m.iid) ?? geometryOf(undefined), m.spec.geometry, m.spec.relative)
+          textGeo.set(m.iid, g)
+          applyGeometry(box, g, m.spec.duration, 'ease', false)
+        }
         break
       }
-      layers.get(m.iid)?.voice.fade(m.spec)
+      const l = layers.get(m.iid)
+      if (!l) break
+      l.voice.fade(m.spec)
+      if (m.spec.geometry) {
+        l.geo = fadeGeometry(l.geo, m.spec.geometry, m.spec.relative)
+        applyGeometry(l.el, l.geo, m.spec.duration, 'linear', true)
+      }
       break
+    }
     case 'text':
-      showText(m.iid, m.text, m.style, m.fadeIn, m.opacity)
+      showText(m.iid, m.text, m.style, m.fadeIn, m.opacity, geometryOf(m.geometry))
       break
     case 'devamp': {
       const iid = m.iid
@@ -194,20 +208,76 @@ function resolveUrl(file: string): string {
   return `http://127.0.0.1:${wsPort}/media?path=${encodeURIComponent(file)}`
 }
 
+// ---------- transitions (opacity and geometry fade each on their own) ----------
+const transitions = new WeakMap<HTMLElement, Record<string, string>>()
+
+function setTransition(el: HTMLElement, props: string[], seconds: number, timing: string) {
+  const t = transitions.get(el) ?? {}
+  for (const p of props) t[p] = `${p} ${Math.max(0, seconds)}s ${timing}`
+  transitions.set(el, t)
+  el.style.transition = Object.values(t).join(', ')
+}
+
+// ---------- geometry: position, scale, rotation, crop, layer ----------
+/** z-index: the cue's layer first, then the newest above */
+function zOf(g: Geometry): string {
+  return String((g.layer || 0) * 1_000_000 + ++z)
+}
+
+/** where the picture is inside a full-stage video element (object-fit: contain letterboxes it) */
+function pictureBox(el: HTMLElement): { x: number; y: number; w: number; h: number } {
+  const W = el.clientWidth || innerWidth
+  const H = el.clientHeight || innerHeight
+  if (el instanceof HTMLVideoElement && el.style.objectFit === 'contain' && el.videoWidth && el.videoHeight) {
+    const s = Math.min(W / el.videoWidth, H / el.videoHeight)
+    const w = el.videoWidth * s
+    const h = el.videoHeight * s
+    return { x: (W - w) / 2, y: (H - h) / 2, w, h }
+  }
+  return { x: 0, y: 0, w: W, h: H }
+}
+
+/** puts a layer where its geometry says, moving there in `seconds` */
+function applyGeometry(el: HTMLElement, g: Geometry, seconds: number, timing: string, crop: boolean) {
+  const props = ['translate', 'rotate', 'scale', ...(crop ? ['clip-path'] : [])]
+  setTransition(el, props, seconds, timing)
+  const set = () => {
+    el.style.translate = `${g.x}vw ${g.y}vh`
+    el.style.rotate = `${g.rotation}deg`
+    el.style.scale = `${g.scale} ${g.scaleY ?? g.scale}`
+    if (crop) {
+      const b = pictureBox(el)
+      const W = el.clientWidth || innerWidth
+      const H = el.clientHeight || innerHeight
+      const c = g.crop
+      el.style.clipPath = `inset(${b.y + (b.h * c.t) / 100}px ${W - b.x - b.w + (b.w * c.r) / 100}px ${H - b.y - b.h + (b.h * c.b) / 100}px ${b.x + (b.w * c.l) / 100}px)`
+    }
+  }
+  // next frame so a transition runs from where it is
+  if (seconds > 0) requestAnimationFrame(set)
+  else set()
+}
+
+// the crop follows the picture's place in its element (size known later, window resized)
+addEventListener('resize', () => layers.forEach((l) => applyGeometry(l.el, l.geo, 0, 'linear', true)))
+
 // ---------- text layers (titles / lower thirds) ----------
 const texts = new Map<string, HTMLDivElement>()
+const textGeo = new Map<string, Geometry>()
 
 function setOpacity(el: HTMLElement, value: number, seconds: number) {
-  el.style.transition = `opacity ${Math.max(0, seconds)}s ease`
+  setTransition(el, ['opacity'], seconds, 'ease')
   // next frame so the transition runs from the current value
   requestAnimationFrame(() => (el.style.opacity = String(value)))
 }
 
-function showText(iid: string, text: string, st: TextStyle, fadeIn: number, opacity: number) {
+function showText(iid: string, text: string, st: TextStyle, fadeIn: number, opacity: number, geo: Geometry) {
   hideText(iid, 0)
   const box = document.createElement('div')
   box.className = `text-layer pos-${st.position}`
-  box.style.zIndex = String(++z)
+  box.style.zIndex = zOf(geo)
+  textGeo.set(iid, geo)
+  applyGeometry(box, geo, 0, 'ease', false)
   box.style.textAlign = st.align
   box.style.setProperty('--dx', `${st.offsetX}%`)
   box.style.setProperty('--dy', `${st.offsetY}%`)
@@ -234,6 +304,7 @@ function hideText(iid: string, fade: number) {
   const box = texts.get(iid)
   if (!box) return
   texts.delete(iid)
+  textGeo.delete(iid)
   setOpacity(box, 0, fade)
   setTimeout(() => box.remove(), Math.max(0, fade) * 1000 + 50)
 }
@@ -246,6 +317,8 @@ interface Layer {
   el: HTMLVideoElement
   voice: MediaVoice
   explicitStop: boolean
+  /** position, scale, rotation, crop now */
+  geo: Geometry
 }
 const layers = new Map<string, Layer>()
 const held: HTMLVideoElement[] = []
@@ -301,7 +374,14 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   const el = document.createElement('video')
   el.className = 'layer'
   el.style.objectFit = m.fit
-  el.style.zIndex = String(++z)
+  const geo = geometryOf(m.geometry)
+  el.style.zIndex = zOf(geo)
+  applyGeometry(el, geo, 0, 'linear', true)
+  // the crop is placed on the picture once its size is known
+  el.addEventListener('loadedmetadata', () => {
+    const l = layers.get(m.iid)
+    if (l?.el === el) applyGeometry(el, l.geo, 0, 'linear', true)
+  })
   // picture fade-in: start transparent, the voice dissolves it in once playing
   el.style.opacity = m.opts.fadePicture && m.opts.fadeIn > 0 ? '0' : String(m.opacity ?? 1)
   el.playsInline = true
@@ -316,10 +396,10 @@ async function play(m: Extract<ToOutput, { t: 'play' }>) {
   voice.unloadOnEnd = !m.holdLastFrame
   voice.opacity = m.opacity ?? 1
   voice.onOpacity = (value, seconds) => {
-    el.style.transition = `opacity ${Math.max(0, seconds)}s linear`
+    setTransition(el, ['opacity'], seconds, 'linear')
     el.style.opacity = String(value)
   }
-  const layer: Layer = { el, voice, explicitStop: false }
+  const layer: Layer = { el, voice, explicitStop: false, geo }
   layers.set(m.iid, layer)
   voice.onError = (msg) => post({ t: 'error', target, iid: m.iid, message: msg })
   voice.onEnded = () => {

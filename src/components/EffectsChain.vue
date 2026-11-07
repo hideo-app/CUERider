@@ -135,6 +135,7 @@ async function openWindow(s: FxSlot) {
 
 // ---------- meters (gain reduction)
 const gr = ref<number[]>([])
+const latency = ref<{ ms: number; compensated: boolean } | null>(null)
 let meterTimer: ReturnType<typeof setInterval> | null = null
 const hasGr = (s: FxSlot) => s.kind === 'comp' || s.kind === 'limiter' || s.kind === 'gate'
 
@@ -143,9 +144,10 @@ onMounted(() => {
   if (!fx.scanned) void scanPlugins()
   if (list.value.some((s) => s.kind === 'clap')) void fxRefreshInfo(props.owner)
   meterTimer = setInterval(async () => {
-    if (!list.value.some(hasGr)) return
-    const m = await fxMeters([props.owner])
-    gr.value = m[props.owner] ?? []
+    if (!list.value.length) return
+    const m = (await fxMeters([props.owner]))[props.owner]
+    gr.value = m?.gr ?? []
+    latency.value = m && m.latencyMs > 0.05 ? { ms: m.latencyMs, compensated: m.compensated } : null
   }, 120)
 })
 watch(
@@ -241,6 +243,7 @@ onBeforeUnmount(() => {
       </li>
     </ol>
     <p v-else class="muted small">{{ t('fx.none') }}</p>
+    <p v-if="latency" class="muted small">{{ latency.compensated ? t('fx.latencyCompensated', { ms: latency.ms.toFixed(1) }) : owner.startsWith('bus:') ? t('fx.latencyBus', { ms: latency.ms.toFixed(1) }) : t('fx.latencyLive', { ms: latency.ms.toFixed(1) }) }}</p>
     <div class="adds">
       <select class="add" :disabled="list.length >= MAX_FX" :aria-label="t('fx.add')" @change="add">
         <option value="">{{ t('fx.add') }}</option>

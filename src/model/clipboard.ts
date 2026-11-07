@@ -101,17 +101,17 @@ export const PROPERTY_GROUPS: PropertyGroup[] = [
   { key: 'trim', fields: ['startAt', 'endAt', 'slices', 'firstSlicePlayCount'], types: MEDIA },
   { key: 'output', fields: ['bus', 'transition', 'transitionTime'], types: MEDIA },
   { key: 'effects', fields: ['effects'], types: [...MEDIA, 'mic'] },
-  { key: 'picture', fields: ['target', 'fit', 'opacity', 'holdLastFrame'], types: ['video', 'text'] },
+  { key: 'picture', fields: ['target', 'fit', 'opacity', 'holdLastFrame', 'geometry'], types: ['video', 'text'] },
   { key: 'textStyle', fields: ['style'], types: ['text'] },
   { key: 'duration', fields: ['duration'], types: ['wait', 'text', 'fade', 'midi', 'timecode', 'mic'] },
   { key: 'midiMessage', fields: ['outputId', 'kind', 'channel', 'data1', 'data2', 'hold'], types: ['midi'] },
-  { key: 'fadeShape', fields: ['curve', 'intensity', 'relative', 'level', 'pan', 'rate', 'opacity', 'matrix', 'stopWhenDone'], types: ['fade'] },
+  { key: 'fadeShape', fields: ['curve', 'intensity', 'relative', 'level', 'pan', 'rate', 'opacity', 'matrix', 'effects', 'geometry', 'stopWhenDone'], types: ['fade'] },
   { key: 'stopFade', fields: ['fadeTime'], types: ['stop'] },
   { key: 'groupMode', fields: ['mode', 'shuffle', 'loop', 'crossfade', 'crossfadeTime'], types: ['group'] },
 ]
 
 type Obj = Record<string, unknown>
-const OPTIONAL_FIELDS = ['effects']
+const OPTIONAL_FIELDS = ['effects', 'geometry']
 
 function getPath(o: Obj, path: string): { ok: boolean; value: unknown } {
   let cur: unknown = o

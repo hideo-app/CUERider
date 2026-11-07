@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::audio::curves::{Curve, Param};
+
 use builtin::{Comp, Delay, Eq, Gate, Limiter, ParamDef, COMP_PARAMS, DELAY_PARAMS, EQ_PARAMS, GATE_PARAMS, LIMITER_PARAMS};
 
 /// effects in a chain at most
@@ -83,11 +85,13 @@ pub fn param_number(kind: FxKind, key: &str) -> Option<u32> {
 /// what the control side reads about a chain: gain reduction per slot (dB, held until read)
 pub struct ChainMeters {
   pub gr: [AtomicU32; MAX_SLOTS],
+  /// the chain's latency in frames
+  pub latency: AtomicU32,
 }
 
 impl ChainMeters {
   pub fn new() -> Arc<Self> {
-    Arc::new(ChainMeters { gr: std::array::from_fn(|_| AtomicU32::new(0)) })
+    Arc::new(ChainMeters { gr: std::array::from_fn(|_| AtomicU32::new(0)), latency: AtomicU32::new(0) })
   }
   /// gain reduction of each slot since the last read
   #[cfg(test)]
@@ -125,15 +129,25 @@ struct Slot {
   fx: Fx,
 }
 
+/// a parameter being faded (a Fade cue)
+struct FxRamp {
+  slot: usize,
+  param: u32,
+  value: Param,
+}
+
 pub struct Chain {
   slots: Vec<Slot>,
   pub meters: Arc<ChainMeters>,
+  ramps: [Option<FxRamp>; MAX_SLOTS],
 }
 
 impl Chain {
   /// makes the effects of `specs` for `ch` channels at `rate` (CLAP runs through `host`,
   /// labelled with the chain's `owner`: "bus:<id>", "input:<id>", "cue:<id>")
-  pub fn build(specs: &[FxSpec], ch: usize, rate: u32, host: Option<&ext::FxHost>, owner: &str) -> Chain {
+  /// `block`: the device's frames per callback (0 = not known): plugin runs are read that
+  /// much (plus a margin) behind
+  pub fn build(specs: &[FxSpec], ch: usize, rate: u32, block: usize, host: Option<&ext::FxHost>, owner: &str) -> Chain {
     let meters = ChainMeters::new();
     let mut slots: Vec<Slot> = Vec::with_capacity(specs.len().min(MAX_SLOTS));
     let specs = &specs[..specs.len().min(MAX_SLOTS)];
@@ -147,7 +161,7 @@ impl Chain {
           j += 1;
         }
         let run = &specs[i..j];
-        let seg = host.and_then(|h| h.segment(run, ch, rate, owner));
+        let seg = host.and_then(|h| h.segment(run, ch, rate, block, owner));
         let start = slots.len();
         for (k, r) in run.iter().enumerate() {
           let fx = match (&seg, k) {
@@ -179,16 +193,16 @@ impl Chain {
       slots.push(Slot { bypass: s.bypass, fx });
       i += 1;
     }
-    Chain { slots, meters }
+    Chain { slots, meters, ramps: std::array::from_fn(|_| None) }
   }
 
   /// the chains of several owners one after the other (an input's effects, then its Mic
   /// cue's): plugin runs never cross from one owner to the next
-  pub fn build_parts(parts: &[(String, Vec<FxSpec>)], ch: usize, rate: u32, host: Option<&ext::FxHost>) -> Chain {
-    let mut out = Chain { slots: Vec::new(), meters: ChainMeters::new() };
+  pub fn build_parts(parts: &[(String, Vec<FxSpec>)], ch: usize, rate: u32, block: usize, host: Option<&ext::FxHost>) -> Chain {
+    let mut out = Chain { slots: Vec::new(), meters: ChainMeters::new(), ramps: std::array::from_fn(|_| None) };
     for (owner, specs) in parts {
       let room = MAX_SLOTS - out.slots.len();
-      let c = Chain::build(&specs[..specs.len().min(room)], ch, rate, host, owner);
+      let c = Chain::build(&specs[..specs.len().min(room)], ch, rate, block, host, owner);
       let off = out.slots.len();
       out.slots.extend(c.slots.into_iter().map(|mut s| {
         if let Fx::InRun(start, k) = s.fx {
@@ -210,6 +224,8 @@ impl Chain {
       return;
     }
     let buf = &mut buf[..frames * ch];
+    self.advance_ramps(frames);
+    self.meters.latency.store(self.latency() as u32, Ordering::Relaxed);
     for (i, slot) in self.slots.iter_mut().enumerate() {
       // a run's bypasses are per plugin, in the host
       if slot.bypass && !matches!(slot.fx, Fx::Ext(_)) {
@@ -235,6 +251,79 @@ impl Chain {
       };
       self.meters.hold(i, gr);
     }
+  }
+
+  /// fades parameter `param` of slot `slot` to `to` over `frames` (`from`: NaN = where it is;
+  /// a plugin's value is not known here, so its fade needs `from`)
+  pub fn fade(&mut self, slot: usize, param: u32, from: f32, to: f32, frames: u64, curve: Curve, intensity: f32) {
+    let Some(s) = self.slots.get(slot) else { return };
+    let start = match &s.fx {
+      Fx::Eq(e) => e.get(param as usize),
+      Fx::Comp(c) => c.get(param as usize),
+      Fx::Limiter(l) => l.get(param as usize),
+      Fx::Gate(g) => g.get(param as usize),
+      Fx::Delay(d) => d.get(param as usize),
+      Fx::Ext(_) | Fx::InRun(..) => f32::NAN,
+      Fx::Pass => return,
+    };
+    let start = if from.is_finite() { from } else { start };
+    if !start.is_finite() {
+      return;
+    }
+    let mut value = Param::new(start);
+    value.ramp_to(to, frames, curve, intensity, false);
+    let ramp = FxRamp { slot, param, value };
+    // the same parameter faded again: replaced
+    if let Some(r) = self.ramps.iter_mut().find(|r| r.as_ref().is_some_and(|r| r.slot == slot && r.param == param)) {
+      *r = Some(ramp);
+    } else if let Some(r) = self.ramps.iter_mut().find(|r| r.is_none()) {
+      *r = Some(ramp);
+    }
+  }
+
+  fn advance_ramps(&mut self, frames: usize) {
+    for i in 0..MAX_SLOTS {
+      let Some(r) = self.ramps[i].as_mut() else { continue };
+      let (_, v) = r.value.advance(frames);
+      let (slot, param, done) = (r.slot, r.param, !r.value.is_ramping());
+      // a plugin's value goes to its run's segment (the host reads it before processing)
+      let (target, sub) = match self.slots[slot].fx {
+        Fx::InRun(start, k) => (start, Some(k)),
+        Fx::Ext(_) => (slot, Some(0)),
+        _ => (slot, None),
+      };
+      match (sub, &mut self.slots[target].fx) {
+        (Some(k), Fx::Ext(seg)) => seg.automate(k as u32, param, v as f64),
+        (None, fx) => set_builtin(fx, param, v),
+        _ => {}
+      }
+      if done {
+        self.ramps[i] = None;
+      }
+    }
+  }
+
+  /// frames the chain delays its sound by (look-ahead, plugins and their host)
+  pub fn latency(&self) -> usize {
+    self
+      .slots
+      .iter()
+      .map(|s| match &s.fx {
+        Fx::Limiter(l) if !s.bypass => l.latency(),
+        Fx::Ext(seg) => seg.latency(),
+        _ => 0,
+      })
+      .sum()
+  }
+
+  /// the most frames one call may carry: a plugin run reads its output that far behind
+  pub fn max_chunk(&self) -> usize {
+    self.slots.iter().filter_map(|s| if let Fx::Ext(seg) = &s.fx { Some(seg.delay()) } else { None }).filter(|d| *d > 0).min().unwrap_or(usize::MAX)
+  }
+
+  /// the plugins' host has processed everything given to it
+  pub fn caught_up(&self) -> bool {
+    self.slots.iter().all(|s| if let Fx::Ext(seg) = &s.fx { seg.caught_up() } else { true })
   }
 
   /// every plugin run has its host instances going (a voice waits for them before starting)
@@ -263,13 +352,32 @@ pub struct Parts {
   pub parts: Vec<(String, Vec<FxSpec>)>,
   pub ch: usize,
   pub rate: u32,
+  /// the device's frames per callback (0 = not known)
+  pub block: usize,
   pub meters: Option<Arc<ChainMeters>>,
 }
 
 impl Parts {
-  pub fn new(parts: Vec<(String, Vec<FxSpec>)>, ch: usize, rate: u32) -> Parts {
-    Parts { parts, ch, rate, meters: None }
+  pub fn new(parts: Vec<(String, Vec<FxSpec>)>, ch: usize, rate: u32, block: usize) -> Parts {
+    Parts { parts, ch, rate, block, meters: None }
   }
+
+  /// slot `i` of the whole chain: its kind (to number a parameter key)
+  pub fn kind_of(&self, mut i: usize) -> Option<FxKind> {
+    for (_, s) in &self.parts {
+      if i < s.len() {
+        return Some(s[i].kind);
+      }
+      i -= s.len();
+    }
+    None
+  }
+
+  /// the slot of the whole chain with id `id` (any owner)
+  pub fn find(&self, id: &str) -> Option<usize> {
+    self.parts.iter().flat_map(|(_, s)| s.iter()).position(|x| x.id == id)
+  }
+
 
   pub fn is_empty(&self) -> bool {
     self.parts.iter().all(|(_, s)| s.is_empty())
@@ -281,7 +389,7 @@ impl Parts {
       self.meters = None;
       return None;
     }
-    let c = Chain::build_parts(&self.parts, self.ch, self.rate, host);
+    let c = Chain::build_parts(&self.parts, self.ch, self.rate, self.block, host);
     self.meters = Some(c.meters.clone());
     Some(Box::new(c))
   }
@@ -311,6 +419,11 @@ impl Parts {
       return None;
     }
     Some(changes(&old, specs).into_iter().map(|(s, p, v)| (s + off, p, v)).collect())
+  }
+
+  /// the chain's latency in milliseconds
+  pub fn latency_ms(&self) -> f32 {
+    self.meters.as_ref().map_or(0.0, |m| m.latency.load(Ordering::Relaxed) as f32 * 1000.0 / self.rate.max(1) as f32)
   }
 
   /// `owner`'s slots' gain reduction since the last read
@@ -380,7 +493,7 @@ mod tests {
   #[test]
   fn a_chain_runs_its_effects_in_order_and_meters_them() {
     let specs = vec![spec("a", FxKind::Eq, &[("gain", 6.0)]), spec("b", FxKind::Limiter, &[("ceiling", -6.0)])];
-    let mut c = Chain::build(&specs, 2, 48000, None, "t");
+    let mut c = Chain::build(&specs, 2, 48000, 0, None, "t");
     let mut buf = vec![0.5; 2 * 4800];
     c.process(&mut buf, 4800, 2);
     let peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
@@ -394,6 +507,22 @@ mod tests {
     let mut buf = vec![0.25; 2 * 100];
     c.process(&mut buf, 100, 2);
     assert!(buf.iter().all(|v| *v == 0.25));
+  }
+
+  #[test]
+  fn a_fade_moves_a_built_in_parameter() {
+    let mut c = Chain::build(&[spec("a", FxKind::Eq, &[])], 1, 48000, 0, None, "t");
+    let p = param_number(FxKind::Eq, "gain").unwrap();
+    c.fade(0, p, f32::NAN, -6.0, 4800, Curve::Linear, 0.5);
+    let mut levels = Vec::new();
+    for _ in 0..12 {
+      let mut buf = vec![1.0f32; 480];
+      c.process(&mut buf, 480, 1);
+      levels.push(buf[479]);
+    }
+    // down step by step, then held at -6 dB
+    assert!(levels.windows(2).take(9).all(|w| w[1] < w[0]), "{levels:?}");
+    assert!((levels[11] - 0.501).abs() < 0.002, "{levels:?}");
   }
 
   #[test]

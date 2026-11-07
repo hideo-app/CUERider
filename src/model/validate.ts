@@ -21,6 +21,7 @@ export interface Issue {
     | 'warn.badSlices'
     | 'warn.networkIncomplete'
     | 'warn.noInput'
+    | 'warn.clapWeb'
   params?: Record<string, string | number>
 }
 
@@ -55,7 +56,7 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
       if ((needsMedia && !isMediaCue(t)) || (c.type === 'fade' && !fadeable)) out.push({ key: 'warn.targetType' })
     }
   }
-  if (c.type === 'fade' && !c.level.enabled && !c.pan.enabled && !c.rate.enabled && !c.opacity.enabled && !c.matrix.enabled) out.push({ key: 'warn.fadeNoParam' })
+  if (c.type === 'fade' && !c.level.enabled && !c.pan.enabled && !c.rate.enabled && !c.opacity.enabled && !c.matrix.enabled && !(c.effects.enabled && c.effects.targets.length) && !Object.values(c.geometry).some((p) => p.enabled)) out.push({ key: 'warn.fadeNoParam' })
 
   if (parent?.mode === 'timeline' && c.continueMode !== 'none') out.push({ key: 'warn.timelineContinue' })
   if (parent?.mode === 'playlist' && parent.crossfade && isMediaCue(c) && mediaLength(c) > 0 && mediaLength(c) <= parent.crossfadeTime)
@@ -63,6 +64,10 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
 
   if (isGroupCue(c) && !c.children.length) out.push({ key: 'warn.emptyGroup' })
   if (c.type === 'mic' && !c.input) out.push({ key: 'warn.noInput' })
+  // CLAP plugins play only in the desktop engine: an URL, or a speed that keeps the pitch,
+  // plays in the Web Audio one (its built-in effects do, its plugins pass it dry)
+  if (isMediaCue(c) && c.effects?.some((s) => s.kind === 'clap') && (/^(https?|blob):/i.test(c.file) || (c.preservePitch && (c.rate || 1) !== 1)))
+    out.push({ key: 'warn.clapWeb' })
   if (c.type === 'network' && (c.protocol === 'osc' ? !c.host || !c.address : !/^https?:\/\/.+/.test(c.url))) out.push({ key: 'warn.networkIncomplete' })
   return out
 }

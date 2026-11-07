@@ -148,10 +148,18 @@ export function fxResend() {
   sent.clear()
 }
 
-/** gain reduction per slot (dB) of each owner's chain since the last read */
-export function fxMeters(owners: string[]): Promise<Record<string, number[]>> {
+export interface FxMeter {
+  /** gain reduction per slot (dB) since the last read */
+  gr: number[]
+  latencyMs: number
+  /** made up for: a file is read ahead, heard on time */
+  compensated: boolean
+}
+
+/** each owner's chain: gain reduction, latency (the newest voice of a cue) */
+export function fxMeters(owners: string[]): Promise<Record<string, FxMeter>> {
   if (!isTauri || !owners.length) return Promise.resolve({})
-  return tauriInvoke<Record<string, number[]>>('audio_fx_meters', { owners }).catch(() => ({}))
+  return tauriInvoke<Record<string, FxMeter>>('audio_fx_meters', { owners }).catch(() => ({}))
 }
 
 /** opens a plugin's window; `run` = the owner's whole chain (the run around the slot is used) */

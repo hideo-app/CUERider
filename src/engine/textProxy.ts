@@ -6,6 +6,7 @@ import type { FadeSpec, Handle } from './handle'
 import { Timer } from './handle'
 import { videoBridge, type LinkedOutput } from './videoBridge'
 import type { TextCue } from '../types'
+import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
 
 export class TextProxy implements Handle, LinkedOutput {
   readonly iid: string
@@ -14,6 +15,8 @@ export class TextProxy implements Handle, LinkedOutput {
   private timer: Timer
   private finished = false
   private opacity: number
+  /** position, scale, rotation now (followed through fades) */
+  private geometry: Geometry | undefined
   private stopTimeout: ReturnType<typeof setTimeout> | null = null
   private started = false
   onEnded?: () => void
@@ -26,6 +29,7 @@ export class TextProxy implements Handle, LinkedOutput {
     this.cue = JSON.parse(JSON.stringify(cue))
     this.fadeIn = fadeIn
     this.opacity = cue.opacity
+    this.geometry = cue.geometry ? geometryOf(cue.geometry) : undefined
     // 0 = until stopped; the end fade-out happens inside the duration
     this.timer = new Timer(cue.duration > 0 ? cue.duration : Infinity, () => this.stop(this.cue.fadeOut), already)
   }
@@ -34,12 +38,17 @@ export class TextProxy implements Handle, LinkedOutput {
     return this.opacity
   }
 
+  get currentGeometry() {
+    return this.geometry
+  }
+
   /**
    * takes over a title an earlier page showed, instead of `start`: its time goes on from
    * `already`; `onOutput` = the output still shows it (else it is shown again, no fade)
    */
-  adopt(opacity: number, onOutput: boolean, paused: boolean) {
+  adopt(opacity: number, onOutput: boolean, paused: boolean, geometry?: Geometry) {
     this.opacity = opacity
+    if (geometry) this.geometry = geometryOf(geometry)
     this.timer.start()
     if (paused) this.timer.pause()
     this.started = true
@@ -80,7 +89,7 @@ export class TextProxy implements Handle, LinkedOutput {
   }
 
   private show(fadeIn: number) {
-    this.send({ t: 'text', text: this.cue.text, style: this.cue.style, fadeIn, opacity: this.opacity })
+    this.send({ t: 'text', text: this.cue.text, style: this.cue.style, fadeIn, opacity: this.opacity, ...(this.geometry ? { geometry: this.geometry } : {}) })
   }
 
   remoteLost() {}
@@ -98,9 +107,13 @@ export class TextProxy implements Handle, LinkedOutput {
   }
 
   fade(spec: FadeSpec) {
-    if (spec.opacity !== undefined) {
-      this.opacity = Math.max(0, Math.min(1, spec.relative ? this.opacity * spec.opacity : spec.opacity))
-      this.send({ t: 'fadeSpec', spec: { ...spec, opacity: this.opacity, relative: false } })
+    // resolved here: the outputs get where it goes
+    if (spec.opacity !== undefined) this.opacity = Math.max(0, Math.min(1, spec.relative ? this.opacity * spec.opacity : spec.opacity))
+    if (spec.geometry) this.geometry = fadeGeometry(geometryOf(this.geometry), spec.geometry, spec.relative)
+    if (spec.opacity !== undefined || spec.geometry) {
+      const g = this.geometry
+      const geometry = spec.geometry && g ? { x: g.x, y: g.y, scale: g.scale, scaleY: g.scaleY ?? g.scale, rotation: g.rotation, crop: g.crop } : undefined
+      this.send({ t: 'fadeSpec', spec: { ...spec, opacity: spec.opacity !== undefined ? this.opacity : undefined, geometry, relative: false } })
     }
     if (spec.stopWhenDone) this.stop(spec.duration)
   }

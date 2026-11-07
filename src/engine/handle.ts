@@ -1,3 +1,5 @@
+import type { GeoFade } from '../model/geometry'
+import type { FxSlot } from '../types'
 /** Common interface for anything that "runs" after a cue is fired */
 export interface Handle {
   readonly elapsed: number
@@ -16,6 +18,8 @@ export interface Handle {
   devamp?(mode: 'slice' | 'cue', onSliceEnd?: () => void): void
   /** optional: extra gain for ducking (1 = none), applied with its own ramp */
   duck?(gain: number, seconds: number): void
+  /** optional: the cue's effects changed while it plays (Web Audio voices) */
+  setEffects?(list: FxSlot[] | undefined): void
   /** native engine voice id: a video picture on the output window follows its clock */
   readonly clockId?: number
   /** current values, for "relative" fades and "set from target" */
@@ -39,6 +43,10 @@ export interface FadeSpec {
   opacity?: number
   /** crosspoints and output levels to fade to (dB) */
   matrix?: { matrix: (number | null)[][]; outLevels: number[] }
+  /** effect parameters to fade (the target's slots by id) */
+  fx?: { slot: string; param: string; value: number }[]
+  /** picture position, scale, rotation, crop (relative: added, scale multiplied) */
+  geometry?: GeoFade
   stopWhenDone: boolean
 }
 

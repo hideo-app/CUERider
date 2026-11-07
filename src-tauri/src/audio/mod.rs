@@ -59,6 +59,12 @@ struct BusSlot {
   outputs: AtomicU32,
   /// sample rate of its device
   rate: AtomicU32,
+  /// frames per callback of its device (0 = not known yet)
+  block: AtomicU32,
+  /// latency of its effects (frames, from the mixer) and the alignment last asked for
+  fx_latency: Arc<AtomicU32>,
+  align_sent: AtomicU32,
+  has_line: AtomicBool,
 }
 
 impl BusSlot {
@@ -66,14 +72,20 @@ impl BusSlot {
     let (ctx, crx) = rtrb::RingBuffer::new(1024);
     let (ttx, trx) = rtrb::RingBuffer::new(1024);
     let peaks = new_peaks();
+    let mixer = BusMixer::new(crx, ttx, peaks.clone());
+    let fx_latency = mixer.fx_latency.clone();
     BusSlot {
-      mixer: Mutex::new(BusMixer::new(crx, ttx, peaks.clone())),
+      mixer: Mutex::new(mixer),
       cmds: Mutex::new(ctx),
       trash: Mutex::new(trx),
       peaks,
       stream: AtomicU32::new(0),
       outputs: AtomicU32::new(2),
       rate: AtomicU32::new(DEFAULT_RATE),
+      block: AtomicU32::new(0),
+      fx_latency,
+      align_sent: AtomicU32::new(0),
+      has_line: AtomicBool::new(false),
     }
   }
 
@@ -84,6 +96,10 @@ impl BusSlot {
   fn rate(&self) -> u32 {
     self.rate.load(Ordering::Relaxed)
   }
+
+  fn block(&self) -> usize {
+    self.block.load(Ordering::Relaxed) as usize
+  }
 }
 
 struct Shared {
@@ -91,6 +107,8 @@ struct Shared {
   buses: [BusSlot; MAX_BUSES],
   /// slot → bus id (None = free); written by the control thread when the config changes
   names: Mutex<Vec<Option<String>>>,
+  /// buses on one device are delayed to the slowest one's effects (EngineConfig.alignBuses)
+  align: AtomicBool,
 }
 
 impl Shared {
@@ -181,6 +199,13 @@ pub struct EngineConfig {
   /// audio inputs (Mic cues play them)
   #[serde(default)]
   pub inputs: Vec<inputs::InputConfig>,
+  /// buses on one device wait for the slowest one's effects (they stay on time together)
+  #[serde(default = "yes")]
+  pub align_buses: bool,
+}
+
+fn yes() -> bool {
+  true
 }
 
 #[derive(Serialize, Clone)]
@@ -689,6 +714,9 @@ impl Control {
         Ok(si) => {
           let s = &self.streams[si];
           slot.rate.store(s.rate, Ordering::Relaxed);
+          // the block asked for (ASIO), else what the callbacks have been
+          let b = s.buffer.load(Ordering::Relaxed).max(s.asked);
+          slot.block.store(b, Ordering::Relaxed);
           slot.stream.store(s.serial, Ordering::Relaxed);
           used.push(s.serial);
         }
@@ -979,10 +1007,36 @@ pub enum Op {
     /// crosspoints to fade to
     #[serde(default)]
     matrix: Option<MatrixSpec>,
+    /// effect parameters to fade
+    #[serde(default)]
+    fx: Vec<FxFadeReq>,
   },
   Duck { gain: f32, seconds: f64 },
   /// leave the current loop: `whole` = ignore every loop from now on
   Devamp { whole: bool },
+}
+
+/// an effect chain's meters for the UI
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FxMeter {
+  /// gain reduction per slot, dB
+  pub gr: Vec<f32>,
+  pub latency_ms: f32,
+  /// its latency is made up for (a file read ahead): heard on time
+  pub compensated: bool,
+}
+
+/// one effect parameter of a Fade cue: the slot (by id), the parameter (built-in key or
+/// CLAP id), where from (a plugin's: the UI knows it), where to
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FxFadeReq {
+  pub slot: String,
+  pub key: String,
+  #[serde(default)]
+  pub from: Option<f32>,
+  pub to: f32,
 }
 
 #[derive(Serialize, Clone)]
@@ -1074,7 +1128,7 @@ impl AudioEngine {
   }
 
   fn start_with(emit: Box<dyn Fn(StatePayload) + Send>) -> Arc<AudioEngine> {
-    let shared = Arc::new(Shared { buses: std::array::from_fn(|_| BusSlot::new()), names: Mutex::new(vec![None; MAX_BUSES]) });
+    let shared = Arc::new(Shared { buses: std::array::from_fn(|_| BusSlot::new()), names: Mutex::new(vec![None; MAX_BUSES]), align: AtomicBool::new(true) });
     let (tx, rx) = mpsc::channel();
     let status = Arc::new(Mutex::new(Vec::new()));
     let ins: inputs::Inputs = Arc::new(Mutex::new(inputs::InputTable::default()));
@@ -1128,6 +1182,7 @@ impl AudioEngine {
   fn configure(&self, cfg: EngineConfig) -> Vec<DeviceStatus> {
     let (done_tx, done_rx) = mpsc::channel();
     let enabled = cfg.enabled;
+    self.shared.align.store(cfg.align_buses, Ordering::Relaxed);
     if self.ctl.lock().unwrap().send(Ctl::Configure(cfg, done_tx)).is_ok() {
       let _ = done_rx.recv_timeout(Duration::from_secs(10));
     }
@@ -1137,10 +1192,11 @@ impl AudioEngine {
       for (bus, parts) in bf.iter_mut() {
         let Ok(i) = self.shared.slot(bus) else { continue };
         let slot = &self.shared.buses[i];
-        let (rate, outs) = (slot.rate(), slot.outputs.load(Ordering::Relaxed) as usize);
-        if parts.rate != rate || parts.ch != outs {
+        let (rate, outs, block) = (slot.rate(), slot.outputs.load(Ordering::Relaxed) as usize, slot.block());
+        if parts.rate != rate || parts.ch != outs || parts.block != block {
           parts.rate = rate;
           parts.ch = outs;
+          parts.block = block;
           let chain = parts.build(Some(&self.fx_host));
           let _ = slot.send(Cmd::FxChain { id: BUS_ID, chain });
         }
@@ -1184,13 +1240,14 @@ impl AudioEngine {
   }
 
   fn prepared_chain(&self, it: &PrepItem, rate: u32) -> Option<(Vec<FxSpec>, Parts, Box<Chain>)> {
-    let mut parts = Parts::new(vec![(it.fx_owner.clone(), it.effects.clone())], fx_channels(it.channels), rate);
+    let block = self.shared.slot(&it.bus).map_or(0, |i| self.shared.buses[i].block());
+    let mut parts = Parts::new(vec![(it.fx_owner.clone(), it.effects.clone())], fx_channels(it.channels), rate, block);
     let chain = parts.build(Some(&self.fx_host))?;
     Some((it.effects.clone(), parts, chain))
   }
 
   /// a cue's effects for a voice: those started ahead when they match, else made now
-  fn voice_chain(&self, key: Option<&PrepKey>, effects: &[FxSpec], owner: &str, channels: u32, rate: u32) -> (Option<Parts>, Option<Box<Chain>>) {
+  fn voice_chain(&self, key: Option<&PrepKey>, effects: &[FxSpec], owner: &str, channels: u32, rate: u32, block: usize) -> (Option<Parts>, Option<Box<Chain>>) {
     if effects.is_empty() {
       return (None, None);
     }
@@ -1208,7 +1265,7 @@ impl AudioEngine {
         return (Some(parts), Some(chain));
       }
     }
-    let mut parts = Parts::new(vec![(owner.to_string(), effects.to_vec())], fx_channels(channels), rate);
+    let mut parts = Parts::new(vec![(owner.to_string(), effects.to_vec())], fx_channels(channels), rate, block);
     let chain = parts.build(Some(&self.fx_host));
     (Some(parts), chain)
   }
@@ -1220,7 +1277,7 @@ impl AudioEngine {
       if let Ok(i) = self.shared.slot(bus) {
         let slot = &self.shared.buses[i];
         let mut bf = self.bus_fx.lock().unwrap();
-        let parts = bf.entry(bus.to_string()).or_insert_with(|| Parts::new(vec![(owner.to_string(), Vec::new())], slot.outputs.load(Ordering::Relaxed) as usize, slot.rate()));
+        let parts = bf.entry(bus.to_string()).or_insert_with(|| Parts::new(vec![(owner.to_string(), Vec::new())], slot.outputs.load(Ordering::Relaxed) as usize, slot.rate(), slot.block()));
         match parts.update(owner, &specs) {
           Some(changes) => {
             for (s, p, v) in changes {
@@ -1258,23 +1315,61 @@ impl AudioEngine {
     self.fx_host.update(owner, &specs);
   }
 
-  /// gain reduction per slot of each owner's chain since the last read (its newest voice)
-  fn fx_meters(&self, owners: &[String]) -> HashMap<String, Vec<f32>> {
+  /// gain reduction per slot of each owner's chain since the last read (its newest voice),
+  /// and the chain's latency
+  fn fx_meters(&self, owners: &[String]) -> HashMap<String, FxMeter> {
     let mut out = HashMap::new();
     for o in owners {
       if let Some(bus) = o.strip_prefix("bus:") {
-        if let Some(m) = self.bus_fx.lock().unwrap().get(bus).and_then(|p| p.meters_of(o)) {
-          out.insert(o.clone(), m);
+        if let Some(p) = self.bus_fx.lock().unwrap().get(bus) {
+          if let Some(gr) = p.meters_of(o) {
+            out.insert(o.clone(), FxMeter { gr, latency_ms: p.latency_ms(), compensated: false });
+          }
         }
         continue;
       }
       let voices = self.voices.lock().unwrap();
       let newest = voices.iter().filter(|(_, v)| !v.gone && v.fx.as_ref().is_some_and(|p| p.has(o))).max_by_key(|(id, _)| **id);
-      if let Some(m) = newest.and_then(|(_, v)| v.fx.as_ref()?.meters_of(o)) {
-        out.insert(o.clone(), m);
+      if let Some((_, v)) = newest {
+        let p = v.fx.as_ref().unwrap();
+        if let Some(gr) = p.meters_of(o) {
+          // a file is read ahead by the latency (heard on time); an input is live
+          out.insert(o.clone(), FxMeter { gr, latency_ms: p.latency_ms(), compensated: !v.path.is_empty() });
+        }
       }
     }
     out
+  }
+
+  /// buses sharing a device wait for the slowest one's effects: each is delayed by the
+  /// difference (only when some bus there has effects that delay)
+  fn align_buses(&self) {
+    let on = self.shared.align.load(Ordering::Relaxed);
+    let mut by_stream: HashMap<u32, u32> = HashMap::new();
+    for b in self.shared.buses.iter() {
+      let st = b.stream.load(Ordering::Relaxed);
+      if st != 0 {
+        let e = by_stream.entry(st).or_insert(0);
+        *e = (*e).max(b.fx_latency.load(Ordering::Relaxed));
+      }
+    }
+    for b in self.shared.buses.iter() {
+      let st = b.stream.load(Ordering::Relaxed);
+      let want = if on && st != 0 { by_stream.get(&st).copied().unwrap_or(0).saturating_sub(b.fx_latency.load(Ordering::Relaxed)) } else { 0 };
+      let want = want.min(mixer::ALIGN_MAX as u32 - 1);
+      if want == b.align_sent.load(Ordering::Relaxed) {
+        continue;
+      }
+      // the delay memory is made here, once (never on the audio thread)
+      let line = if want > 0 && !b.has_line.load(Ordering::Relaxed) { Some(vec![0f32; mixer::ALIGN_MAX * matrix::MAXC].into_boxed_slice()) } else { None };
+      let had_line = line.is_some();
+      if b.send(Cmd::Align { frames: want, line }).is_ok() {
+        b.align_sent.store(want, Ordering::Relaxed);
+        if had_line {
+          b.has_line.store(true, Ordering::Relaxed);
+        }
+      }
+    }
   }
 
   /// a prepared source for this start, re-prepared at once for the next start (carts)
@@ -1299,7 +1394,7 @@ impl AudioEngine {
     let rate = slot.rate();
     let key = self.key(&r.bus, &r.path, &r.plan);
     let prepared = if r.offset <= 0.0 { key.as_ref().and_then(|k| self.take_prepared(k, &r.plan)) } else { None };
-    let (fx, chain) = self.voice_chain(if r.offset <= 0.0 { key.as_ref() } else { None }, &r.effects, &r.fx_owner, r.channels, rate);
+    let (fx, chain) = self.voice_chain(if r.offset <= 0.0 { key.as_ref() } else { None }, &r.effects, &r.fx_owner, r.channels, rate, slot.block());
     let start = if r.offset > 0.0 { Start::At(r.plan.start_at + r.offset) } else { Start::Fresh };
     let source = prepared.unwrap_or_else(|| Box::new(Source::open(&r.path, &r.plan, start, rate, r.channels as usize)));
     let current = source.shared.clone();
@@ -1336,7 +1431,7 @@ impl AudioEngine {
     let (fx, chain) = if input_fx.is_empty() && r.effects.is_empty() {
       (None, None)
     } else {
-      let mut parts = Parts::new(vec![(format!("input:{}", r.input), input_fx), (r.fx_owner.clone(), r.effects.clone())], pick.len().max(1), rate);
+      let mut parts = Parts::new(vec![(format!("input:{}", r.input), input_fx), (r.fx_owner.clone(), r.effects.clone())], pick.len().max(1), rate, slot.block());
       let chain = parts.build(Some(&self.fx_host));
       (Some(parts), chain)
     };
@@ -1487,7 +1582,35 @@ impl AudioEngine {
       Op::Stop { fade } => Cmd::Stop { id, fade },
       Op::Pause => Cmd::Pause(id),
       Op::Resume => Cmd::Resume(id),
-      Op::Fade { spec, matrix } => Cmd::Fade { id, spec, matrix: matrix.map(|m| m.to_mat()) },
+      Op::Fade { spec, matrix, fx } => {
+        // the effect parameters travel apart, as numbers the chain knows
+        let rate = slot.rate();
+        let fades: Vec<mixer::FxFadeRt> = v
+          .fx
+          .as_ref()
+          .map(|parts| {
+            fx.iter()
+              .filter_map(|f| {
+                let i = parts.find(&f.slot)?;
+                let param = fx::param_number(parts.kind_of(i)?, &f.key)?;
+                Some(mixer::FxFadeRt {
+                  slot: i as u16,
+                  param,
+                  from: f.from.unwrap_or(f32::NAN),
+                  to: f.to,
+                  frames: (spec.duration.max(0.0) * rate as f64) as u64,
+                  curve: spec.curve,
+                  intensity: spec.intensity,
+                })
+              })
+              .collect()
+          })
+          .unwrap_or_default();
+        if !fades.is_empty() {
+          let _ = slot.send(Cmd::FxFade { id, fades: fades.into_boxed_slice() });
+        }
+        Cmd::Fade { id, spec, matrix: matrix.map(|m| m.to_mat()) }
+      }
       Op::Duck { gain, seconds } => Cmd::Duck { id, gain, seconds },
       Op::Seek { time } => {
         let mut file_time = v.spec.start_at + time.max(0.0) * v.speed;
@@ -1524,6 +1647,7 @@ impl AudioEngine {
           drop(x);
         }
       }
+      self.align_buses();
       let mut voices = Vec::new();
       {
         let mut map = self.voices.lock().unwrap();
@@ -1670,7 +1794,7 @@ pub fn audio_fx_set(owner: String, effects: Vec<FxSpec>, engine: EngineState<'_>
 
 /// gain reduction per effect of each owner's chain (meters)
 #[tauri::command]
-pub fn audio_fx_meters(owners: Vec<String>, engine: EngineState<'_>) -> HashMap<String, Vec<f32>> {
+pub fn audio_fx_meters(owners: Vec<String>, engine: EngineState<'_>) -> HashMap<String, FxMeter> {
   engine.fx_meters(&owners)
 }
 
@@ -1757,7 +1881,7 @@ mod tests {
       r#"{"op":"fade","spec":{"duration":2,"curve":"scurve","intensity":0.5,"relative":true,"level":-10,"pan":null,"stopWhenDone":false}}"#,
     )
     .unwrap();
-    assert!(matches!(f, Op::Fade { spec, matrix: None } if spec.level == Some(-10.0) && spec.pan.is_none() && spec.relative));
+    assert!(matches!(f, Op::Fade { spec, matrix: None, .. } if spec.level == Some(-10.0) && spec.pan.is_none() && spec.relative));
     let f: Op = serde_json::from_str(
       r#"{"op":"fade","spec":{"duration":1,"curve":"linear","intensity":0.5,"relative":false,"level":null,"pan":null,"stopWhenDone":false},"matrix":{"rows":1,"cols":2,"gains":[0,1]}}"#,
     )
@@ -1788,6 +1912,7 @@ mod tests {
       rates: HashMap::new(),
       buses: vec![BusConfig::stereo("queue", &device, 0)],
       inputs: vec![],
+      align_buses: true,
     });
     let d = status.iter().find(|d| d.device == device).expect("virtual device listed");
     assert!(d.ok && d.rate == 48000 && d.channels == 2, "{:?}", d.error);
@@ -1840,7 +1965,7 @@ mod tests {
     let got = test_sink("test:mic");
     let engine = AudioEngine::start_with(Box::new(|_| {}));
     let device = format!("{VIRTUAL_PREFIX}test:mic");
-    engine.configure(EngineConfig { enabled: true, buffers: HashMap::new(), rates: HashMap::new(), buses: vec![BusConfig::stereo("queue", &device, 0)], inputs: vec![] });
+    engine.configure(EngineConfig { enabled: true, buffers: HashMap::new(), rates: HashMap::new(), buses: vec![BusConfig::stereo("queue", &device, 0)], inputs: vec![], align_buses: true });
     let tap = live::Tap::local(44100, 2);
     engine.inputs.lock().unwrap().insert("mic", tap.clone(), vec![1]);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1870,7 +1995,7 @@ mod tests {
     let got = test_sink("test:fx");
     let engine = AudioEngine::start_with(Box::new(|_| {}));
     let device = format!("{VIRTUAL_PREFIX}test:fx");
-    engine.configure(EngineConfig { enabled: true, buffers: HashMap::new(), rates: HashMap::new(), buses: vec![BusConfig::stereo("queue", &device, 0)], inputs: vec![] });
+    engine.configure(EngineConfig { enabled: true, buffers: HashMap::new(), rates: HashMap::new(), buses: vec![BusConfig::stereo("queue", &device, 0)], inputs: vec![], align_buses: true });
     let tap = live::Tap::local(48000, 1);
     engine.inputs.lock().unwrap().insert("mic", tap.clone(), vec![0]);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1906,7 +2031,8 @@ mod tests {
     let l = level(0.5);
     assert!(l <= 0.2512 && l > 0.2, "bus limiter: {l}");
     let m = engine.fx_meters(&["bus:queue".into()]);
-    assert!(m["bus:queue"][0] > 5.0, "{m:?}");
+    assert!(m["bus:queue"].gr[0] > 5.0);
+    assert!(m["bus:queue"].latency_ms > 1.0);
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
   }
@@ -1944,6 +2070,7 @@ mod tests {
       rates: if test_rate > 0 { HashMap::from([(device.clone(), test_rate)]) } else { HashMap::new() },
       buses: vec![BusConfig::stereo("queue", &device, out_start)],
       inputs: vec![],
+      align_buses: true,
     };
     let status = engine.configure(config(buffer_frames));
     assert!(status.iter().any(|d| d.ok && d.buses.contains(&"queue".to_string())), "no device opened");

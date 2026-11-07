@@ -14,6 +14,7 @@ import TimeInput from '../TimeInput.vue'
 import Waveform from '../Waveform.vue'
 import LoudnessControl from './LoudnessControl.vue'
 import MatrixEditor from '../MatrixEditor.vue'
+import GeometryEditor from './GeometryEditor.vue'
 import { busOf } from '../../stores/transport'
 import { patchOf, type Crosspoints } from '../../types'
 import { cueChannels, cueMatrix, isDefaultRouting } from '../../model/matrix'
@@ -180,6 +181,8 @@ function sortSlices() {
           </div>
           <label></label>
           <label class="check"><input type="checkbox" v-model="cue.holdLastFrame" /> {{ t('insp.holdLastFrame') }}</label>
+          <label>{{ t('geo.title') }}</label>
+          <GeometryEditor :target="cue" crop />
         </div>
         <h4>{{ t('insp.sectionAudio') }}</h4>
       </template>

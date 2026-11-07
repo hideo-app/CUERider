@@ -582,6 +582,10 @@ function onToggle(sec: Section, e: Event) {
             {{ daw.installed ? t('settings.dawPluginUpdate') : t('settings.dawPluginInstall') }}
           </button>
         </div>
+        <label v-if="nativeOn" class="check small">
+          <input type="checkbox" :checked="s.alignBuses !== false" @change="s.alignBuses = ($event.target as HTMLInputElement).checked ? undefined : false" />
+          {{ t('fx.alignBuses') }}
+        </label>
         <div v-if="nativeOn" class="clap-plugins">
           <div class="row">
             <span class="small">{{ t('fx.clapTitle') }}:</span>

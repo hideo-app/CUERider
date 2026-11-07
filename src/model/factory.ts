@@ -146,6 +146,14 @@ export function createCue(type: CueType, number: string, name: NameFn): Cue {
         rate: { enabled: false, value: 1 },
         opacity: { enabled: false, value: 0 },
         matrix: { enabled: false, matrix: [], outLevels: [] },
+        effects: { enabled: false, targets: [] },
+        geometry: {
+          x: { enabled: false, value: 0 },
+          y: { enabled: false, value: 0 },
+          scale: { enabled: false, value: 1 },
+          rotation: { enabled: false, value: 0 },
+          crop: { enabled: false, value: { l: 0, r: 0, t: 0, b: 0 } },
+        },
         stopWhenDone: true,
 
       }

@@ -5,6 +5,7 @@
  *
  * Kept in sessionStorage (it survives a reload of the same window, not a restart).
  */
+import type { Geometry } from '../model/geometry'
 import type { PlaylistState } from './runtime/runtime'
 import type { VideoLiveState } from './videoBridge'
 
@@ -38,6 +39,8 @@ export interface SavedInstance {
   video?: VideoLiveState
   /** text: its opacity now */
   opacity?: number
+  /** text: its geometry now */
+  geometry?: Geometry
   /** on the as-run log, in that day's file */
   asrunDay?: string
 }

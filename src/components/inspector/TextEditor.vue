@@ -5,6 +5,7 @@ import type { TextCue, TextPosition } from '../../types'
 import { t, type MessageKey } from '../../i18n'
 const show = useShowStore()
 import TimeInput from '../TimeInput.vue'
+import GeometryEditor from './GeometryEditor.vue'
 
 const props = defineProps<{ cue: TextCue }>()
 const FONTS = ['Inter, Segoe UI, sans-serif', 'Georgia, serif', 'Arial Black, sans-serif', 'Consolas, monospace', 'Impact, sans-serif']
@@ -91,6 +92,8 @@ const previewStyle = computed(() => {
       <select v-model="cue.target">
         <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
       </select>
+      <label>{{ t('geo.title') }}</label>
+      <GeometryEditor :target="cue" />
     </div>
   </div>
 </template>

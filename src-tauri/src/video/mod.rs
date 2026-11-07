@@ -23,6 +23,7 @@ use crate::audio::AudioEngine;
 mod decode;
 #[cfg(windows)]
 mod gpu;
+pub(crate) mod geometry;
 #[cfg(windows)]
 mod mp4;
 #[cfg(windows)]
@@ -100,6 +101,8 @@ pub struct Fade {
   pub relative: bool,
   pub opacity: Option<f64>,
   pub rate: Option<f64>,
+  /// position, scale, rotation, crop
+  pub geometry: Option<geometry::GeoFade>,
   pub stop_when_done: bool,
 }
 
@@ -141,6 +144,8 @@ pub enum ToOutput {
     opacity: f64,
     #[serde(default)]
     clock: Option<ClockRef>,
+    #[serde(default)]
+    geometry: geometry::Geometry,
   },
   FadeSpec {
     iid: String,
@@ -158,6 +163,8 @@ pub enum ToOutput {
     fade_in: f64,
     #[serde(default = "one_f")]
     opacity: f64,
+    #[serde(default)]
+    geometry: geometry::Geometry,
   },
   Stop {
     iid: String,

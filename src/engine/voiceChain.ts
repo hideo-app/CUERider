@@ -2,6 +2,8 @@ import type { FadeSpec } from './handle'
 import { dbToGain, gainToDb } from '../utils/format'
 import { gainCurve, rampParam, valueCurve } from './curves'
 import { fadeGains, matrixGains, cueMatrix, type CueRouting, type MatrixGains } from '../model/matrix'
+import type { FxSlot } from '../types'
+import { WebFxChain } from './fxWorklet'
 
 /**
  * a matrix as the Web Audio engine plays it (two channels in, two out):
@@ -18,8 +20,8 @@ function routingGains(r: CueRouting | undefined): [number, number, number, numbe
 }
 
 /**
- * Shared output chain of a voice: input → crosspoint matrix (2×2) → StereoPanner → level →
- * duck → trim → destination. Owns the level / pan / matrix / duck ramps and the "stop
+ * Shared output chain of a voice: input → built-in effects (pre-fader) → crosspoint matrix
+ * (2×2) → StereoPanner → level → duck → trim → destination. Owns the level / pan / matrix / duck ramps and the "stop
  * when done" timer.
  */
 export class VoiceChain {
@@ -36,8 +38,10 @@ export class VoiceChain {
   private routing: CueRouting | undefined
   private ctx: AudioContext
   private stopTimeout: ReturnType<typeof setTimeout> | null = null
+  /** the cue's built-in effects (CLAP plugins only play in the desktop engine) */
+  private fx: WebFxChain
 
-  constructor(ctx: AudioContext, destination: AudioNode, opts: { trimDb?: number; pan: number; routing?: CueRouting }) {
+  constructor(ctx: AudioContext, destination: AudioNode, opts: { trimDb?: number; pan: number; routing?: CueRouting; effects?: FxSlot[] }) {
     this.ctx = ctx
     this.routing = opts.routing
     this.input = ctx.createGain()
@@ -46,7 +50,7 @@ export class VoiceChain {
     this.input.channelInterpretation = 'speakers'
     this.splitter = ctx.createChannelSplitter(2)
     this.merger = ctx.createChannelMerger(2)
-    this.input.connect(this.splitter)
+    this.fx = new WebFxChain(ctx, this.input, this.splitter, opts.effects)
     const g = routingGains(opts.routing)
     this.cross = [0, 1, 2, 3].map((i) => {
       const n = ctx.createGain()
@@ -88,6 +92,12 @@ export class VoiceChain {
       const to = webGains(fadeGains(this.routing, spec.matrix))
       this.cross.forEach((n, i) => rampParam(n.gain, this.ctx, valueCurve(n.gain.value, to[i], spec.curve, spec.intensity), spec.duration))
     }
+    if (spec.fx?.length) this.fx.fade(spec.fx, spec.duration, spec.curve, spec.intensity)
+  }
+
+  /** the cue's effects changed while it plays */
+  setEffects(list: FxSlot[] | undefined) {
+    this.fx.set(list)
   }
 
   duck(gain: number, seconds: number) {
@@ -110,6 +120,7 @@ export class VoiceChain {
 
   /** may throw if already disconnected */
   disconnect() {
+    this.fx.disconnect()
     this.level.disconnect()
     this.duckNode.disconnect()
     this.trimNode.disconnect()
