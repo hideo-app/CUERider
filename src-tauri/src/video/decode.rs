@@ -632,12 +632,14 @@ impl Worker {
         // out of the loop
         let c = cache.take().unwrap();
         let contiguous = !c.eos && (cur.pass.start - prev.end).abs() < reader.dur * 0.5;
-        if contiguous && c.after.is_some() {
+        match c.after {
           // the reader is right after the first frame of this pass, kept for this moment
-          let (t, f) = c.after.unwrap();
-          outbox.push_back(Item::Frame(Frame { gen: self.gen, p: cur.acc + (t - cur.pass.start).max(0.0), ..f }));
-          from = None;
-          continue;
+          Some((t, f)) if contiguous => {
+            outbox.push_back(Item::Frame(Frame { gen: self.gen, p: cur.acc + (t - cur.pass.start).max(0.0), ..f }));
+            from = None;
+            continue;
+          }
+          _ => {}
         }
         for f in self.jump(&mut reader, &mut ahead, &cur, &mut from) {
           outbox.push_back(Item::Frame(f));

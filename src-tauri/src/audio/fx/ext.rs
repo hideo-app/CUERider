@@ -339,6 +339,9 @@ struct Proc {
   stdin: ChildStdin,
 }
 
+/// where the host's events for the UI go
+pub type Emitter = Box<dyn Fn(FxEvent) + Send>;
+
 struct Inner {
   segs: Mutex<HashMap<u64, SegReg>>,
   /// plugin info from "ready" (by segment, plugin)
@@ -350,7 +353,7 @@ struct Inner {
   #[cfg(windows)]
   wake: Arc<Wake>,
   wake_name: String,
-  emit: Mutex<Option<Box<dyn Fn(FxEvent) + Send>>>,
+  emit: Mutex<Option<Emitter>>,
   me: Mutex<Weak<Inner>>,
 }
 
@@ -432,7 +435,7 @@ impl FxHost {
     FxHost(inner)
   }
 
-  pub fn set_emitter(&self, f: Box<dyn Fn(FxEvent) + Send>) {
+  pub fn set_emitter(&self, f: Emitter) {
     *self.0.emit.lock().unwrap() = Some(f);
   }
 

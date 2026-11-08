@@ -1680,8 +1680,7 @@ mod tests {
       let bmp = CreateCompatibleBitmap(screen, w, h);
       let old = SelectObject(mem, bmp.into());
       let _ = BitBlt(mem, 0, 0, w, h, Some(screen), p.x, p.y, SRCCOPY);
-      let mut info = BITMAPINFO::default();
-      info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+      let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
       let mut px = vec![0u8; (w * h * 4) as usize];
       GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
       SelectObject(mem, old);

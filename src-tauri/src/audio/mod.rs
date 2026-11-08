@@ -1115,11 +1115,18 @@ pub struct AudioPerf {
   pub decoders: u32,
 }
 
+/// the prep list asked for, and the sources opened ahead for it
+type Prepared = (Vec<PrepItem>, HashMap<PrepKey, Box<Source>>);
+/// a chain started ahead: its effects (all of them, in order), their parts, the chain
+type ReadyFx = (Vec<FxSpec>, Parts, Box<Chain>);
+/// a Mic cue's chain started ahead, with the cue it is for
+type ReadyMic = (MicPrep, Vec<FxSpec>, Parts, Box<Chain>);
+
 pub struct AudioEngine {
   shared: Arc<Shared>,
   ctl: Mutex<mpsc::Sender<Ctl>>,
   voices: Mutex<HashMap<u32, VoiceEntry>>,
-  prepared: Mutex<(Vec<PrepItem>, HashMap<PrepKey, Box<Source>>)>,
+  prepared: Mutex<Prepared>,
   status: Arc<Mutex<Vec<DeviceStatus>>>,
   /// highest voice id played: a reloaded page starts its ids above it
   max_id: AtomicU32,
@@ -1133,10 +1140,10 @@ pub struct AudioEngine {
   input_fx: Mutex<HashMap<String, Vec<FxSpec>>>,
   /// effects started ahead for prepared sources (with plugins).
   /// Lock order: always `prepared` first, then `prepared_fx` (never the other way)
-  prepared_fx: Mutex<HashMap<PrepKey, (Vec<FxSpec>, Parts, Box<Chain>)>>,
+  prepared_fx: Mutex<HashMap<PrepKey, ReadyFx>>,
   /// Mic cues in standby / on carts with plugins: their chains started ahead, by
   /// (bus, input, owner); kept while asked for
-  prepared_mic: Mutex<(Vec<MicPrep>, Vec<(MicPrep, Vec<FxSpec>, Parts, Box<Chain>)>)>,
+  prepared_mic: Mutex<(Vec<MicPrep>, Vec<ReadyMic>)>,
 }
 
 /// a Mic cue whose plugins are started ahead
@@ -1274,7 +1281,7 @@ impl AudioEngine {
     p.0 = items;
   }
 
-  fn prepared_chain(&self, it: &PrepItem, rate: u32) -> Option<(Vec<FxSpec>, Parts, Box<Chain>)> {
+  fn prepared_chain(&self, it: &PrepItem, rate: u32) -> Option<ReadyFx> {
     let block = self.shared.slot(&it.bus).map_or(0, |i| self.shared.buses[i].block());
     let mut parts = Parts::new(vec![(it.fx_owner.clone(), it.effects.clone())], fx_channels(it.channels), rate, block);
     let chain = parts.build(Some(&self.fx_host))?;
@@ -1493,7 +1500,7 @@ impl AudioEngine {
   }
 
   /// the chain of a Mic cue (its input's effects, then its own) on `bus`
-  fn mic_chain(&self, m: &MicPrep, channels: usize) -> Option<(Vec<FxSpec>, Parts, Box<Chain>)> {
+  fn mic_chain(&self, m: &MicPrep, channels: usize) -> Option<ReadyFx> {
     let i = self.shared.slot(&m.bus).ok()?;
     let slot = &self.shared.buses[i];
     let input_fx = self.input_fx.lock().unwrap().get(&m.input).cloned().unwrap_or_default();

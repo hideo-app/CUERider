@@ -59,7 +59,7 @@ fn load() -> Result<Ndi, String> {
   // the runtime's installer sets NDI_RUNTIME_DIR_V6 (V5 for older ones)
   let mut paths: Vec<std::path::PathBuf> = ["NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5", "NDI_RUNTIME_DIR_V4"]
     .iter()
-    .filter_map(|v| std::env::var_os(v))
+    .filter_map(std::env::var_os)
     .map(|d| std::path::PathBuf::from(d).join(DLL))
     .collect();
   // where the runtime / NDI Tools install it, when the variable is not set
