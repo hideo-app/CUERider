@@ -4,14 +4,11 @@
 //! them in OBS (same GPU) and draws them with no copy. An index lists the buses for the
 //! source's picker. The layout here and in obs-plugin/src/shared.rs must match.
 
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE};
-use windows::Win32::System::SystemInformation::GetTickCount64;
+use crate::audio::live::{now_ms, ring_write};
+use crate::shm::Shm;
 
 pub const MAGIC: u32 = 0x4352_5642; // "CRVB"
 pub const INDEX_MAGIC: u32 = 0x4352_5649; // "CRVI"
@@ -81,10 +78,6 @@ pub fn audio_name(id: &str) -> String {
 }
 pub const INDEX_NAME: &str = "Local\\CueRider-OBS-index";
 
-pub fn now_ms() -> u64 {
-  unsafe { GetTickCount64() }
-}
-
 pub fn put_wide(dst: &mut [u16], s: &str) {
   let n = dst.len() - 1;
   let mut i = 0;
@@ -95,50 +88,14 @@ pub fn put_wide(dst: &mut [u16], s: &str) {
   dst[i..].iter_mut().for_each(|c| *c = 0);
 }
 
-/// a named shared memory this process owns (gone when the last view closes)
-pub struct Mapping {
-  handle: HANDLE,
-  view: MEMORY_MAPPED_VIEW_ADDRESS,
-}
-
-unsafe impl Send for Mapping {}
-
-impl Mapping {
-  pub fn create(name: &str, size: usize) -> windows::core::Result<Mapping> {
-    unsafe {
-      let handle = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size as u32, &HSTRING::from(name))?;
-      let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
-      if view.Value.is_null() {
-        let _ = CloseHandle(handle);
-        return Err(windows::core::Error::from_thread());
-      }
-      std::ptr::write_bytes(view.Value as *mut u8, 0, size);
-      Ok(Mapping { handle, view })
-    }
-  }
-
-  pub fn ptr(&self) -> *mut c_void {
-    self.view.Value
-  }
-}
-
-impl Drop for Mapping {
-  fn drop(&mut self) {
-    unsafe {
-      let _ = UnmapViewOfFile(self.view);
-      let _ = CloseHandle(self.handle);
-    }
-  }
-}
-
 /// the frames shared memory of one bus
 pub struct Frames {
-  map: Mapping,
+  map: Shm,
 }
 
 impl Frames {
   pub fn create(id: &str, name: &str, width: u32, height: u32, handles: [u64; BUFFERS], adapter_luid: u64) -> windows::core::Result<Frames> {
-    let map = Mapping::create(&frames_name(id), std::mem::size_of::<Header>())?;
+    let map = Shm::create(&frames_name(id), std::mem::size_of::<Header>())?;
     let h = unsafe { &mut *(map.ptr() as *mut Header) };
     h.version = VERSION;
     h.width = width;
@@ -178,7 +135,7 @@ impl Frames {
 
 /// the audio ring of one bus
 pub struct AudioRing {
-  map: Mapping,
+  map: Shm,
 }
 
 impl AudioRing {
@@ -189,7 +146,7 @@ impl AudioRing {
   /// a ring under any shared memory name (the DAW plugin's rings too)
   pub fn create_named(name: &str) -> windows::core::Result<AudioRing> {
     let size = std::mem::size_of::<AudioHeader>() + (AUDIO_CAPACITY * AUDIO_CHANNELS) as usize * 4;
-    let map = Mapping::create(name, size)?;
+    let map = Shm::create(name, size)?;
     let h = unsafe { &mut *(map.ptr() as *mut AudioHeader) };
     h.rate = AUDIO_RATE;
     h.channels = AUDIO_CHANNELS;
@@ -202,24 +159,15 @@ impl AudioRing {
   /// append interleaved stereo frames
   pub fn write(&self, samples: &[f32]) {
     let h = unsafe { &*(self.map.ptr() as *const AudioHeader) };
-    let data = unsafe { (self.map.ptr() as *mut u8).add(std::mem::size_of::<AudioHeader>()) as *mut f32 };
-    let cap = AUDIO_CAPACITY as u64;
-    let mut pos = h.written.load(Ordering::Relaxed);
-    for frame in samples.chunks_exact(AUDIO_CHANNELS as usize) {
-      let at = ((pos % cap) * AUDIO_CHANNELS as u64) as usize;
-      unsafe {
-        *data.add(at) = frame[0];
-        *data.add(at + 1) = frame[1];
-      }
-      pos += 1;
+    unsafe {
+      let data = self.map.ptr().add(std::mem::size_of::<AudioHeader>()) as *mut f32;
+      ring_write(data, AUDIO_CAPACITY as u64, AUDIO_CHANNELS as usize, &h.written, &h.heartbeat_ms, samples);
     }
-    h.written.store(pos, Ordering::Release);
-    h.heartbeat_ms.store(now_ms(), Ordering::Release);
   }
 }
 
-static INDEX: Mutex<Option<Mapping>> = Mutex::new(None);
-static DAW_INDEX: Mutex<Option<Mapping>> = Mutex::new(None);
+static INDEX: Mutex<Option<Shm>> = Mutex::new(None);
+static DAW_INDEX: Mutex<Option<Shm>> = Mutex::new(None);
 
 /// the DAW plugin (daw-plugin/, CLAP): audio buses whose device is "Plugin DAW"
 pub const DAW_INDEX_NAME: &str = r"Local\CueRider-DAW-index";
@@ -237,10 +185,10 @@ pub fn publish_daw_index(buses: &[(String, String)]) {
   publish(&DAW_INDEX, DAW_INDEX_NAME, buses)
 }
 
-fn publish(index: &Mutex<Option<Mapping>>, name: &str, buses: &[(String, String)]) {
+fn publish(index: &Mutex<Option<Shm>>, name: &str, buses: &[(String, String)]) {
   let mut slot = index.lock().unwrap();
   if slot.is_none() {
-    match Mapping::create(name, std::mem::size_of::<Index>()) {
+    match Shm::create(name, std::mem::size_of::<Index>()) {
       Ok(m) => *slot = Some(m),
       Err(e) => {
         log::warn!("OBS index: {e}");

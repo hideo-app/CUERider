@@ -76,49 +76,7 @@ pub fn seg_bytes(channels: usize) -> usize {
 // ---------------------------------------------------------------- shared memory
 
 #[cfg(windows)]
-struct SegMem {
-  handle: windows::Win32::Foundation::HANDLE,
-  view: windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
-}
-
-#[cfg(windows)]
-unsafe impl Send for SegMem {}
-#[cfg(windows)]
-unsafe impl Sync for SegMem {}
-
-#[cfg(windows)]
-impl SegMem {
-  fn create(name: &str, bytes: usize) -> Option<SegMem> {
-    use windows::core::HSTRING;
-    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
-    unsafe {
-      let handle = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, bytes as u32, &HSTRING::from(name)).ok()?;
-      let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
-      if view.Value.is_null() {
-        let _ = CloseHandle(handle);
-        return None;
-      }
-      // a fresh page-file mapping is zeroed
-      Some(SegMem { handle, view })
-    }
-  }
-  fn ptr(&self) -> *mut u8 {
-    self.view.Value as *mut u8
-  }
-}
-
-#[cfg(windows)]
-impl Drop for SegMem {
-  fn drop(&mut self) {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Memory::UnmapViewOfFile;
-    unsafe {
-      let _ = UnmapViewOfFile(self.view);
-      let _ = CloseHandle(self.handle);
-    }
-  }
-}
+use crate::shm::Shm as SegMem;
 
 /// the event that wakes the host's audio thread
 #[cfg(windows)]
@@ -452,7 +410,7 @@ impl FxHost {
       // unique in the process (its shared memory is named by it)
       let id = NEXT_SEG.fetch_add(1, Ordering::Relaxed);
       let shm = format!(r"Local\CueRider-fx-{}-{id}", std::process::id());
-      let mem = SegMem::create(&shm, seg_bytes(ch))?;
+      let mem = SegMem::create(&shm, seg_bytes(ch)).ok()?;
       unsafe {
         let h = &mut *(mem.ptr() as *mut SegHeader);
         h.magic = SEG_MAGIC;

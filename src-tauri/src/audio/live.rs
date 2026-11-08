@@ -54,7 +54,7 @@ enum Mem {
   Local(Box<[u64]>),
   /// a named shared memory another process writes (the DAW plugin)
   #[cfg(windows)]
-  Shared(SharedView),
+  Shared(crate::shm::Shm),
 }
 
 pub struct Tap {
@@ -83,14 +83,14 @@ impl Tap {
   /// a DAW's tap (read only), if its plugin has made it
   #[cfg(windows)]
   pub fn open_shared(name: &str) -> Option<Arc<Tap>> {
-    SharedView::open(name).map(|v| Arc::new(Tap { mem: Mem::Shared(v) }))
+    crate::shm::Shm::open(name, true).ok().map(|v| Arc::new(Tap { mem: Mem::Shared(v) }))
   }
 
   fn ptr(&self) -> *const u8 {
     match &self.mem {
       Mem::Local(m) => m.as_ptr() as *const u8,
       #[cfg(windows)]
-      Mem::Shared(v) => v.ptr(),
+      Mem::Shared(v) => v.ptr() as *const u8,
     }
   }
 
@@ -164,59 +164,25 @@ impl Tap {
   pub fn write(&self, samples: &[f32]) {
     let Mem::Local(_) = &self.mem else { return };
     let h = self.header();
-    let ch = h.channels as usize;
-    let cap = h.capacity as u64;
-    let data = self.data();
-    let mut pos = h.written.load(Ordering::Relaxed);
-    for frame in samples.chunks_exact(ch) {
-      let at = ((pos % cap) * ch as u64) as usize;
-      unsafe { std::ptr::copy_nonoverlapping(frame.as_ptr(), data.add(at), ch) };
-      pos += 1;
-    }
-    h.written.store(pos, Ordering::Release);
-    h.heartbeat_ms.store(now_ms(), Ordering::Release);
+    unsafe { ring_write(self.data(), h.capacity as u64, h.channels as usize, &h.written, &h.heartbeat_ms, samples) };
   }
 }
 
-/// a read-only view of a named shared memory (the DAW plugin's tap)
-#[cfg(windows)]
-struct SharedView {
-  handle: windows::Win32::Foundation::HANDLE,
-  view: windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
-}
-
-#[cfg(windows)]
-impl SharedView {
-  fn open(name: &str) -> Option<SharedView> {
-    use windows::core::HSTRING;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, FILE_MAP_READ};
-    unsafe {
-      let handle = OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name)).ok()?;
-      let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0);
-      if view.Value.is_null() {
-        let _ = CloseHandle(handle);
-        return None;
-      }
-      Some(SharedView { handle, view })
-    }
+/// appends interleaved frames (`ch` wide) to a ring of `cap` frames at `data` and publishes
+/// them: frames `written`, `heartbeat_ms` now. The ring's single writer only (a tap here,
+/// an OBS bus's sound); no allocation, no lock (it runs in audio callbacks).
+///
+/// Safety: `data` holds `cap * ch` f32
+#[inline]
+pub unsafe fn ring_write(data: *mut f32, cap: u64, ch: usize, written: &AtomicU64, heartbeat_ms: &AtomicU64, samples: &[f32]) {
+  let mut pos = written.load(Ordering::Relaxed);
+  for frame in samples.chunks_exact(ch) {
+    let at = ((pos % cap) * ch as u64) as usize;
+    std::ptr::copy_nonoverlapping(frame.as_ptr(), data.add(at), ch);
+    pos += 1;
   }
-
-  fn ptr(&self) -> *const u8 {
-    self.view.Value as *const u8
-  }
-}
-
-#[cfg(windows)]
-impl Drop for SharedView {
-  fn drop(&mut self) {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Memory::UnmapViewOfFile;
-    unsafe {
-      let _ = UnmapViewOfFile(self.view);
-      let _ = CloseHandle(self.handle);
-    }
-  }
+  written.store(pos, Ordering::Release);
+  heartbeat_ms.store(now_ms(), Ordering::Release);
 }
 
 /// how fast the speed follows the margin, and its limit (±0.3 %: inaudible)

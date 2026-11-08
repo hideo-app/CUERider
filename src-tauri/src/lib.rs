@@ -27,6 +27,8 @@ mod asrun;
 mod loudness;
 mod mediafiles;
 mod showfile;
+#[cfg(windows)]
+mod shm;
 mod video;
 mod perf;
 mod webmedia;
