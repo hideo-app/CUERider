@@ -89,3 +89,8 @@ asio = ["cpal/asio", "dep:asio-sys"]
 # cpal with one change: an ASIO device is opened by loading only its own driver
 # (upstream walks and loads every installed driver first). See vendor/cpal/src/host/asio/mod.rs
 cpal = { path = "vendor/cpal" }
+
+# development builds: the libraries CueRider uses keep no debug info (they are the bulk of
+# target/debug and of its link time); CueRider's own code keeps its full debug info
+[profile.dev.package."*"]
+debug = false
