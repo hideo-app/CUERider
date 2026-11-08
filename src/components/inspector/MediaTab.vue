@@ -11,6 +11,7 @@ import { formatDb, formatPan, formatTime, isImageFile } from '../../utils/format
 import { isTauri, pickMediaFiles } from '../../platform'
 import { cancel, failureOf, fetchFor, jobOfCue, webMedia } from '../../engine/webMedia'
 import { t } from '../../i18n'
+import { objectKey } from '../../utils/objectKey'
 import TimeInput from '../TimeInput.vue'
 import Waveform from '../Waveform.vue'
 import LoudnessControl from './LoudnessControl.vue'
@@ -174,7 +175,7 @@ function sortSlices() {
             <td><input type="number" min="-1" max="999" v-model.number="cue.firstSlicePlayCount" /></td>
             <td></td>
           </tr>
-          <tr v-for="(s, i) in cue.slices" :key="i">
+          <tr v-for="(s, i) in cue.slices" :key="objectKey(s)">
             <td><TimeInput v-model="s.time" @update:model-value="sortSlices" /></td>
             <td><input type="number" min="-1" max="999" v-model.number="s.playCount" /></td>
             <td><button class="icon del" :aria-label="t('insp.removeSlice', { n: i + 1 })" :title="t('insp.removeSlice', { n: i + 1 })" @click="cue.slices.splice(i, 1)"><X :size="13" /></button></td>

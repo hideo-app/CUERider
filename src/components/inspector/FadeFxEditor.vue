@@ -10,6 +10,7 @@ import { FX_PARAMS, formatFx, fxValue, paramDef, type FxParamDef } from '../../m
 import { fx, fxRefreshInfo, visibleParams } from '../../engine/effects'
 import { useShowStore } from '../../stores/show'
 import { t, type MessageKey } from '../../i18n'
+import { objectKey } from '../../utils/objectKey'
 import { eqBandLabel, fxSlotLabel } from '../../utils/fxLabels'
 
 const props = defineProps<{ cue: FadeCue; target: Cue | null }>()
@@ -144,7 +145,7 @@ watch(() => chains.value.map((c) => c.key).join(), refresh)
   <template v-if="chains.length">
     <label class="check"><input type="checkbox" v-model="cue.effects.enabled" /> {{ t('insp.tab.effects') }}</label>
     <div class="fx-fades">
-      <div v-for="(tg, i) in cue.effects.targets" :key="i" class="row" :class="{ off: !cue.effects.enabled }">
+      <div v-for="(tg, i) in cue.effects.targets" :key="objectKey(tg)" class="row" :class="{ off: !cue.effects.enabled }">
         <select :value="`${tg.owner ?? ''}|${tg.slot}`" :disabled="!cue.effects.enabled" @change="changeSlot(i, ($event.target as HTMLSelectElement).value)">
           <optgroup v-for="c in chains" :key="c.owner" :label="c.label">
             <option v-for="(s, si) in c.list" :key="s.id" :value="`${c.owner}|${s.id}`">{{ slotLabel(s, si) }}</option>
