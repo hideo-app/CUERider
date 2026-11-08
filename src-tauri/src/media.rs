@@ -15,10 +15,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
+use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, FormatReader, Packet, Track};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -45,8 +45,8 @@ pub fn audio_track(format: &dyn symphonia::core::formats::FormatReader) -> Optio
     .cloned()
 }
 
-/// fine peaks (CHUNKS_PER_SECOND per second, max |sample| of each) and the duration
-fn decode_chunks(path: &str) -> Result<(Vec<f32>, f64), String> {
+/// a media file opened for its sound: the format reader and the audio track
+pub fn open_format(path: &str) -> Result<(Box<dyn FormatReader>, Track), String> {
   let file = File::open(path).map_err(|e| e.to_string())?;
   let mss = MediaSourceStream::new(Box::new(file), Default::default());
   let mut hint = Hint::new();
@@ -56,38 +56,85 @@ fn decode_chunks(path: &str) -> Result<(Vec<f32>, f64), String> {
   let probed = symphonia::default::get_probe()
     .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
     .map_err(|e| format!("unsupported format: {e}"))?;
-  let mut format = probed.format;
+  let format = probed.format;
   let track = audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
+  Ok((format, track))
+}
+
+/// a decoder for `track`
+pub fn make_decoder(track: &Track) -> Result<Box<dyn Decoder>, String> {
+  symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| format!("unsupported codec: {e}"))
+}
+
+/// a media file opened for its sound: format reader, audio track, a decoder for it
+pub type AudioFile = (Box<dyn FormatReader>, Track, Box<dyn Decoder>);
+
+pub fn open_audio(path: &str) -> Result<AudioFile, String> {
+  let (format, track) = open_format(path)?;
+  let decoder = make_decoder(&track)?;
+  Ok((format, track, decoder))
+}
+
+/// the next packet of track `track`, decoded (one that fails to decode is skipped);
+/// None at the end of the stream
+pub fn next_decoded<'a>(format: &mut dyn FormatReader, decoder: &'a mut dyn Decoder, track: u32) -> Result<Option<(Packet, AudioBufferRef<'a>)>, SymError> {
+  loop {
+    let packet = match format.next_packet() {
+      Ok(p) => p,
+      Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+      Err(SymError::ResetRequired) => return Ok(None),
+      Err(e) => return Err(e),
+    };
+    if packet.track_id() != track {
+      continue;
+    }
+    let ok = match decoder.decode(&packet) {
+      Ok(_) => true,
+      Err(SymError::DecodeError(_)) => false,
+      Err(e) => return Err(e),
+    };
+    // read back here: the buffer decode returns, kept across the loop, would keep the
+    // decoder borrowed
+    if ok {
+      return Ok(Some((packet, decoder.last_decoded())));
+    }
+  }
+}
+
+/// decoded packets as interleaved f32 samples, in one buffer kept from packet to packet
+#[derive(Default)]
+pub struct Interleaved(Option<SampleBuffer<f32>>);
+
+impl Interleaved {
+  /// `decoded`'s samples and its channels (the buffer grows for a larger packet)
+  pub fn copy(&mut self, decoded: AudioBufferRef) -> (&[f32], usize) {
+    let spec = *decoded.spec();
+    let channels = spec.channels.count().max(1);
+    let sb = self.0.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+    if sb.capacity() < decoded.capacity() * channels {
+      *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+    }
+    sb.copy_interleaved_ref(decoded);
+    (sb.samples(), channels)
+  }
+}
+
+/// fine peaks (CHUNKS_PER_SECOND per second, max |sample| of each) and the duration
+fn decode_chunks(path: &str) -> Result<(Vec<f32>, f64), String> {
+  let (mut format, track, mut decoder) = open_audio(path)?;
   let rate = track.codec_params.sample_rate.unwrap_or(44100) as f64;
-  let mut decoder = symphonia::default::get_codecs()
-    .make(&track.codec_params, &DecoderOptions::default())
-    .map_err(|e| format!("unsupported codec: {e}"))?;
 
   let chunk_frames = ((rate / CHUNKS_PER_SECOND).max(1.0)) as usize;
   let mut chunks: Vec<f32> = Vec::new();
   let mut current = 0f32;
   let mut in_chunk = 0usize;
   let mut frames_total = 0usize;
-  let mut buf: Option<SampleBuffer<f32>> = None;
+  let mut buf = Interleaved::default();
 
-  loop {
-    let Ok(packet) = format.next_packet() else { break };
-    if packet.track_id() != track.id {
-      continue;
-    }
-    let decoded = match decoder.decode(&packet) {
-      Ok(d) => d,
-      Err(SymError::DecodeError(_)) => continue,
-      Err(_) => break,
-    };
-    let spec = *decoded.spec();
-    let channels = spec.channels.count().max(1);
-    let sb = buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-    if sb.capacity() < decoded.capacity() * channels {
-      *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-    }
-    sb.copy_interleaved_ref(decoded);
-    for frame in sb.samples().chunks(channels) {
+  // a read or decode error ends the waveform there
+  while let Ok(Some((_, decoded))) = next_decoded(format.as_mut(), decoder.as_mut(), track.id) {
+    let (samples, channels) = buf.copy(decoded);
+    for frame in samples.chunks(channels) {
       let mut m = 0f32;
       for s in frame {
         let a = s.abs();
@@ -278,23 +325,12 @@ pub async fn waveform_peaks(path: String, buckets: usize, app: tauri::AppHandle)
 
 /// channels of the sound of a media file (from its header, or its first packet)
 fn channels_of(path: &str) -> Result<u32, String> {
-  let file = File::open(path).map_err(|e| e.to_string())?;
-  let mss = MediaSourceStream::new(Box::new(file), Default::default());
-  let mut hint = Hint::new();
-  if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
-    hint.with_extension(ext);
-  }
-  let probed = symphonia::default::get_probe()
-    .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-    .map_err(|e| format!("unsupported format: {e}"))?;
-  let mut format = probed.format;
-  let track = audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
+  let (mut format, track) = open_format(path)?;
   if let Some(c) = track.codec_params.channels {
     return Ok(c.count() as u32);
   }
-  let mut decoder = symphonia::default::get_codecs()
-    .make(&track.codec_params, &DecoderOptions::default())
-    .map_err(|e| format!("unsupported codec: {e}"))?;
+  // a decoder only when the header does not say (its codec may not be supported)
+  let mut decoder = make_decoder(&track)?;
   for _ in 0..64 {
     let Ok(packet) = format.next_packet() else { break };
     if packet.track_id() != track.id {
