@@ -5,7 +5,7 @@
  * ("preserve pitch" needs the media-element engine).
  */
 import type { FxSlot } from '../types'
-import type { FadeSpec, Handle } from './handle'
+import { riddenLevel, type FadeSpec, type Handle } from './handle'
 import { dbToGain } from '../utils/format'
 import { envelopeDb } from '../model/envelope'
 import { t } from '../i18n'
@@ -215,12 +215,16 @@ export class BufferVoice implements Handle {
   fade(spec: FadeSpec) {
     if (this.finished) return
     if (spec.ride) {
-      // the end fade stays: once in it a ridden level is left out; before it, it is planned again
+      // the voice's own level from now on (a seek or an edit goes back to it, as MediaVoice)
+      const ridden = riddenLevel(this.opts.volumeDb, spec)
+      if (ridden !== undefined) this.opts.volumeDb = ridden
+      // the end fade stays: once in it a ridden level is left out; before it (planned ahead
+      // here, MediaVoice starts it when it comes) it is planned again from the new level
       const inEnd = this.endFading && this.ctx.currentTime >= this.endWhen - this.opts.fadeOut
       this.chain.fadeLevelPan(inEnd ? { ...spec, level: undefined } : spec)
-      if (this.endFading && !inEnd && spec.level !== undefined) {
+      if (this.endFading && !inEnd && ridden !== undefined) {
         this.endFading = false
-        this.armEndFade(dbToGain(spec.relative ? Math.min(12, this.chain.levelDb + spec.level) : spec.level), this.ctx.currentTime + spec.duration)
+        this.armEndFade(dbToGain(ridden), this.ctx.currentTime + spec.duration)
       }
       return
     }

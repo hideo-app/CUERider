@@ -1,4 +1,4 @@
-import type { FadeSpec, Handle } from './handle'
+import { riddenLevel, type FadeSpec, type Handle } from './handle'
 import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
 import { SegmentPlan, buildSegments, planOf, type Pass, type PlanSpec } from './segments'
@@ -220,7 +220,11 @@ export class MediaVoice implements Handle {
   fade(spec: FadeSpec) {
     if (this.finished) return
     if (spec.ride) {
-      // the end fade stays: during it a ridden level is left out
+      // the voice's own level from now on (a seek or an edit goes back to it, as BufferVoice)
+      const ridden = riddenLevel(this.opts.volumeDb, spec)
+      if (ridden !== undefined) this.opts.volumeDb = ridden
+      // the end fade stays: during it a ridden level is left out (it starts from the level
+      // there is when it comes, so a level ridden before it needs nothing more)
       this.chain.fadeLevelPan(this.endFading ? { ...spec, level: undefined } : spec)
     } else {
       this.manualFade = true
