@@ -147,13 +147,7 @@ pub async fn snapshot_write(app: tauri::AppHandle, stamp: String, name: String, 
 pub fn open_backup_folder(app: tauri::AppHandle) -> Result<(), String> {
   let dir = backup_dir(&app)?;
   fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-  #[cfg(windows)]
-  let cmd = "explorer";
-  #[cfg(target_os = "macos")]
-  let cmd = "open";
-  #[cfg(all(unix, not(target_os = "macos")))]
-  let cmd = "xdg-open";
-  std::process::Command::new(cmd).arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+  crate::mediafiles::show_folder(&dir)
 }
 
 #[cfg(test)]

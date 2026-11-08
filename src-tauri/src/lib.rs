@@ -18,6 +18,20 @@ fn quit_app(app: tauri::AppHandle) {
   app.exit(0);
 }
 
+/// where Vite serves the frontend in development (as `devUrl` in tauri.conf.json)
+pub(crate) const DEV_SERVER: &str = "http://127.0.0.1:5175";
+
+/// a helper program started without a console window popping up (Windows)
+pub(crate) fn no_window(cmd: &mut std::process::Command) {
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+  }
+  #[cfg(not(windows))]
+  let _ = cmd;
+}
+
 mod audio;
 mod media;
 mod obs;

@@ -33,13 +33,7 @@ fn now() -> u64 {
 
 // ---------- tools ----------
 
-#[cfg(windows)]
-fn hide_console(cmd: &mut Command) {
-  use std::os::windows::process::CommandExt;
-  cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-#[cfg(not(windows))]
-fn hide_console(_: &mut Command) {}
+use crate::no_window;
 
 fn exe_names(name: &str) -> Vec<String> {
   if cfg!(windows) {
@@ -98,7 +92,7 @@ pub async fn webmedia_tools(ytdlp: String, ffmpeg: String) -> Tools {
       .and_then(|p| {
         let mut cmd = Command::new(p);
         cmd.arg("--version").stdin(Stdio::null());
-        hide_console(&mut cmd);
+        no_window(&mut cmd);
         cmd.output().ok()
       })
       .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -591,7 +585,7 @@ fn error_message(stderr: &str) -> String {
 fn plain_aac(ffmpeg: &Path, file: &Path) -> Result<bool, String> {
   let mut probe = Command::new(ffmpeg);
   probe.args(["-hide_banner", "-i"]).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-  hide_console(&mut probe);
+  no_window(&mut probe);
   // no output file: ffmpeg describes the input on stderr and stops
   let info = probe.output().map_err(|e| e.to_string())?;
   if !is_he_aac(&String::from_utf8_lossy(&info.stderr)) {
@@ -604,7 +598,7 @@ fn plain_aac(ffmpeg: &Path, file: &Path) -> Result<bool, String> {
   cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(file);
   cmd.args(["-map", "0", "-c", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]).arg(&tmp);
   cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-  hide_console(&mut cmd);
+  no_window(&mut cmd);
   let out = cmd.output().map_err(|e| e.to_string())?;
   if !out.status.success() || !tmp.is_file() {
     let _ = fs::remove_file(&tmp);
@@ -649,7 +643,7 @@ pub async fn webmedia_download(app: tauri::AppHandle, req: DownloadReq) -> Resul
     cmd.env("PATH", p);
   }
   cmd.env("PYTHONUTF8", "1");
-  hide_console(&mut cmd);
+  no_window(&mut cmd);
   let mut child = cmd.spawn().map_err(|e| format!("yt-dlp: {e}"))?;
   let stdout = child.stdout.take();
   let stderr = child.stderr.take();
@@ -743,7 +737,7 @@ pub fn webmedia_cancel(state: tauri::State<'_, WebMediaState>, job: String) {
         {
           let mut tk = Command::new("taskkill");
           tk.args(["/PID", &child.id().to_string(), "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-          hide_console(&mut tk);
+          no_window(&mut tk);
           let _ = tk.status();
         }
         let _ = child.kill();

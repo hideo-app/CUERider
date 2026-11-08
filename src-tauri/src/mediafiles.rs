@@ -114,13 +114,18 @@ pub async fn copy_media(app: tauri::AppHandle, jobs: Vec<CopyJob>) -> Result<Vec
 /// show a folder in the system file manager
 #[tauri::command]
 pub fn open_folder(path: String) -> Result<(), String> {
+  show_folder(Path::new(&path))
+}
+
+/// `dir` opened in the system file manager
+pub fn show_folder(dir: &Path) -> Result<(), String> {
   #[cfg(windows)]
   let cmd = "explorer";
   #[cfg(target_os = "macos")]
   let cmd = "open";
   #[cfg(all(unix, not(target_os = "macos")))]
   let cmd = "xdg-open";
-  std::process::Command::new(cmd).arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+  std::process::Command::new(cmd).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// a web page in the default browser (a downloaded cue's source). Only http(s) links, and

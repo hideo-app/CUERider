@@ -363,15 +363,7 @@ fn host_exe() -> Result<PathBuf, String> {
   Ok(path)
 }
 
-fn no_window(cmd: &mut Command) {
-  #[cfg(windows)]
-  {
-    use std::os::windows::process::CommandExt;
-    cmd.creation_flags(0x0800_0000);
-  }
-  #[cfg(not(windows))]
-  let _ = cmd;
-}
+use crate::no_window;
 
 impl FxHost {
   pub fn new() -> FxHost {
