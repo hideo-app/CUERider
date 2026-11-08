@@ -1,0 +1,11 @@
+[package]
+name = "shm-proto"
+version = "0.1.0"
+description = "What CueRider shares with its other processes (plugin host, OBS plugin, DAW plugin): shared memory layouts, magics and names"
+license = "MIT"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

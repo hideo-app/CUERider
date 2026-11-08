@@ -442,6 +442,8 @@ impl Voice {
 
   /// adds `frames` frames into `out` (`outs` cue outputs, interleaved); `pre` holds the
   /// stream's frames meanwhile (its effects run there); false once the voice is over
+  // the audio thread's hot path: plain arguments, no struct built per voice per block
+  #[allow(clippy::too_many_arguments)]
   fn render(&mut self, out: &mut [f32], frames: usize, outs: usize, rate: u32, latency_us: u64, pre: &mut [f32], bus_lat: usize) -> bool {
     if self.state == ST_ENDED {
       return false;
@@ -698,6 +700,9 @@ pub struct BusMixer {
   cmds: rtrb::Consumer<Cmd>,
   /// finished voices and spent sources, dropped off the audio thread
   trash: rtrb::Producer<Trash>,
+  // boxed: a voice comes in and goes to the trash as the box it was made in (no move of
+  // a large struct, no allocation on the audio thread)
+  #[allow(clippy::vec_box)]
   voices: Vec<Box<Voice>>,
   volume: Param,
   routing: Box<Routing>,
@@ -838,7 +843,7 @@ impl BusMixer {
           let fx = if id == BUS_ID { self.fx.as_mut() } else { self.voices.iter_mut().find(|v| v.id == id).and_then(|v| v.fx.as_mut()) };
           if let Some(fx) = fx {
             for f in fades.iter() {
-              fx.fade(f.slot as usize, f.param, f.from, f.to, f.frames, f.curve, f.intensity);
+              fx.fade(f);
             }
           }
           let _ = self.trash.push(Trash::FxFades(fades));

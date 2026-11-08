@@ -507,7 +507,9 @@ impl Worker {
             Err(TryRecvError::Disconnected) => return Ok(()),
           }
         };
-        match c {
+        // a seek or a replan: the pass to start again in, from p0 (a seek may stay in the
+        // cached loop, a replan never: the plan under it changed)
+        let (c, p0, keep_cache) = match c {
           Cmd::Seek { gen, time } => {
             self.gen = gen;
             let end = self.spec.end(duration);
@@ -517,22 +519,7 @@ impl Worker {
             }
             tl = Timeline::new(self.spec.clone(), duration, Some(t));
             let Some((c, p0)) = tl.start() else { continue };
-            cur = c;
-            // nothing queued here is wanted any more
-            outbox.clear();
-            outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur), hardware: reader.hardware });
-            replay = None;
-            recording = false;
-            if cache.as_ref().is_some_and(|c| c.complete && c.index == cur.pass.index) {
-              // inside the cached loop: play it from memory from there (the reader stays put)
-              let c = cache.as_ref().unwrap();
-              replay = Some(c.frames.iter().position(|f| f.p + c.dur > p0 + 0.001).unwrap_or(c.frames.len()));
-            } else {
-              cache = None;
-              from = Some(cur.file_time(p0));
-              reader.seek(cur.file_time(p0), self.shift);
-            }
-            ended = false;
+            (c, p0, true)
           }
           Cmd::Replan { gen, spec, p } => {
             // the layer dropped everything of the old generation: whatever happens, what it
@@ -557,15 +544,7 @@ impl Worker {
               ended = true;
               continue;
             };
-            cur = c;
-            outbox.clear();
-            outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur), hardware: reader.hardware });
-            replay = None;
-            recording = false;
-            cache = None;
-            from = Some(cur.file_time(p0));
-            reader.seek(cur.file_time(p0), self.shift);
-            ended = false;
+            (c, p0, false)
           }
           Cmd::Devamp { p, whole } => {
             let slice_end = tl.devamp(p, whole);
@@ -593,8 +572,27 @@ impl Worker {
               }
             }
             outbox.push_back(Item::Total(tl.total(&cur)));
+            continue;
+          }
+        };
+        cur = c;
+        // nothing queued here is wanted any more
+        outbox.clear();
+        outbox.push_back(Item::Started { gen: self.gen, p0, total: tl.total(&cur), hardware: reader.hardware });
+        replay = None;
+        recording = false;
+        match cache.as_ref() {
+          Some(c) if keep_cache && c.complete && c.index == cur.pass.index => {
+            // inside the cached loop: play it from memory from there (the reader stays put)
+            replay = Some(c.frames.iter().position(|f| f.p + c.dur > p0 + 0.001).unwrap_or(c.frames.len()));
+          }
+          _ => {
+            cache = None;
+            from = Some(cur.file_time(p0));
+            reader.seek(cur.file_time(p0), self.shift);
           }
         }
+        ended = false;
       }
 
       if !self.flush(&mut outbox)? {
@@ -634,12 +632,14 @@ impl Worker {
         // out of the loop
         let c = cache.take().unwrap();
         let contiguous = !c.eos && (cur.pass.start - prev.end).abs() < reader.dur * 0.5;
-        if contiguous && c.after.is_some() {
+        match c.after {
           // the reader is right after the first frame of this pass, kept for this moment
-          let (t, f) = c.after.unwrap();
-          outbox.push_back(Item::Frame(Frame { gen: self.gen, p: cur.acc + (t - cur.pass.start).max(0.0), ..f }));
-          from = None;
-          continue;
+          Some((t, f)) if contiguous => {
+            outbox.push_back(Item::Frame(Frame { gen: self.gen, p: cur.acc + (t - cur.pass.start).max(0.0), ..f }));
+            from = None;
+            continue;
+          }
+          _ => {}
         }
         for f in self.jump(&mut reader, &mut ahead, &cur, &mut from) {
           outbox.push_back(Item::Frame(f));

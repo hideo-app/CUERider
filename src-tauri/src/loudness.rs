@@ -4,16 +4,7 @@
 //! square per 100 ms, 400 ms gating blocks with 75 % overlap, absolute gate at -70 LUFS
 //! and relative gate at -10 LU.
 
-use std::fs::File;
-use std::path::Path;
-
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
-use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
+use symphonia::core::formats::{SeekMode, SeekTo};
 use symphonia::core::units::Time;
 
 #[derive(Clone, Copy)]
@@ -160,21 +151,8 @@ pub struct Loudness {
 
 /// measures `path` between `start` and `end` seconds (end 0 = end of file)
 fn measure(path: &str, start: f64, end: f64) -> Result<Loudness, String> {
-  let file = File::open(path).map_err(|e| e.to_string())?;
-  let mss = MediaSourceStream::new(Box::new(file), Default::default());
-  let mut hint = Hint::new();
-  if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
-    hint.with_extension(ext);
-  }
-  let probed = symphonia::default::get_probe()
-    .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-    .map_err(|e| format!("unsupported format: {e}"))?;
-  let mut format = probed.format;
-  let track = crate::media::audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
+  let (mut format, track, mut decoder) = crate::media::open_audio(path)?;
   let rate = track.codec_params.sample_rate.unwrap_or(44100);
-  let mut decoder = symphonia::default::get_codecs()
-    .make(&track.codec_params, &DecoderOptions::default())
-    .map_err(|e| format!("unsupported codec: {e}"))?;
 
   // start a little early and skip frames precisely (seeks land on packet boundaries)
   let mut frame_pos: u64 = 0;
@@ -189,31 +167,19 @@ fn measure(path: &str, start: f64, end: f64) -> Result<Loudness, String> {
   let last = if end > 0.0 { (end * rate as f64) as u64 } else { u64::MAX };
 
   let mut meter: Option<Meter> = None;
-  let mut buf: Option<SampleBuffer<f32>> = None;
+  let mut buf = crate::media::Interleaved::default();
   while frame_pos < last {
-    let Ok(packet) = format.next_packet() else { break };
-    if packet.track_id() != track.id {
-      continue;
-    }
-    let decoded = match decoder.decode(&packet) {
-      Ok(d) => d,
-      Err(SymError::DecodeError(_)) => continue,
-      Err(_) => break,
-    };
-    let spec = *decoded.spec();
-    let channels = spec.channels.count().max(1);
+    // a read or decode error ends the measure there
+    let Ok(Some((_, decoded))) = crate::media::next_decoded(format.as_mut(), decoder.as_mut(), track.id) else { break };
+    let packet_rate = decoded.spec().rate;
     let frames = decoded.frames() as u64;
-    let sb = buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-    if sb.capacity() < decoded.capacity() * channels {
-      *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-    }
-    sb.copy_interleaved_ref(decoded);
-    let m = meter.get_or_insert_with(|| Meter::new(spec.rate, channels));
+    let (samples, channels) = buf.copy(decoded);
+    let m = meter.get_or_insert_with(|| Meter::new(packet_rate, channels));
     // the part of this packet inside [first, last)
     let from = first.saturating_sub(frame_pos).min(frames) as usize;
     let to = (last.saturating_sub(frame_pos)).min(frames) as usize;
     if to > from {
-      m.push(&sb.samples()[from * channels..to * channels]);
+      m.push(&samples[from * channels..to * channels]);
     }
     frame_pos += frames;
   }
@@ -276,7 +242,7 @@ mod tests {
   fn gating_ignores_silence() {
     // 10 s of tone then 10 s of silence: same loudness as the tone alone
     let mut s = sine(48000, 2, 10.0, 1000.0, -20.0);
-    s.extend(std::iter::repeat(0.0).take(48000 * 2 * 10));
+    s.extend(std::iter::repeat_n(0.0, 48000 * 2 * 10));
     let l = measure_samples(48000, 2, &s).integrated().unwrap();
     assert!((l + 20.0).abs() < 0.1, "{l}");
     assert!(measure_samples(48000, 2, &vec![0.0; 48000 * 2 * 3]).integrated().is_none());

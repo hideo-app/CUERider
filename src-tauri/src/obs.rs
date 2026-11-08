@@ -119,7 +119,7 @@ fn redirect_to_output<R: Runtime>(hub: &Hub<R>, id: &str) -> Response {
   let target = format!("output.html?ws={}&out={id}", hub.port);
   if cfg!(debug_assertions) {
     // dev: frontend is served by Vite
-    Redirect::temporary(&format!("http://127.0.0.1:5175/{target}")).into_response()
+    Redirect::temporary(&format!("{}/{target}", crate::DEV_SERVER)).into_response()
   } else {
     Redirect::temporary(&format!("/{target}")).into_response()
   }

@@ -81,7 +81,7 @@ pub fn parse_color(s: &str) -> Option<[f32; 4]> {
     return Some([v[0], v[1], v[2], *v.get(3).unwrap_or(&1.0)]);
   }
   let inner = s.strip_prefix("rgba(").or_else(|| s.strip_prefix("rgb("))?.strip_suffix(')')?;
-  let parts: Vec<f32> = inner.split(|c| c == ',' || c == '/' || c == ' ').filter(|p| !p.is_empty()).map(|p| p.trim().parse::<f32>().ok()).collect::<Option<_>>()?;
+  let parts: Vec<f32> = inner.split([',', '/', ' ']).filter(|p| !p.is_empty()).map(|p| p.trim().parse::<f32>().ok()).collect::<Option<_>>()?;
   if parts.len() < 3 {
     return None;
   }

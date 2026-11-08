@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::audio::curves::{Curve, Param};
+use crate::audio::curves::Param;
 
 use builtin::{Comp, Delay, Eq, Gate, Limiter, ParamDef, COMP_PARAMS, DELAY_PARAMS, EQ_PARAMS, GATE_PARAMS, LIMITER_PARAMS};
 
@@ -255,7 +255,8 @@ impl Chain {
 
   /// fades parameter `param` of slot `slot` to `to` over `frames` (`from`: NaN = where it is;
   /// a plugin's value is not known here, so its fade needs `from`)
-  pub fn fade(&mut self, slot: usize, param: u32, from: f32, to: f32, frames: u64, curve: Curve, intensity: f32) {
+  pub fn fade(&mut self, f: &crate::audio::mixer::FxFadeRt) {
+    let (slot, param, from, to, frames, curve, intensity) = (f.slot as usize, f.param, f.from, f.to, f.frames, f.curve, f.intensity);
     let Some(s) = self.slots.get(slot) else { return };
     let start = match &s.fx {
       Fx::Eq(e) => e.get(param as usize),
@@ -519,7 +520,7 @@ mod tests {
   fn a_fade_moves_a_built_in_parameter() {
     let mut c = Chain::build(&[spec("a", FxKind::Eq, &[])], 1, 48000, 0, None, "t");
     let p = param_number(FxKind::Eq, "gain").unwrap();
-    c.fade(0, p, f32::NAN, -6.0, 4800, Curve::Linear, 0.5);
+    c.fade(&crate::audio::mixer::FxFadeRt { slot: 0, param: p, from: f32::NAN, to: -6.0, frames: 4800, curve: crate::audio::curves::Curve::Linear, intensity: 0.5 });
     let mut levels = Vec::new();
     for _ in 0..12 {
       let mut buf = vec![1.0f32; 480];

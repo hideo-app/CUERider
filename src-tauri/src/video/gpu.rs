@@ -377,7 +377,7 @@ impl Gpu {
 
   /// the frame just drawn (before it is shown), shrunk to `tw` wide with its proportions:
   /// RGBA rows, the compositor's colours over black. For the Bus preview, a few times a second
-  pub fn thumbnail(&mut self, tw: u32) -> Option<(u32, u32, Vec<u8>)> {
+  pub fn thumbnail(&mut self, tw: u32) -> Option<super::Thumb> {
     unsafe {
       let src: ID3D11Texture2D = match (&self.swap, &self.target) {
         (Some(swap), _) => swap.GetBuffer(0).ok()?,
@@ -397,7 +397,7 @@ impl Gpu {
       self.ctx.CopyResource(staging, &src);
       let mut map = D3D11_MAPPED_SUBRESOURCE::default();
       self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).ok()?;
-      let out = shrink(map.pData as *const u8, map.RowPitch as usize, w, h, tw);
+      let out = shrink(map.pData as *const u8, map.RowPitch as usize, w, h, tw, false);
       self.ctx.Unmap(staging, 0);
       Some(out)
     }
@@ -678,9 +678,19 @@ mod tests {
   }
 }
 
+/// a frame `read` back (BGRA rows of `w * 4`, straight alpha) as the Bus preview's thumbnail,
+/// like `thumbnail` gives it: over black
+pub fn thumbnail_of(frame: &[u8], w: u32, h: u32, tw: u32) -> Option<super::Thumb> {
+  if w == 0 || h == 0 || frame.len() < w as usize * h as usize * 4 {
+    return None;
+  }
+  Some(unsafe { shrink(frame.as_ptr(), w as usize * 4, w, h, tw, true) })
+}
+
 /// a BGRA frame (`pitch` bytes a row) shrunk to `tw` wide, as RGBA, each pixel the average of
-/// the block it covers (alpha left opaque: premultiplied colours read as over black)
-unsafe fn shrink(data: *const u8, pitch: usize, w: u32, h: u32, tw: u32) -> (u32, u32, Vec<u8>) {
+/// the block it covers (alpha left opaque: premultiplied colours read as over black; a
+/// `straight` alpha frame is premultiplied first)
+unsafe fn shrink(data: *const u8, pitch: usize, w: u32, h: u32, tw: u32, straight: bool) -> super::Thumb {
   let tw = tw.clamp(1, w);
   let th = ((h as u64 * tw as u64) / w as u64).max(1) as u32;
   let mut out = vec![0u8; (tw * th * 4) as usize];
@@ -696,9 +706,10 @@ unsafe fn shrink(data: *const u8, pitch: usize, w: u32, h: u32, tw: u32) -> (u32
         let mut x = x0;
         while x < x1 {
           let p = row.add(x * 4);
-          b += *p as u32;
-          g += *p.add(1) as u32;
-          r += *p.add(2) as u32;
+          let a = if straight { *p.add(3) as u32 } else { 255 };
+          b += *p as u32 * a / 255;
+          g += *p.add(1) as u32 * a / 255;
+          r += *p.add(2) as u32 * a / 255;
           n += 1;
           x += 2;
         }
@@ -728,9 +739,20 @@ mod thumb_tests {
         px.extend_from_slice(if x < 2 { &[0, 0, 255, 255] } else { &[255, 0, 0, 255] });
       }
     }
-    let (w, h, out) = unsafe { shrink(px.as_ptr(), 16, 4, 2, 2) };
+    let (w, h, out) = unsafe { shrink(px.as_ptr(), 16, 4, 2, 2, false) };
     assert_eq!((w, h), (2, 1));
     assert_eq!(&out[..4], &[255, 0, 0, 255], "left: red");
     assert_eq!(&out[4..], &[0, 0, 255, 255], "right: blue");
+  }
+
+  #[test]
+  fn a_frame_read_back_shows_over_black() {
+    // 2×1 BGRA, straight alpha: white at half, red opaque
+    let px = [255, 255, 255, 128, 0, 0, 255, 255];
+    let (w, h, out) = super::thumbnail_of(&px, 2, 1, 2).unwrap();
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(&out[..4], &[128, 128, 128, 255]);
+    assert_eq!(&out[4..], &[255, 0, 0, 255]);
+    assert!(super::thumbnail_of(&px, 4, 1, 2).is_none(), "too short a frame");
   }
 }

@@ -263,7 +263,7 @@ async fn asset(State(s): State<Arc<Shared>>, uri: Uri) -> Response {
 async fn file(s: &Shared, path: &str) -> Response {
   if cfg!(debug_assertions) {
     // dev: the frontend lives in Vite (localhost only): fetch it for the phone
-    let url = format!("http://127.0.0.1:5175/{path}");
+    let url = format!("{}/{path}", crate::DEV_SERVER);
     let res = tauri::async_runtime::spawn_blocking(move || -> Option<(String, Vec<u8>)> {
       let mut r = ureq::get(&url).call().ok()?;
       let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();

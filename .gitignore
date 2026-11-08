@@ -34,3 +34,5 @@ daw-plugin/target
 
 # plugin host built on its own (the app builds it into src-tauri/target)
 fx-host/target
+shm-proto/target
+shm-proto/Cargo.lock

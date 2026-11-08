@@ -6,8 +6,6 @@
 //! sample-accurately inside the stream. A prepared (preloaded) source has its ring
 //! already full: starting it costs nothing but the next audio block.
 
-use std::fs::File;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,13 +13,8 @@ use std::time::Duration;
 
 use audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions};
-use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
+use symphonia::core::codecs::Decoder;
+use symphonia::core::formats::{FormatReader, SeekMode, SeekTo};
 use symphonia::core::units::Time;
 
 use super::matrix::MAXC;
@@ -305,7 +298,7 @@ struct Reader {
   rate: u32,
   /// seconds per timestamp unit
   ts_secs: f64,
-  sb: Option<SampleBuffer<f32>>,
+  sb: crate::media::Interleaved,
   /// channels kept per frame (the file's, at most MAXC); 0 = not known before the first packet
   ch: usize,
   /// decoded frames not used yet, and the file frame of the first one
@@ -331,48 +324,31 @@ impl Reader {
 
   /// decodes the next packet after what is buffered; false at the end of the file
   fn fill(&mut self) -> Result<bool, String> {
-    loop {
-      let packet = match self.format.next_packet() {
-        Ok(p) => p,
-        Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
-        Err(SymError::ResetRequired) => return Ok(false),
-        Err(e) => return Err(e.to_string()),
-      };
-      if packet.track_id() != self.track {
-        continue;
-      }
-      let decoded = match self.decoder.decode(&packet) {
-        Ok(d) => d,
-        Err(SymError::DecodeError(_)) => continue,
-        Err(e) => return Err(e.to_string()),
-      };
-      let spec = *decoded.spec();
-      if !self.rate_checked {
-        self.rate_checked = true;
-        self.rate = real_rate(self.rate, decoded.frames() as u64, packet.dur as f64 * self.ts_secs);
-      }
-      let channels = spec.channels.count().max(1);
-      let sb = self.sb.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-      if sb.capacity() < decoded.capacity() * channels {
-        *sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-      }
-      sb.copy_interleaved_ref(decoded);
-      if self.ch == 0 {
-        self.ch = channels.min(MAXC);
-      }
-      let ch = self.ch;
-      // drop what has been used, keep the rest in front of the new frames
-      self.buf.drain(..self.used * ch);
-      self.buf_at += self.used as u64;
-      self.used = 0;
-      // the file's channels (a packet with fewer is padded with silence)
-      for f in sb.samples().chunks_exact(channels) {
-        for c in 0..ch {
-          self.buf.push(f.get(c).copied().unwrap_or(0.0));
-        }
-      }
-      return Ok(true);
+    let (packet, decoded) = match crate::media::next_decoded(self.format.as_mut(), self.decoder.as_mut(), self.track) {
+      Ok(Some(d)) => d,
+      Ok(None) => return Ok(false),
+      Err(e) => return Err(e.to_string()),
+    };
+    if !self.rate_checked {
+      self.rate_checked = true;
+      self.rate = real_rate(self.rate, decoded.frames() as u64, packet.dur as f64 * self.ts_secs);
     }
+    let (samples, channels) = self.sb.copy(decoded);
+    if self.ch == 0 {
+      self.ch = channels.min(MAXC);
+    }
+    let ch = self.ch;
+    // drop what has been used, keep the rest in front of the new frames
+    self.buf.drain(..self.used * ch);
+    self.buf_at += self.used as u64;
+    self.used = 0;
+    // the file's channels (a packet with fewer is padded with silence)
+    for f in samples.chunks_exact(channels) {
+      for c in 0..ch {
+        self.buf.push(f.get(c).copied().unwrap_or(0.0));
+      }
+    }
+    Ok(true)
   }
 
   /// positions the reader on file frame `frame`
@@ -427,7 +403,8 @@ impl Reader {
 /// heard twice as fast and an octave up. Then the rate is the core's (the highs are missing,
 /// the speed and pitch are right). `secs`: the packet's length from the container
 fn real_rate(labelled: u32, frames: u64, secs: f64) -> u32 {
-  if frames == 0 || !(secs > 0.0) {
+  // NaN too
+  if frames == 0 || secs.is_nan() || secs <= 0.0 {
     return labelled;
   }
   let expected = secs * labelled as f64;
@@ -439,26 +416,14 @@ fn real_rate(labelled: u32, frames: u64, secs: f64) -> u32 {
 }
 
 fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Producer<f32>, sh: &SourceShared) -> Result<(), String> {
-  let file = File::open(path).map_err(|e| e.to_string())?;
-  let mss = MediaSourceStream::new(Box::new(file), Default::default());
-  let mut hint = Hint::new();
-  if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
-    hint.with_extension(ext);
-  }
-  let probed = symphonia::default::get_probe()
-    .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-    .map_err(|e| format!("unsupported format: {e}"))?;
-  let format = probed.format;
-  let track = crate::media::audio_track(format.as_ref()).ok_or_else(|| "no audio track".to_string())?;
+  let (format, track) = crate::media::open_format(path)?;
   let src_rate = track.codec_params.sample_rate.unwrap_or(44100);
   let ts_secs = track.codec_params.time_base.map_or(1.0 / src_rate as f64, |tb| tb.numer as f64 / tb.denom as f64);
   let file_duration = track.codec_params.n_frames.map_or(0.0, |n| n as f64 * ts_secs);
   store_f64(&sh.duration, file_duration);
-  let decoder = symphonia::default::get_codecs()
-    .make(&track.codec_params, &DecoderOptions::default())
-    .map_err(|e| format!("unsupported codec: {e}"))?;
+  let decoder = crate::media::make_decoder(&track)?;
   let ch = track.codec_params.channels.map_or(0, |c| c.count().min(MAXC));
-  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: None, ch, buf: Vec::with_capacity(16384), buf_at: 0, used: 0, rate_checked: false };
+  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: Default::default(), ch, buf: Vec::with_capacity(16384), buf_at: 0, used: 0, rate_checked: false };
   // the channels are only known once a packet is decoded, and so is the rate the decoder
   // really gives (HE-AAC: half the file's, see `real_rate`)
   reader.fill()?;

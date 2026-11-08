@@ -22,9 +22,9 @@ use super::{device_name, host_label, is_asio_device, Control, Ctl};
 /// prefix of a DAW input's device id ("virtual:daw-in:3" = Send plugins in slot 3)
 pub const DAW_IN_PREFIX: &str = "virtual:daw-in:";
 
-/// the shared memory a CueRider Send plugin in slot `n` writes (daw-plugin/src/shared.rs)
+/// the shared memory a CueRider Send plugin in slot `n` writes
 pub fn daw_in_name(slot: &str) -> String {
-  format!(r"Local\CueRider-DAW-in-{slot}-audio")
+  shm_proto::daw::send_name(slot)
 }
 
 #[derive(Deserialize, Clone, Default, PartialEq, Debug)]
@@ -73,6 +73,12 @@ impl InputTable {
   pub fn get(&self, input: &str) -> Option<(Arc<Tap>, Vec<usize>)> {
     let (dev, pick) = self.map.get(input)?;
     Some((self.taps.get(dev)?.clone(), pick.clone()))
+  }
+
+  /// an input's tap and its `i`-th channel (None if it takes fewer), without the whole pick
+  pub fn channel(&self, input: &str, i: usize) -> Option<(Arc<Tap>, Option<usize>)> {
+    let (dev, pick) = self.map.get(input)?;
+    Some((self.taps.get(dev)?.clone(), pick.get(i).copied()))
   }
 
   pub fn status(&self) -> Vec<InputStatus> {

@@ -10,6 +10,8 @@ name = "cuerider-fxhost"
 path = "src/main.rs"
 
 [dependencies]
+# the segment layout, shared with CueRider
+shm-proto = { path = "../shm-proto" }
 clap-sys = "0.5"
 # VST3 plugins (bindings generated from the VST 3 SDK, MIT)
 vst3 = "0.3"

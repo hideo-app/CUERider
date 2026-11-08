@@ -136,7 +136,7 @@ pub struct ClockRef {
 }
 
 /// from the UI (VideoProxy / TextProxy / settings), as for the web output page
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ToOutput {
   Play {
@@ -234,10 +234,13 @@ pub enum FromOutput {
 }
 
 pub enum Msg {
-  Post(ToOutput),
+  /// boxed: by far the largest message
+  Post(Box<ToOutput>),
   /// show the window: "" = a window, else full screen on that screen
   Show(String),
-  /// window / full screen choice (applied now if shown, else at the next show)
+  /// window / full screen choice (applied now if shown, else at the next show). The UI
+  /// passes the screen with Show; this one is kept for the player's tests
+  #[cfg_attr(not(test), allow(dead_code))]
   Screen(String),
   /// close (hide) the window
   Hide,
@@ -297,10 +300,12 @@ pub fn bus_stats(id: &str) -> Arc<BusStats> {
   BUS_STATS.lock().unwrap().get_or_insert_with(HashMap::new).entry(id.to_string()).or_default().clone()
 }
 
+/// a bus gone: its figures and its last thumbnail with it
 pub fn drop_bus_stats(id: &str) {
   if let Some(m) = BUS_STATS.lock().unwrap().as_mut() {
     m.remove(id);
   }
+  THUMBS.lock().unwrap().remove(id);
 }
 
 #[derive(Serialize)]
@@ -434,17 +439,19 @@ impl VideoOutput {
     self.buses.lock().unwrap().contains_key(target)
   }
 
-  fn broadcast(&self, m: &serde_json::Value) {
+  fn broadcast(&self, m: serde_json::Value) {
+    // parsed once, before taking the lock
+    let Ok(p) = serde_json::from_value::<ToOutput>(m) else { return };
     for b in self.buses.lock().unwrap().values() {
-      if let Ok(p) = serde_json::from_value::<ToOutput>(m.clone()) {
-        let _ = b.tx.send(Msg::Post(p));
-      }
+      let _ = b.tx.send(Msg::Post(Box::new(p.clone())));
     }
   }
 }
 
 /// thumbnails of the native video buses for the Bus preview: (width, height, RGBA), by bus id
-static THUMBS: Mutex<BTreeMap<String, (u32, u32, Vec<u8>)>> = Mutex::new(BTreeMap::new());
+static THUMBS: Mutex<BTreeMap<String, Thumb>> = Mutex::new(BTreeMap::new());
+/// width, height, RGBA rows
+pub type Thumb = (u32, u32, Vec<u8>);
 /// the preview is open until then (ms since the epoch): the buses draw thumbnails only while asked
 static THUMBS_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// thumbnail width, pixels
@@ -459,7 +466,7 @@ pub fn thumbs_wanted() -> bool {
 }
 
 /// a bus's latest thumbnail
-pub fn put_thumb(id: &str, t: (u32, u32, Vec<u8>)) {
+pub fn put_thumb(id: &str, t: Thumb) {
   THUMBS.lock().unwrap().insert(id.to_string(), t);
 }
 
@@ -493,11 +500,11 @@ pub fn video_post(msg: serde_json::Value, state: tauri::State<'_, VideoOutput>) 
       if matches!(m, ToOutput::Other) {
         return Ok(());
       }
-      state.send(&t, Msg::Post(m))
+      state.send(&t, Msg::Post(Box::new(m)))
     }
     // clear, ping, identify: every bus
     None => {
-      state.broadcast(&msg);
+      state.broadcast(msg);
       Ok(())
     }
   }
@@ -511,11 +518,6 @@ pub fn video_show(target: String, screen: String, state: tauri::State<'_, VideoO
 #[tauri::command]
 pub fn video_hide(target: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
   state.send(&target, Msg::Hide)
-}
-
-#[tauri::command]
-pub fn video_screen(target: String, screen: String, state: tauri::State<'_, VideoOutput>) -> Result<(), String> {
-  state.send(&target, Msg::Screen(screen))
 }
 
 /// the NDI runtime: '' = there, else why not

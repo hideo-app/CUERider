@@ -1,36 +1,8 @@
 //! A segment's shared memory, made by CueRider (src-tauri/src/audio/fx/ext.rs): a header,
 //! then the input ring CueRider writes and the output ring this host writes, interleaved
-//! f32, `capacity` frames each.
+//! f32, `capacity` frames each. The layout is shm-proto's.
 
-use std::sync::atomic::{AtomicU32, AtomicU64};
-
-pub const SEG_MAGIC: u32 = 0x4352_4658;
-
-#[repr(C)]
-pub struct SegHeader {
-  pub magic: u32,
-  pub channels: u32,
-  pub rate: u32,
-  pub capacity: u32,
-  pub in_written: AtomicU64,
-  pub out_written: AtomicU64,
-  pub ready: AtomicU32,
-  /// the plugins' own latency in frames (written here)
-  pub latency: AtomicU32,
-  /// parameters CueRider's audio thread fades: each changed one becomes an event
-  pub auto: [AutoSlot; AUTO_SLOTS],
-}
-
-pub const AUTO_SLOTS: usize = 32;
-
-#[repr(C)]
-pub struct AutoSlot {
-  pub sub: AtomicU32,
-  pub id: AtomicU32,
-  pub value: AtomicU64,
-  pub seq: AtomicU32,
-  pub _pad: u32,
-}
+pub use shm_proto::fx::{SegHeader, AUTO_SLOTS, SEG_MAGIC};
 
 pub struct SegMap {
   handle: windows::Win32::Foundation::HANDLE,
@@ -85,13 +57,5 @@ impl Drop for SegMap {
       let _ = UnmapViewOfFile(self.view);
       let _ = CloseHandle(self.handle);
     }
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  #[test]
-  fn header_layout() {
-    assert_eq!(std::mem::size_of::<super::SegHeader>(), 808);
   }
 }
