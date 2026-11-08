@@ -17,6 +17,8 @@ pub struct Timeline {
   devamps: Vec<(f64, bool)>,
   /// play time at the restart point (a plan edited while it plays: the time goes on), None = its lead
   at: Option<f64>,
+  /// the plan, as it stood, of the timeline this one replaced (an edit): a devamp taken there holds
+  carry: Option<SegmentPlan>,
 }
 
 /// a position in the play order: the current pass and the play time at its start
@@ -42,10 +44,20 @@ impl Cursor {
 
 impl Timeline {
   pub fn new(spec: PlanSpec, duration: f64, restart: Option<f64>) -> Self {
-    Timeline { spec, duration, restart, devamps: Vec::new(), at: None }
+    Timeline { spec, duration, restart, devamps: Vec::new(), at: None, carry: None }
+  }
+
+  /// `spec` going on from play time `p` of this timeline (the plan edited while it plays): the
+  /// same place in the same segment (`resume_point`), a devamp taken kept, the play time going
+  /// on. Err: `p` is past the end, the play time where this timeline ends
+  pub fn replan(&self, spec: PlanSpec, p: f64) -> Result<Timeline, f64> {
+    let c = self.locate(p)?;
+    let time = spec.build(self.duration).resume_point(&c.plan, c.pass.index, c.file_time(p));
+    Ok(Timeline { spec, duration: self.duration, restart: Some(time), devamps: Vec::new(), at: Some(p), carry: Some(c.plan) })
   }
 
   /// the restart point is at play time `p` (the axis goes on instead of starting over)
+  #[cfg(test)]
   pub fn at_play_time(mut self, p: f64) -> Self {
     self.at = Some(p);
     self
@@ -61,6 +73,9 @@ impl Timeline {
       }
       _ => (plan.next()?, 0.0),
     };
+    if let Some(old) = &self.carry {
+      plan.carry_devamp(old);
+    }
     let acc = self.at.map_or(0.0, |p| p - lead);
     let mut c = Cursor { plan, pass, acc, applied: 0 };
     self.apply_devamps(&mut c);
@@ -118,11 +133,12 @@ impl Timeline {
     }
   }
 
-  /// total play time from the cursor's point of view (None = loops forever)
+  /// total play time from the cursor's point of view (None = loops forever), on the play time
+  /// axis (after an edit it does not start at 0: see `at`)
   pub fn total(&self, c: &Cursor) -> Option<f64> {
     let mut c = c.clone();
     self.apply_devamps(&mut c);
-    c.plan.total_time()
+    c.plan.total_time().map(|t| t - c.plan.done_time() + c.acc)
   }
 }
 
@@ -143,6 +159,19 @@ mod tests {
     assert!((p0 - 7.5).abs() < 1e-9 && (c.file_time(p0) - 1.5).abs() < 1e-9);
     assert!(tl.advance(&mut c));
     assert!((c.acc - 8.0).abs() < 1e-9 && c.pass.start == 0.0, "the next pass starts at 8.0");
+  }
+
+  #[test]
+  fn an_edit_keeps_a_devamp() {
+    // an endless 10..20 devamped in its third pass (play time 35), then the end moved to 28
+    let loops = vec![Slice { time: 10.0, play_count: -1 }, Slice { time: 20.0, play_count: 1 }];
+    let mut tl = Timeline::new(spec(30.0, loops.clone(), 1), 30.0, None);
+    tl.devamp(35.0, false);
+    let tl = tl.replan(spec(28.0, loops, 1), 36.0).ok().unwrap();
+    let (c, p0) = tl.start().unwrap();
+    assert!((p0 - 36.0).abs() < 1e-9 && c.pass.index == 1);
+    assert_eq!(tl.total(&c), Some(48.0), "the loop ends with this pass, then 20..28");
+    assert_eq!(tl.locate(45.0).ok().unwrap().pass.index, 2);
   }
 
   #[test]

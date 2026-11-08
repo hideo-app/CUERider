@@ -34,6 +34,9 @@ pub enum Start {
   At(f64),
   /// carry on with a plan already under way (devamp): its next pass comes first
   Continue(SegmentPlan),
+  /// file position `at` in a plan already restarted there (`restart_at`): a replan, which
+  /// keeps the state it was given (a devamp)
+  Resume(SegmentPlan, f64),
 }
 
 /// one pass of the plan in the output stream of a source
@@ -96,15 +99,7 @@ impl SourceShared {
   fn set_channels(&self, n: usize) {
     self.channels.store(n.clamp(1, MAXC) as u32, Ordering::Release);
   }
-  /// the pass being heard
-  /// the plan segment being heard and the file second at the frame being read (`rate`: the
-  /// output rate the source is decoded to); None before the first pass is planned
-  pub fn position(&self, rate: u32) -> Option<(usize, f64)> {
-    let m = self.current_mark()?;
-    let read = self.read.load(Ordering::Relaxed);
-    Some((m.index, m.begin_time + read.saturating_sub(m.from) as f64 / rate.max(1) as f64))
-  }
-
+  /// the pass being heard (None before the first pass is planned)
   pub fn current_mark(&self) -> Option<PassMark> {
     let read = self.read.load(Ordering::Relaxed);
     let marks = self.marks.lock().unwrap();
@@ -448,6 +443,10 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
     Start::Continue(mut plan) => {
       let first = plan.next();
       (plan, first, None)
+    }
+    Start::Resume(plan, t) => {
+      let first = plan.pass();
+      (plan, first, Some(t))
     }
   };
   if let (Some(p), Some(f)) = (first, from) {

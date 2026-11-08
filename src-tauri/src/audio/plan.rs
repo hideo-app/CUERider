@@ -95,6 +95,8 @@ pub struct SegmentPlan {
   seg_idx: isize,
   left: i32,
   no_loops: bool,
+  /// the segment whose pass playing now was devamped ('slice'): its loop ends with this pass
+  devamped: Option<usize>,
   /// completed file seconds
   done_time: f64,
   current: Option<Pass>,
@@ -102,7 +104,7 @@ pub struct SegmentPlan {
 
 impl SegmentPlan {
   pub fn new(segs: Vec<Segment>, cue_play_count: i32) -> Self {
-    SegmentPlan { segs, cue_left: if cue_play_count == 0 { -1 } else { cue_play_count.max(1) }, seg_idx: -1, left: 0, no_loops: false, done_time: 0.0, current: None }
+    SegmentPlan { segs, cue_left: if cue_play_count == 0 { -1 } else { cue_play_count.max(1) }, seg_idx: -1, left: 0, no_loops: false, devamped: None, done_time: 0.0, current: None }
   }
 
   fn count_of(&self, i: usize) -> i32 {
@@ -127,6 +129,8 @@ impl SegmentPlan {
     if let Some(c) = self.current {
       self.done_time += c.end - c.start;
     }
+    // the devamped pass is over: what follows plays as planned
+    self.devamped = None;
     if self.seg_idx >= 0 && (self.left == -1 || self.left > 1) {
       if self.left > 0 {
         self.left -= 1;
@@ -167,8 +171,29 @@ impl SegmentPlan {
       self.no_loops = true;
     }
     self.left = 1;
+    if self.seg_idx >= 0 {
+      self.devamped = Some(self.seg_idx as usize);
+    }
     // a single-slice cue loops as a whole: devamp means "stop looping"
     if whole || self.segs.len() == 1 {
+      self.cue_left = 1;
+    }
+  }
+
+  /// a devamp taken under `old` (the plan that played, with its state) kept by this new plan,
+  /// already restarted where it carries on (`restart_at`): a whole-cue devamp stays; a slice
+  /// devamp holds while it carries on in that same segment (this pass is its last)
+  pub fn carry_devamp(&mut self, old: &SegmentPlan) {
+    if old.no_loops {
+      self.devamp(true);
+      return;
+    }
+    let Some(i) = old.devamped else { return };
+    if self.seg_idx >= 0 && self.seg_idx as usize == self.same_segment(old, i) {
+      self.devamp(false);
+    }
+    // a single-slice cue had stopped looping as a whole
+    if old.segs.len() == 1 {
       self.cue_left = 1;
     }
   }
@@ -207,14 +232,16 @@ impl SegmentPlan {
   /// where to carry on after the cue's range or loops were edited while it played (`self` is
   /// the new plan, `old` the one it played, `index` its segment there): the same segment in
   /// the new plan at `time` when that is still inside it; past its new end a loop starts over
-  /// and anything else goes on to what follows; before its new start, from that start
+  /// and anything else goes on to what follows (a loop left by a devamp too); before its new
+  /// start, from that start
   pub fn resume_point(&self, old: &SegmentPlan, index: usize, time: f64) -> f64 {
     let Some(s) = self.segs.get(self.same_segment(old, index)) else { return time };
+    let looping = s.count != 1 && s.count != 0 && !self.no_loops && !old.no_loops && old.devamped != Some(index);
     if time < s.start {
       s.start
     } else if time < s.end {
       time
-    } else if s.count != 1 && s.count != 0 && !self.no_loops {
+    } else if looping {
       s.start
     } else {
       s.end
@@ -247,11 +274,22 @@ impl SegmentPlan {
       return None;
     }
     self.done_time = 0.0;
+    self.devamped = None;
     let idx = self.segs.iter().position(|s| time >= s.start && time < s.end).unwrap_or(self.segs.len() - 1);
     self.seg_idx = idx as isize;
     self.left = if self.count_of(idx) == 0 { 1 } else { self.count_of(idx) };
     self.current = Some(self.make(idx));
     self.current
+  }
+
+  /// the pass being played (None before the first / after the last)
+  pub fn pass(&self) -> Option<Pass> {
+    self.current
+  }
+
+  /// file seconds of the passes completed (since the start or the last `restart_at`)
+  pub fn done_time(&self) -> f64 {
+    self.done_time
   }
 
   #[cfg(test)]
@@ -353,6 +391,55 @@ mod tests {
     plan.next();
     plan.devamp(true);
     assert_eq!(run(&mut plan), vec![2]);
+  }
+
+  #[test]
+  fn an_edit_keeps_a_devamp() {
+    let spec = |end: f64, slices: Vec<Slice>| PlanSpec { start_at: 0.0, end_at: end, slices, first_slice_play_count: 1, play_count: 1 }.build(30.0);
+    let loops = vec![sl(10.0, -1), sl(20.0, 1)];
+    // a slice devamp in the endless 10..20, then the end moved from 30 to 28 while it plays at 15
+    let mut old = spec(30.0, loops.clone());
+    old.next();
+    old.next();
+    old.devamp(false);
+    let mut plan = spec(28.0, loops.clone());
+    let t = plan.resume_point(&old, 1, 15.0);
+    plan.restart_at(t);
+    plan.carry_devamp(&old);
+    assert!(!plan.infinite());
+    assert_eq!(run(&mut plan), vec![2], "the loop is not played again");
+    // past the new end of the devamped loop: on to what follows, not back to its start
+    let short = spec(30.0, vec![sl(10.0, -1), sl(14.0, 1)]);
+    assert_eq!(short.resume_point(&old, 1, 15.0), 14.0);
+    // the devamped pass over (now in 20..30): the devamp is spent, a loop goes on looping
+    old.next();
+    let mut plan = spec(30.0, vec![sl(10.0, -1), sl(20.0, 2)]);
+    plan.restart_at(25.0);
+    plan.carry_devamp(&old);
+    assert_eq!(run(&mut plan), vec![2], "a loop the devamp did not leave still loops");
+  }
+
+  #[test]
+  fn an_edit_keeps_a_whole_cue_devamp() {
+    let spec = |slices: Vec<Slice>| PlanSpec { start_at: 0.0, end_at: 30.0, slices, first_slice_play_count: 1, play_count: 0 }.build(30.0);
+    let mut old = spec(vec![sl(10.0, -1), sl(20.0, 3)]);
+    old.next();
+    old.next();
+    old.devamp(true);
+    // a third loop added while it plays at 15 (still the devamped 10..20)
+    let mut plan = spec(vec![sl(10.0, -1), sl(20.0, 3), sl(25.0, -1)]);
+    plan.restart_at(plan.resume_point(&old, 1, 15.0));
+    plan.carry_devamp(&old);
+    assert!(!plan.infinite());
+    assert_eq!(run(&mut plan), vec![2, 3], "no loop at all from here on");
+    // a single-slice cue left by a slice devamp stops looping as a whole
+    let mut old = spec(vec![]);
+    old.next();
+    old.devamp(false);
+    let mut plan = PlanSpec { start_at: 0.0, end_at: 28.0, slices: vec![], first_slice_play_count: 1, play_count: 0 }.build(30.0);
+    plan.restart_at(5.0);
+    plan.carry_devamp(&old);
+    assert_eq!(run(&mut plan), Vec::<usize>::new());
   }
 
   #[test]

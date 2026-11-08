@@ -236,12 +236,9 @@ pub enum FromOutput {
 pub enum Msg {
   /// boxed: by far the largest message
   Post(Box<ToOutput>),
-  /// show the window: "" = a window, else full screen on that screen
+  /// show the window: "" = a window, else full screen on that screen (a window shown
+  /// already moves there)
   Show(String),
-  /// window / full screen choice (applied now if shown, else at the next show). The UI
-  /// passes the screen with Show; this one is kept for the player's tests
-  #[cfg_attr(not(test), allow(dead_code))]
-  Screen(String),
   /// close (hide) the window
   Hide,
   /// the bus got a new name (window title, NDI source name)

@@ -50,6 +50,8 @@ export class SegmentPlan {
   private segIdx = -1
   private left = 0
   private noLoops = false
+  /** the segment whose pass playing now was devamped ('slice'): its loop ends with this pass (-1 none) */
+  private devamped = -1
   /** completed audio time (seconds of file) */
   private doneTime = 0
   private current: Pass | null = null
@@ -72,6 +74,8 @@ export class SegmentPlan {
   /** advance to the next pass, or null at the end */
   next(): Pass | null {
     if (this.current) this.doneTime += this.current.end - this.current.start
+    // the devamped pass is over: what follows plays as planned
+    this.devamped = -1
     if (this.segIdx >= 0 && (this.left === -1 || this.left > 1)) {
       if (this.left > 0) this.left--
       return (this.current = this.make(this.segIdx))
@@ -103,8 +107,22 @@ export class SegmentPlan {
   devamp(mode: 'slice' | 'cue') {
     if (mode === 'cue') this.noLoops = true
     this.left = 1
+    if (this.segIdx >= 0) this.devamped = this.segIdx
     // a single-slice cue loops as a whole: devamp means "stop looping"
     if (mode === 'cue' || this.segs.length === 1) this.cueLeft = 1
+  }
+
+  /**
+   * a devamp taken under `old` (the plan that played, with its state) kept by this new plan,
+   * already restarted where it carries on (plan.rs `carry_devamp`): a whole-cue devamp stays; a
+   * slice devamp holds while it carries on in that same segment (this pass is its last)
+   */
+  carryDevamp(old: SegmentPlan) {
+    if (old.noLoops) return this.devamp('cue')
+    if (old.devamped < 0) return
+    if (this.segIdx >= 0 && this.segIdx === this.sameSegment(old, old.devamped)) this.devamp('slice')
+    // a single-slice cue had stopped looping as a whole
+    if (old.segs.length === 1) this.cueLeft = 1
   }
 
   /** true if the plan contains an infinite loop that has not been devamped */
@@ -146,7 +164,7 @@ export class SegmentPlan {
 
   clone(): SegmentPlan {
     const c = new SegmentPlan(this.segs, 1)
-    Object.assign(c, { cueLeft: this.cueLeft, segIdx: this.segIdx, left: this.left, noLoops: this.noLoops, doneTime: this.doneTime, current: this.current })
+    Object.assign(c, { cueLeft: this.cueLeft, segIdx: this.segIdx, left: this.left, noLoops: this.noLoops, devamped: this.devamped, doneTime: this.doneTime, current: this.current })
     return c
   }
 
@@ -154,14 +172,16 @@ export class SegmentPlan {
    * where to carry on after the cue's range or loops were edited while it played (the twin of
    * plan.rs `resume_point`; `this` is the new plan, `old` the one it played, `index` its segment
    * there): the same segment, at `time` when still inside it; past its new end a loop starts
-   * over and anything else goes on to what follows; before its start, from it
+   * over and anything else goes on to what follows (a loop left by a devamp too); before its
+   * start, from it
    */
   resumePoint(old: SegmentPlan, index: number, time: number): number {
     const s = this.segs[this.sameSegment(old, index)]
     if (!s) return time
     if (time < s.start) return s.start
     if (time < s.end) return time
-    return s.count !== 1 && s.count !== 0 && !this.noLoops ? s.start : s.end
+    const looping = s.count !== 1 && s.count !== 0 && !this.noLoops && !old.noLoops && old.devamped !== index
+    return looping ? s.start : s.end
   }
 
   /**
@@ -185,6 +205,7 @@ export class SegmentPlan {
   restartAt(time: number): Pass | null {
     this.doneTime = 0
     this.current = null
+    this.devamped = -1
     let idx = this.segs.findIndex((s) => time >= s.start && time < s.end)
     if (idx < 0) idx = this.segs.length - 1
     this.segIdx = idx

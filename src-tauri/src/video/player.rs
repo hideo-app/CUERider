@@ -1339,13 +1339,6 @@ impl Player {
         self.announce();
         self.report_screen();
       }
-      Msg::Screen(screen) => {
-        self.screen = screen;
-        if self.win.as_ref().is_some_and(|w| w.visible) {
-          self.apply_screen();
-          self.report_screen();
-        }
-      }
       Msg::Hide => self.close(),
       Msg::Rename(name) => {
         self.name = name;
@@ -1722,10 +1715,10 @@ mod tests {
     eprintln!("window: {}", capture("window").display());
     // full screen on the primary monitor
     let primary = screens().into_iter().find(|s| s.primary).map(|s| s.id).unwrap_or_default();
-    tx.send(Msg::Screen(primary)).unwrap();
+    tx.send(Msg::Show(primary)).unwrap();
     thread::sleep(Duration::from_millis(700));
     eprintln!("full screen: {}", capture("fullscreen").display());
-    tx.send(Msg::Screen(String::new())).unwrap();
+    tx.send(Msg::Show(String::new())).unwrap();
     thread::sleep(Duration::from_millis(2000));
     eprintln!("held: {}", capture("held").display());
     let ev = events.lock().unwrap();
@@ -1755,6 +1748,7 @@ mod tests {
       level_db: AtomicU32::new(0),
       start_latency_us: AtomicU64::new(0),
       splices: AtomicU32::new(0),
+      swaps: AtomicU32::new(0),
       seeks: AtomicU32::new(0),
       left: AtomicU64::new((-1.0f64).to_bits()),
     });

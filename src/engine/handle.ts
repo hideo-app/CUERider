@@ -174,3 +174,13 @@ export class TimerHandle implements Handle {
   }
   tick() {}
 }
+
+/**
+ * the level (dB) a voice keeps as its own after a ridden level (`ride`), undefined when the
+ * fade is not a ride or has no level: a seek out of the end fade or an edit of the plan ramps
+ * back to it, not to the level the cue started with (relative: added, capped at +12 dB)
+ */
+export function riddenLevel(stored: number, spec: FadeSpec): number | undefined {
+  if (!spec.ride || spec.level === undefined) return undefined
+  return spec.relative ? Math.min(12, stored + spec.level) : spec.level
+}

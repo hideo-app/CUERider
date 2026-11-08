@@ -5,7 +5,7 @@
  * ("preserve pitch" needs the media-element engine).
  */
 import type { FxSlot } from '../types'
-import type { FadeSpec, Handle } from './handle'
+import { riddenLevel, type FadeSpec, type Handle } from './handle'
 import { dbToGain } from '../utils/format'
 import { envelopeDb } from '../model/envelope'
 import { t } from '../i18n'
@@ -194,7 +194,11 @@ export class BufferVoice implements Handle {
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
     const cur = this.cancelFuture()
+    // paused: the plan goes on from the pass it was paused in
+    if (this._paused && this.resumeAt) this.plan = this.resumeAt.planAfter
     this.plan.devamp(mode)
+    // the pass playing keeps it (pause, replan restore from there)
+    if (cur) cur.planAfter = this.plan.clone()
     this.devampCb = onSliceEnd ?? null
     this.devampAt = cur ? cur.endWhen : this.ctx.currentTime
     this.fillAhead()
@@ -211,12 +215,16 @@ export class BufferVoice implements Handle {
   fade(spec: FadeSpec) {
     if (this.finished) return
     if (spec.ride) {
-      // the end fade stays: once in it a ridden level is left out; before it, it is planned again
+      // the voice's own level from now on (a seek or an edit goes back to it, as MediaVoice)
+      const ridden = riddenLevel(this.opts.volumeDb, spec)
+      if (ridden !== undefined) this.opts.volumeDb = ridden
+      // the end fade stays: once in it a ridden level is left out; before it (planned ahead
+      // here, MediaVoice starts it when it comes) it is planned again from the new level
       const inEnd = this.endFading && this.ctx.currentTime >= this.endWhen - this.opts.fadeOut
       this.chain.fadeLevelPan(inEnd ? { ...spec, level: undefined } : spec)
-      if (this.endFading && !inEnd && spec.level !== undefined) {
+      if (this.endFading && !inEnd && ridden !== undefined) {
         this.endFading = false
-        this.armEndFade(dbToGain(spec.relative ? Math.min(12, this.chain.levelDb + spec.level) : spec.level), this.ctx.currentTime + spec.duration)
+        this.armEndFade(dbToGain(ridden), this.ctx.currentTime + spec.duration)
       }
       return
     }
@@ -294,15 +302,22 @@ export class BufferVoice implements Handle {
     if (this.finished || !this.buffer) return
     const now = this.ctx.currentTime
     const cur = this.queue.find((s) => now >= s.when && now < s.endWhen) ?? this.queue[0]
-    const at = this._paused ? this.resumeAt : cur ? { pass: cur.pass, filePos: Math.min(cur.pass.end, cur.from + Math.max(0, now - cur.when) * this.rate) } : null
+    const at = this._paused
+      ? this.resumeAt
+      : cur
+        ? { pass: cur.pass, planAfter: cur.planAfter, filePos: Math.min(cur.pass.end, cur.from + Math.max(0, now - cur.when) * this.rate) }
+        : null
     if (!at) return
     const elapsed = this.elapsed
-    const old = this.plan
+    // the plan as it stands in the pass heard (with a devamp taken)
+    const old = at.planAfter
     Object.assign(this.opts, planOf(p))
     this.plan = new SegmentPlan(buildSegments(this.opts.startAt, this.fileEnd, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), this.opts.playCount)
     const time = this.plan.resumePoint(old, at.pass.index, at.filePos)
     const pass = this.plan.restartAt(time)
     if (!pass) return this.finish()
+    // a devamp taken holds under the new plan
+    this.plan.carryDevamp(old)
     // the play time before this pass, so that `elapsed` goes on from where it is
     const before = elapsed * this.rate - (time - pass.start)
     if (this._paused) {
@@ -312,6 +327,8 @@ export class BufferVoice implements Handle {
     this.stopAllNodes()
     this.endWhen = 0
     this.schedule(pass, time, now + 0.02, before)
+    // a devamp waiting for its slice end: the end of this pass
+    if (this.devampCb) this.devampAt = this.queue[0].endWhen
     if (this.endFading && !this.manualFade) {
       // the end may have moved: the end fade is armed again from the new one
       this.endFading = false

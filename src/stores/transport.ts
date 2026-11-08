@@ -1041,8 +1041,9 @@ export const useTransportStore = defineStore('transport', () => {
   // an Audio or Video cue's start, end, slices or play count edited while it plays: what it has
   // on air carries on under the new plan (a loop shortened past where it is starts over). A
   // video's sound and picture both follow (VideoProxy.replan). A burst of edits (a marker
-  // dragged on the waveform) is sent once it settles: each replan re-opens the source (a short
-  // gap in the sound, a reseek of the picture)
+  // dragged on the waveform) is sent once it settles: a replan that moves the position re-opens
+  // the source (a short gap in the sound); in the native engine one that keeps it is taken
+  // without a gap. The picture is always sought again
   const REPLAN_SETTLE_MS = 150
   /** the plan each cue on air plays now (as sent to its voices) */
   const onAirPlans = new Map<string, string>()

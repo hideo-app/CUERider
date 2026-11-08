@@ -87,4 +87,80 @@ describe('SegmentPlan', () => {
     expect(spec([20]).resumePoint(old, 1, 12)).toBe(12)
     expect(spec([10, 20], 15).resumePoint(old, 1, 12)).toBe(15)
   })
+
+  it('an edit keeps a devamp (as plan.rs)', () => {
+    const spec = (end: number, slices: [number, number][], count = 1) =>
+      new SegmentPlan(buildSegments(0, end, slices.map(([time, playCount]) => ({ time, playCount })), 1), count)
+    const loops: [number, number][] = [
+      [10, -1],
+      [20, 1],
+    ]
+    // a slice devamp in the endless 10..20, then the end moved from 30 to 28 while it plays at 15
+    const old = spec(30, loops)
+    old.next()
+    old.next()
+    old.devamp('slice')
+    let plan = spec(28, loops)
+    plan.restartAt(plan.resumePoint(old, 1, 15))
+    plan.carryDevamp(old)
+    expect(plan.infinite).toBe(false)
+    expect(run(plan)).toEqual([2])
+    // past the new end of the devamped loop: on to what follows, not back to its start
+    expect(
+      spec(30, [
+        [10, -1],
+        [14, 1],
+      ]).resumePoint(old, 1, 15),
+    ).toBe(14)
+    // the devamped pass over (now in 20..30): the devamp is spent, a loop goes on looping
+    old.next()
+    plan = spec(30, [
+      [10, -1],
+      [20, 2],
+    ])
+    plan.restartAt(25)
+    plan.carryDevamp(old)
+    expect(run(plan)).toEqual([2])
+  })
+
+  it('an edit keeps a whole-cue devamp (as plan.rs)', () => {
+    const spec = (end: number, slices: [number, number][]) =>
+      new SegmentPlan(buildSegments(0, end, slices.map(([time, playCount]) => ({ time, playCount })), 1), 0)
+    const old = spec(30, [
+      [10, -1],
+      [20, 3],
+    ])
+    old.next()
+    old.next()
+    old.devamp('cue')
+    // a third loop added while it plays at 15 (still the devamped 10..20)
+    let plan = spec(30, [
+      [10, -1],
+      [20, 3],
+      [25, -1],
+    ])
+    plan.restartAt(plan.resumePoint(old, 1, 15))
+    plan.carryDevamp(old)
+    expect(plan.infinite).toBe(false)
+    expect(run(plan)).toEqual([2, 3])
+    // a single-slice cue left by a slice devamp stops looping as a whole
+    const one = spec(30, [])
+    one.next()
+    one.devamp('slice')
+    plan = spec(28, [])
+    plan.restartAt(5)
+    plan.carryDevamp(one)
+    expect(run(plan)).toEqual([])
+  })
+
+  it('a clone keeps a devamp', () => {
+    const plan = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: -1 }], 1), 1)
+    plan.next()
+    plan.next()
+    plan.devamp('slice')
+    const next = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: -1 }], 1), 1)
+    next.restartAt(15)
+    next.carryDevamp(plan.clone())
+    expect(next.infinite).toBe(false)
+  })
 })
