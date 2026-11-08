@@ -1,0 +1,22 @@
+/* CueRider's colours and type, shared by the app (style.css) and the remote control page
+   (remote/remote.css): one place to change them */
+:root {
+  --bg: #141519;
+  --bg-2: #1b1d23;
+  --bg-3: #23262e;
+  --bg-4: #2c3039;
+  --line: #333844;
+  --text: #e6e8ee;
+  --text-2: #a3aaba;
+  /* tertiary text still ≥ 4.5:1 on panels (WCAG AA) */
+  --text-3: #8a92a4;
+  /* accent for text, rings and indicators */
+  --accent: #0090ff;
+  --go: #2ecc71;
+  --go-dark: #187a41;
+  --stop: #e5484d;
+  --warn: #ffc53d;
+  --radius: 6px;
+  --mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
+  color-scheme: dark;
+}

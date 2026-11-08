@@ -28,15 +28,18 @@ if (!SEMVER.test(version)) {
   process.exit(1)
 }
 
+/** every file checked first, then written: a file that does not match leaves all of them as they were */
+const edits = []
+
 /** replaces exactly one match in a text file, keeping everything else (line endings too) */
 function replaceOnce(path, re, to) {
   const text = readFileSync(file(path), 'utf8')
   const hits = text.match(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'))
   if (!hits || hits.length !== 1) {
-    console.error(`${path}: expected one version line, found ${hits?.length ?? 0}`)
+    console.error(`${path}: expected one version line, found ${hits?.length ?? 0} (nothing was changed)`)
     process.exit(1)
   }
-  writeFileSync(file(path), text.replace(re, to))
+  edits.push([path, text.replace(re, to)])
 }
 
 replaceOnce('package.json', /("version":\s*")[^"]+(")/, `$1${version}$2`)
@@ -44,5 +47,6 @@ replaceOnce('src-tauri/tauri.conf.json', /("version":\s*")[^"]+(")/, `$1${versio
 // the [package] version: the first `version =` line of Cargo.toml
 replaceOnce('src-tauri/Cargo.toml', /^(\[package\][^[]*?\nversion\s*=\s*")[^"]+(")/m, `$1${version}$2`)
 replaceOnce('src-tauri/Cargo.lock', /(\[\[package\]\]\r?\nname = "cuerider"\r?\nversion = ")[^"]+(")/, `$1${version}$2`)
+for (const [path, text] of edits) writeFileSync(file(path), text)
 
 console.log(`CueRider ${current} → ${version}`)

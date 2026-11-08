@@ -167,9 +167,6 @@ function apply() {
 .new {
   color: var(--go);
 }
-.small {
-  font-size: 11px;
-}
 select.small {
   max-width: 100%;
 }

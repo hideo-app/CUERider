@@ -189,7 +189,4 @@ td {
 tr.open td {
   color: var(--warn);
 }
-.small {
-  font-size: 11px;
-}
 </style>

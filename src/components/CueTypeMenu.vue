@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { usePopover } from '../utils/popover'
 import { ChevronDown, Link, Plus } from 'lucide-vue-next'
 import { webMedia } from '../engine/webMedia'
 import { NEW_CUE_KEYS, type CueType } from '../types'
@@ -8,19 +8,11 @@ import CueTypeIcon from './CueTypeIcon.vue'
 import { t, type MessageKey } from '../i18n'
 
 const emit = defineEmits<{ pick: [CueType] }>()
-const open = ref(false)
-const root = ref<HTMLElement>()
-const menuEl = ref<HTMLElement>()
-const trigger = ref<HTMLButtonElement>()
-/** the menu lives in <body> (panels clip with overflow: hidden): placed under the button */
-const pos = ref({ top: 0, right: 0, maxHeight: 400 })
+// the menu lives in <body>: placed under the button, closed by a click outside, Esc, a resize
+const { open, pos, place } = usePopover()
 
 function toggle() {
-  if (!open.value && root.value) {
-    const r = root.value.getBoundingClientRect()
-    const top = r.bottom + 4
-    pos.value = { top, right: Math.max(8, window.innerWidth - r.right), maxHeight: Math.max(160, window.innerHeight - top - 8) }
-  }
+  if (!open.value) place()
   open.value = !open.value
 }
 
@@ -45,39 +37,13 @@ function fromLink() {
   open.value = false
   webMedia.dialog = { text: '' }
 }
-
-function outside(e: MouseEvent) {
-  const n = e.target as Node
-  if (open.value && !root.value?.contains(n) && !menuEl.value?.contains(n)) open.value = false
-}
-function close() {
-  open.value = false
-}
-/** Esc closes the menu (capture phase: it must not reach App's Esc = panic while the menu is open) */
-function onKey(e: KeyboardEvent) {
-  if (!open.value || e.key !== 'Escape') return
-  e.preventDefault()
-  e.stopPropagation()
-  open.value = false
-  trigger.value?.focus()
-}
-onMounted(() => {
-  document.addEventListener('mousedown', outside, true)
-  document.addEventListener('keydown', onKey, true)
-  window.addEventListener('resize', close)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', outside, true)
-  document.removeEventListener('keydown', onKey, true)
-  window.removeEventListener('resize', close)
-})
 </script>
 
 <template>
-  <div ref="root" class="menu-root">
-    <button ref="trigger" :class="{ on: open }" aria-haspopup="menu" :aria-expanded="open" @click="toggle" :title="t('menu.allTypes')"><Plus :size="15" /> {{ t('menu.more') }} <ChevronDown :size="13" /></button>
+  <div ref="popRoot" class="menu-root">
+    <button ref="popTrigger" :class="{ on: open }" aria-haspopup="menu" :aria-expanded="open" @click="toggle" :title="t('menu.allTypes')"><Plus :size="15" /> {{ t('menu.more') }} <ChevronDown :size="13" /></button>
     <Teleport to="body">
-    <div v-if="open" ref="menuEl" class="menu" role="menu" :aria-label="t('menu.allTypes')" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
+    <div v-if="open" ref="popMenu" class="menu" role="menu" :aria-label="t('menu.allTypes')" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
       <template v-for="sec in SECTIONS" :key="sec.title">
         <div class="sec">{{ t(sec.title) }}</div>
         <button v-for="it in sec.items" :key="it.type" class="item" role="menuitem" @click="pick(it.type)">

@@ -80,7 +80,4 @@ function normalize() {
   gap: 6px;
   flex-wrap: wrap;
 }
-.small {
-  font-size: 11px;
-}
 </style>

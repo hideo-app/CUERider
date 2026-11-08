@@ -12,6 +12,7 @@ import { t } from '../i18n'
 import { SegmentPlan, buildSegments, type Pass } from './segments'
 import { VoiceChain } from './voiceChain'
 import type { VoiceOptions } from './mediaVoice'
+import type { PlanSpec } from './nativeAudio'
 
 const cache = new Map<string, Promise<AudioBuffer>>()
 const CACHE_MAX = 8
@@ -280,6 +281,40 @@ export class BufferVoice implements Handle {
     }
     this.schedule(p, fileTime, this.ctx.currentTime + 0.02, 0)
     if (this.endFading && !this.manualFade) {
+      this.endFading = false
+      this.chain.rampLevel(dbToGain(this.opts.volumeDb), 0.05, 'linear')
+    }
+    this.fillAhead()
+  }
+
+  /**
+   * the cue's range or loops were edited while it plays: from where it is, under the new plan
+   * (as the native engine and MediaVoice), the play time going on
+   */
+  replan(p: PlanSpec) {
+    if (this.finished || !this.buffer) return
+    const now = this.ctx.currentTime
+    const cur = this.queue.find((s) => now >= s.when && now < s.endWhen) ?? this.queue[0]
+    const at = this._paused ? this.resumeAt : cur ? { pass: cur.pass, filePos: Math.min(cur.pass.end, cur.from + Math.max(0, now - cur.when) * this.rate) } : null
+    if (!at) return
+    const elapsed = this.elapsed
+    const old = this.plan
+    Object.assign(this.opts, { startAt: p.startAt, endAt: p.endAt, slices: p.slices, firstSlicePlayCount: p.firstSlicePlayCount, playCount: p.playCount })
+    this.plan = new SegmentPlan(buildSegments(this.opts.startAt, this.fileEnd, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), this.opts.playCount)
+    const time = this.plan.resumePoint(old, at.pass.index, at.filePos)
+    const pass = this.plan.restartAt(time)
+    if (!pass) return this.finish()
+    // the play time before this pass, so that `elapsed` goes on from where it is
+    const before = elapsed * this.rate - (time - pass.start)
+    if (this._paused) {
+      this.resumeAt = { pass, planAfter: this.plan.clone(), filePos: time, before }
+      return
+    }
+    this.stopAllNodes()
+    this.endWhen = 0
+    this.schedule(pass, time, now + 0.02, before)
+    if (this.endFading && !this.manualFade) {
+      // the end may have moved: the end fade is armed again from the new one
       this.endFading = false
       this.chain.rampLevel(dbToGain(this.opts.volumeDb), 0.05, 'linear')
     }

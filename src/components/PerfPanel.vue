@@ -352,7 +352,4 @@ td:first-child {
 .bad {
   color: var(--stop);
 }
-.small {
-  font-size: 11px;
-}
 </style>

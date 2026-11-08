@@ -200,7 +200,4 @@ button.signed-in {
   white-space: nowrap;
   font-size: 12px;
 }
-.small {
-  font-size: 11px;
-}
 </style>

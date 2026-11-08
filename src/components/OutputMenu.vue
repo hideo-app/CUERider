@@ -6,7 +6,8 @@
  * - NDI sources: receivers watching (or what is missing)
  * - web outputs: connected or not; a click copies the address
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
+import { usePopover } from '../utils/popover'
 import { AppWindow, Check, ChevronDown, Clapperboard, Copy, MonitorUp, Radio } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { videoBridge, type ScreenInfo } from '../engine/videoBridge'
@@ -15,11 +16,8 @@ import { videoFpsLabel } from '../utils/format'
 
 const show = useShowStore()
 const bridge = videoBridge()
-const open = ref(false)
-const root = ref<HTMLElement>()
-const menuEl = ref<HTMLElement>()
-const trigger = ref<HTMLButtonElement>()
-const pos = ref({ top: 0, right: 0, maxHeight: 400 })
+// the menu lives in <body>: placed under the button, closed by a click outside, Esc, a resize
+const { open, pos, place } = usePopover()
 const screens = ref<ScreenInfo[]>([])
 const copied = ref('')
 
@@ -47,10 +45,8 @@ const webOutputs = computed(() => {
 })
 
 async function toggle() {
-  if (!open.value && root.value) {
-    const r = root.value.getBoundingClientRect()
-    const top = r.bottom + 4
-    pos.value = { top, right: Math.max(8, window.innerWidth - r.right), maxHeight: Math.max(160, window.innerHeight - top - 8) }
+  if (!open.value) {
+    place()
     // monitors come and go: ask each time
     screens.value = await bridge.screens()
   }
@@ -69,41 +65,15 @@ async function copy(id: string, url: string) {
   copied.value = id
   setTimeout(() => (copied.value = ''), 1500)
 }
-
-function outside(e: MouseEvent) {
-  const n = e.target as Node
-  if (open.value && !root.value?.contains(n) && !menuEl.value?.contains(n)) open.value = false
-}
-function close() {
-  open.value = false
-}
-/** Esc closes the menu (capture phase: it must not reach App's Esc = panic) */
-function onKey(e: KeyboardEvent) {
-  if (!open.value || e.key !== 'Escape') return
-  e.preventDefault()
-  e.stopPropagation()
-  open.value = false
-  trigger.value?.focus()
-}
-onMounted(() => {
-  document.addEventListener('mousedown', outside, true)
-  document.addEventListener('keydown', onKey, true)
-  window.addEventListener('resize', close)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', outside, true)
-  document.removeEventListener('keydown', onKey, true)
-  window.removeEventListener('resize', close)
-})
 </script>
 
 <template>
-  <div ref="root" class="menu-root">
-    <button ref="trigger" class="icon" :class="{ on: open, live: anyOpen }" aria-haspopup="menu" :aria-expanded="open" :title="t('top.outputTitle')" @click="toggle">
+  <div ref="popRoot" class="menu-root">
+    <button ref="popTrigger" class="icon" :class="{ on: open, live: anyOpen }" aria-haspopup="menu" :aria-expanded="open" :title="t('top.outputTitle')" @click="toggle">
       <span v-if="anyOpen" class="dot on" aria-hidden="true"></span>{{ t('top.output') }} <ChevronDown :size="13" />
     </button>
     <Teleport to="body">
-      <div v-if="open" ref="menuEl" class="menu" role="menu" :aria-label="t('top.outputTitle')" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
+      <div v-if="open" ref="popMenu" class="menu" role="menu" :aria-label="t('top.outputTitle')" :style="{ top: pos.top + 'px', right: pos.right + 'px', maxHeight: pos.maxHeight + 'px' }">
         <template v-for="w in windows" :key="w.id">
           <div class="sec">{{ w.name }}</div>
           <button class="item" role="menuitemradio" :aria-checked="w.current === ''" :title="w.current === '' ? t('outputMenu.closeHint') : undefined" @click="pick(w.id, w.current, '')">

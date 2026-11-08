@@ -128,9 +128,6 @@ async function openCollected() {
   margin: 6px 0;
   word-break: break-all;
 }
-.warn {
-  color: var(--warn);
-}
 .progress {
   display: flex;
   flex-direction: column;

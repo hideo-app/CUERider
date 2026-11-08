@@ -156,9 +156,6 @@ textarea {
   margin: 4px 0;
   user-select: all;
 }
-.warn {
-  color: var(--warn, #e0a030);
-}
 .opts {
   margin: 8px 0;
 }

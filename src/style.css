@@ -1,30 +1,15 @@
+@import './tokens.css';
+
+/* the app's own tokens, on top of the shared ones (tokens.css) */
 :root {
-  --bg: #141519;
-  --bg-2: #1b1d23;
-  --bg-3: #23262e;
-  --bg-4: #2c3039;
-  --line: #333844;
   /* borders that identify a control (inputs, selects): ≥ 3:1 against the panels */
   --line-strong: #626a7e;
-  --text: #e6e8ee;
-  --text-2: #a3aaba;
-  /* tertiary text still ≥ 4.5:1 on panels (WCAG AA) */
-  --text-3: #8a92a4;
-  /* accent for text, rings and indicators */
-  --accent: #0090ff;
   /* filled accent behind white text (≥ 4.5:1) */
   --accent-strong: #0070d6;
-  --go: #2ecc71;
-  --go-dark: #187a41;
   --go-hover: #1e8c4c;
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
   /* shared motion tokens (reduced to ~0 with prefers-reduced-motion) */
   --t-fast: 0.12s;
-  --stop: #e5484d;
-  --warn: #ffc53d;
-  --radius: 6px;
-  --mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
-  color-scheme: dark;
   font-family: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
   font-size: 13px;
   color: var(--text);

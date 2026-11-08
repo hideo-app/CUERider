@@ -1570,9 +1570,6 @@ details.scan-errors > summary {
   gap: 4px;
   align-items: flex-start;
 }
-.small {
-  font-size: 11px;
-}
 .small-btn {
   font-size: 12px;
   padding: 3px 8px;

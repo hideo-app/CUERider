@@ -243,9 +243,6 @@ canvas {
   align-items: center;
   gap: 6px;
 }
-.small {
-  font-size: 11px;
-}
 .mini {
   min-width: 26px;
   min-height: 24px;
