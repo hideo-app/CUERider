@@ -18,6 +18,22 @@ export interface Pass {
   end: number
 }
 
+/** a cue's range and loops, as the engines plan them (see src-tauri/src/audio/plan.rs) */
+export interface PlanSpec {
+  startAt: number
+  endAt: number
+  slices: { time: number; playCount: number }[]
+  firstSlicePlayCount: number
+  playCount: number
+}
+
+export function planOf(o: { startAt: number; endAt: number; slices?: { time: number; playCount: number }[]; firstSlicePlayCount?: number; playCount: number }): PlanSpec {
+  // slices in time order: the engines cut the range at them in that order (while a marker is
+  // dragged past another, the cue's own list is not sorted yet)
+  const slices = (o.slices ?? []).map((s) => ({ time: s.time, playCount: s.playCount })).sort((a, b) => a.time - b.time)
+  return { startAt: o.startAt, endAt: o.endAt, slices, firstSlicePlayCount: o.firstSlicePlayCount ?? 1, playCount: o.playCount }
+}
+
 export function buildSegments(startAt: number, end: number, slices: { time: number; playCount: number }[], firstCount: number): Segment[] {
   const marks = slices.map((s) => s.time).filter((t) => t > startAt + 0.01 && t < end - 0.01)
   const counts = slices.filter((s) => s.time > startAt + 0.01 && s.time < end - 0.01).map((s) => s.playCount)

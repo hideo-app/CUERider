@@ -1,4 +1,4 @@
-import type { PlanSpec } from './nativeAudio'
+import { planOf, type PlanSpec } from './segments'
 import { ref } from 'vue'
 import { fadeGeometry, geometryOf, setAll, type Geometry } from '../model/geometry'
 import type { FadeSpec, Handle } from './handle'
@@ -693,7 +693,7 @@ export class VideoProxy implements Handle, LinkedOutput {
   /** the cue's range or loops were edited while it plays: sound and picture carry on under it */
   replan(spec: PlanSpec) {
     if (this.finished) return
-    Object.assign(this.opts, { startAt: spec.startAt, endAt: spec.endAt, slices: spec.slices, firstSlicePlayCount: spec.firstSlicePlayCount, playCount: spec.playCount })
+    Object.assign(this.opts, planOf(spec))
     this.companion?.replan?.(spec)
     this.send({ t: 'replan', spec })
   }

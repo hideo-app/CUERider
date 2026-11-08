@@ -9,10 +9,9 @@ import type { FadeSpec, Handle } from './handle'
 import { dbToGain } from '../utils/format'
 import { envelopeDb } from '../model/envelope'
 import { t } from '../i18n'
-import { SegmentPlan, buildSegments, type Pass } from './segments'
+import { SegmentPlan, buildSegments, planOf, type Pass, type PlanSpec } from './segments'
 import { VoiceChain } from './voiceChain'
 import type { VoiceOptions } from './mediaVoice'
-import type { PlanSpec } from './nativeAudio'
 
 const cache = new Map<string, Promise<AudioBuffer>>()
 const CACHE_MAX = 8
@@ -299,7 +298,7 @@ export class BufferVoice implements Handle {
     if (!at) return
     const elapsed = this.elapsed
     const old = this.plan
-    Object.assign(this.opts, { startAt: p.startAt, endAt: p.endAt, slices: p.slices, firstSlicePlayCount: p.firstSlicePlayCount, playCount: p.playCount })
+    Object.assign(this.opts, planOf(p))
     this.plan = new SegmentPlan(buildSegments(this.opts.startAt, this.fileEnd, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), this.opts.playCount)
     const time = this.plan.resumePoint(old, at.pass.index, at.filePos)
     const pass = this.plan.restartAt(time)

@@ -1,7 +1,7 @@
 import type { FadeSpec, Handle } from './handle'
 import { dbToGain } from '../utils/format'
 import { t } from '../i18n'
-import { SegmentPlan, buildSegments, type Pass } from './segments'
+import { SegmentPlan, buildSegments, planOf, type Pass, type PlanSpec } from './segments'
 import { VoiceChain } from './voiceChain'
 import type { CueRouting } from '../model/matrix'
 import type { EnvelopePoint, FxSlot } from '../types'
@@ -250,11 +250,11 @@ export class MediaVoice implements Handle {
   }
 
   /** the cue's range or loops were edited while it plays: from where it is, under the new plan */
-  replan(p: { startAt: number; endAt: number; slices: { time: number; playCount: number }[]; firstSlicePlayCount: number; playCount: number }) {
+  replan(p: PlanSpec) {
     if (this.finished) return
     const index = this.plan.pass?.index ?? 0
     const old = this.plan
-    Object.assign(this.opts, { startAt: p.startAt, endAt: p.endAt, slices: p.slices, firstSlicePlayCount: p.firstSlicePlayCount, playCount: p.playCount })
+    Object.assign(this.opts, planOf(p))
     this.buildPlan()
     const time = this.plan.resumePoint(old, index, this.el.currentTime)
     this.plan.restartAt(time)

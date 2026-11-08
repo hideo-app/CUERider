@@ -9,7 +9,7 @@ import type { FadeSpec, Handle } from './handle'
 import type { EngineBusId } from './audioEngine'
 import type { VoiceOptions } from './mediaVoice'
 import { t } from '../i18n'
-import { buildSegments, SegmentPlan } from './segments'
+import { buildSegments, planOf, SegmentPlan, type PlanSpec } from './segments'
 import { cueGains, fadeGains } from '../model/matrix'
 import { fx } from './effects'
 import type { FxSlot, PatchRoute } from '../types'
@@ -100,21 +100,9 @@ export interface NativeConfig {
   alignBuses: boolean
 }
 
-/** a cue's range and loops, as the engine plans them (see src-tauri/src/audio/plan.rs) */
-export interface PlanSpec {
-  startAt: number
-  endAt: number
-  slices: { time: number; playCount: number }[]
-  firstSlicePlayCount: number
-  playCount: number
-}
-
-export function planOf(o: Pick<VoiceOptions, 'startAt' | 'endAt' | 'slices' | 'firstSlicePlayCount' | 'playCount'>): PlanSpec {
-  // slices in time order: the engines cut the range at them in that order (while a marker is
-  // dragged past another, the cue's own list is not sorted yet)
-  const slices = (o.slices ?? []).map((s) => ({ time: s.time, playCount: s.playCount })).sort((a, b) => a.time - b.time)
-  return { startAt: o.startAt, endAt: o.endAt, slices, firstSlicePlayCount: o.firstSlicePlayCount ?? 1, playCount: o.playCount }
-}
+// a cue's range and loops as every engine plans them: in segments.ts (a pure module the Web
+// voices and the output page share)
+export { planOf, type PlanSpec } from './segments'
 
 export interface PrepareItem {
   bus: EngineBusId
