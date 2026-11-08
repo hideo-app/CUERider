@@ -10,7 +10,9 @@ name = "cuerider_clap"
 crate-type = ["cdylib"]
 
 [dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+# the layouts and names shared with CueRider
+shm-proto = { path = "../shm-proto" }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory"] }
 
 [profile.release]
 # never unwind into the host

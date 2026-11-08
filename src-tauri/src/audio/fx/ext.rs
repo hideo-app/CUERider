@@ -26,48 +26,15 @@ use serde_json::{json, Value};
 use super::FxSpec;
 use crate::audio::matrix::MAXC;
 
-pub const SEG_MAGIC: u32 = 0x4352_4658; // "CRFX"
+/// the head of a segment's shared memory (the two rings follow it), as the host reads it
+pub use shm_proto::fx::{SegHeader, AUTO_SLOTS, SEG_MAGIC};
+
 /// frames in each ring
 pub const SEG_CAPACITY: usize = 16384;
 /// the longest delay the output is read behind (device blocks larger than this play dry)
 const MAX_DELAY: usize = 8192;
 /// scheduling margin beyond one device block (seconds)
 const MARGIN_S: f64 = 0.004;
-
-/// the head of a segment's shared memory; the two rings follow it
-/// (layout shared with fx-host/src/shm.rs)
-#[repr(C)]
-pub struct SegHeader {
-  pub magic: u32,
-  pub channels: u32,
-  pub rate: u32,
-  pub capacity: u32,
-  /// frames written into the input ring (by CueRider)
-  pub in_written: AtomicU64,
-  /// frames of output done (by the host)
-  pub out_written: AtomicU64,
-  /// the host has its plugins running
-  pub ready: AtomicU32,
-  /// the plugins' own latency, frames (written by the host)
-  pub latency: AtomicU32,
-  /// parameters faded from CueRider's audio thread: the host turns each changed one into a
-  /// parameter event before processing
-  pub auto: [AutoSlot; AUTO_SLOTS],
-}
-
-pub const AUTO_SLOTS: usize = 32;
-
-#[repr(C)]
-pub struct AutoSlot {
-  /// plugin of the run, parameter id
-  pub sub: AtomicU32,
-  pub id: AtomicU32,
-  /// f64 bits
-  pub value: AtomicU64,
-  /// bumped after each new value
-  pub seq: AtomicU32,
-  pub _pad: u32,
-}
 
 pub fn seg_bytes(channels: usize) -> usize {
   std::mem::size_of::<SegHeader>() + 2 * SEG_CAPACITY * channels * 4
@@ -368,7 +335,7 @@ use crate::no_window;
 impl FxHost {
   pub fn new() -> FxHost {
     let pid = std::process::id();
-    let wake_name = format!(r"Local\CueRider-fx-{pid}-wake");
+    let wake_name = shm_proto::fx::wake_name(pid);
     let inner = Arc::new(Inner {
       segs: Mutex::new(HashMap::new()),
       info: Mutex::new(HashMap::new()),
@@ -401,7 +368,7 @@ impl FxHost {
       let ch = ch.clamp(1, MAXC);
       // unique in the process (its shared memory is named by it)
       let id = NEXT_SEG.fetch_add(1, Ordering::Relaxed);
-      let shm = format!(r"Local\CueRider-fx-{}-{id}", std::process::id());
+      let shm = shm_proto::fx::seg_name(std::process::id(), id);
       let mem = SegMem::create(&shm, seg_bytes(ch)).ok()?;
       unsafe {
         let h = &mut *(mem.ptr() as *mut SegHeader);

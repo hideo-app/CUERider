@@ -34,6 +34,7 @@ dependencies = [
  "clap-sys",
  "libloading",
  "serde_json",
+ "shm-proto",
  "vst3",
  "windows",
 ]
@@ -119,6 +120,10 @@ dependencies = [
  "serde_core",
  "zmij",
 ]
+
+[[package]]
+name = "shm-proto"
+version = "0.1.0"
 
 [[package]]
 name = "syn"

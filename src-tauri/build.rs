@@ -18,6 +18,8 @@ fn build_plugin(dir: &str, built_name: &str, out_name: &str) {
   let plugin = manifest.join("..").join(dir);
   println!("cargo:rerun-if-changed={}", plugin.join("src").display());
   println!("cargo:rerun-if-changed={}", plugin.join("Cargo.toml").display());
+  // the layouts every plugin shares with the app
+  println!("cargo:rerun-if-changed={}", manifest.join("..").join("shm-proto").join("src").display());
   let empty = || {
     let _ = std::fs::write(&out, []);
   };

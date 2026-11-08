@@ -13,40 +13,12 @@ use std::sync::Arc;
 
 use super::matrix::MAXC;
 
-/// "CRVT"
-pub const TAP_MAGIC: u32 = 0x4352_5654;
-/// frames a tap holds (a power of two): ~0.7 s at 48 kHz
-pub const TAP_CAPACITY: u32 = 32_768;
-
-/// the head of a tap; interleaved f32 frames follow it
-#[repr(C)]
-pub struct TapHeader {
-  pub magic: u32,
-  pub rate: u32,
-  pub channels: u32,
-  /// frames in the ring
-  pub capacity: u32,
-  /// frames written so far (position = written % capacity)
-  pub written: AtomicU64,
-  /// `now_ms` of the last write: the reader gives silence when it gets old
-  pub heartbeat_ms: AtomicU64,
-  /// what the writer is (a DAW track's name), UTF-16, 0-terminated
-  pub name: [u16; 64],
-}
+/// a tap's head (the DAW plugin's Send writes the same), its magic and size; the
+/// millisecond clock every process agrees on
+pub use shm_proto::daw::{TapHeader, TAP_CAPACITY, TAP_MAGIC};
+pub use shm_proto::now_ms;
 
 pub const TAP_HEADER: usize = std::mem::size_of::<TapHeader>();
-
-/// a millisecond clock every process agrees on (the DAW plugin writes it too)
-#[cfg(windows)]
-pub fn now_ms() -> u64 {
-  unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
-}
-
-#[cfg(not(windows))]
-pub fn now_ms() -> u64 {
-  use std::time::{SystemTime, UNIX_EPOCH};
-  SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
 
 /// where a tap's memory lives
 enum Mem {
