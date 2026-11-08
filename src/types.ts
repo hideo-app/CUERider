@@ -26,6 +26,16 @@ export function isBusId(v: unknown, settings: Pick<ShowSettings, 'buses'>): v is
   return typeof v === 'string' && Object.prototype.hasOwnProperty.call(settings.buses, v)
 }
 
+/**
+ * the bus a cue plays on: its own (not 'auto' / 'embed', and one the show still has), else
+ * its list's, else the default of the list's kind (carts: 'cart', cue lists: 'queue')
+ */
+export function resolveBus(own: unknown, list: Pick<CueList, 'bus' | 'kind'> | null | undefined, settings: Pick<ShowSettings, 'buses'>): BusId {
+  if (own !== 'auto' && own !== 'embed' && isBusId(own, settings)) return own
+  if (list && isBusId(list.bus, settings)) return list.bus
+  return list?.kind === 'cart' ? CART_BUS : QUEUE_BUS
+}
+
 /** cue outputs of a patch, and file channels of a cue's matrix, at most */
 export const MAX_OUTPUTS = 16
 

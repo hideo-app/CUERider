@@ -4,7 +4,7 @@ import { formatTime, parseTime } from '../utils/format'
 import { t } from '../i18n'
 
 /** `mixed`: several cues with different values (multi-edit): empty with a "—" placeholder until typed into */
-const props = withDefaults(defineProps<{ modelValue: number; placeholder?: string; min?: number; mixed?: boolean }>(), { min: 0 })
+const props = withDefaults(defineProps<{ modelValue: number; min?: number; mixed?: boolean }>(), { min: 0 })
 const emit = defineEmits<{ 'update:modelValue': [number] }>()
 
 const fmt = (v: number) => (v < 0 ? '-' : '') + formatTime(Math.abs(v))
@@ -45,7 +45,7 @@ function commit() {
     :aria-invalid="invalid || undefined"
     :title="invalid ? t('time.invalid') : undefined"
     @input="invalid = false"
-    :placeholder="mixed ? '—' : placeholder"
+    :placeholder="mixed ? '—' : undefined"
     @blur="commit"
     @keydown.enter="($event.target as HTMLInputElement).blur()"
   />

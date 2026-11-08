@@ -12,7 +12,6 @@ pub type ParamDef = (&'static str, f32);
 
 // ---------------------------------------------------------------- EQ
 
-const BANDS: [&str; 8] = ["hp", "ls", "p1", "p2", "p3", "p4", "hs", "lp"];
 
 pub const EQ_PARAMS: &[ParamDef] = &[
   ("hpOn", 0.0), ("hpFreq", 80.0), ("hpGain", 0.0), ("hpQ", 0.707),
@@ -180,11 +179,6 @@ impl Eq {
   }
 }
 
-#[allow(dead_code)]
-pub fn band_names() -> &'static [&'static str] {
-  &BANDS
-}
-
 // ---------------------------------------------------------------- dynamics helpers
 
 /// one-pole coefficient reaching ~63 % in `ms`
@@ -348,7 +342,6 @@ impl Limiter {
   }
 
   /// frames of delay it adds
-  #[allow(dead_code)]
   pub fn latency(&self) -> usize {
     self.len - 1
   }

@@ -110,7 +110,10 @@ export interface PlanSpec {
 }
 
 export function planOf(o: Pick<VoiceOptions, 'startAt' | 'endAt' | 'slices' | 'firstSlicePlayCount' | 'playCount'>): PlanSpec {
-  return { startAt: o.startAt, endAt: o.endAt, slices: o.slices ?? [], firstSlicePlayCount: o.firstSlicePlayCount ?? 1, playCount: o.playCount }
+  // slices in time order: the engines cut the range at them in that order (while a marker is
+  // dragged past another, the cue's own list is not sorted yet)
+  const slices = (o.slices ?? []).map((s) => ({ time: s.time, playCount: s.playCount })).sort((a, b) => a.time - b.time)
+  return { startAt: o.startAt, endAt: o.endAt, slices, firstSlicePlayCount: o.firstSlicePlayCount ?? 1, playCount: o.playCount }
 }
 
 export interface PrepareItem {

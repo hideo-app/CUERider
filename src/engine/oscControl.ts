@@ -5,7 +5,7 @@
 import { watch } from 'vue'
 import { isTauri, tauriInvoke as invoke } from '../platform'
 import type { Cue, CueList } from '../types'
-import { CART_BUS, QUEUE_BUS, isBusId, isGroupCue, patchOf } from '../types'
+import { isGroupCue, patchOf, resolveBus } from '../types'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
 import { netState, networkMatches, parseOscArgs } from './netTrigger'
@@ -94,8 +94,7 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
   function propContext(c: Cue): PropContext {
     const s = show.show.settings
     const list = show.listOfCue(c.id)
-    const own = 'bus' in c && c.bus !== 'auto' && c.bus !== 'embed' && isBusId(c.bus, s) ? c.bus : null
-    const bus = own ?? (list && isBusId(list.bus, s) ? list.bus : list?.kind === 'cart' ? CART_BUS : QUEUE_BUS)
+    const bus = resolveBus('bus' in c ? c.bus : 'auto', list, s)
     const input = c.type === 'mic' ? s.inputs.find((i) => i.id === c.input) : undefined
     return { outputs: patchOf(s, bus)?.outputs ?? 2, inputChannels: input?.channels.length ?? 1 }
   }

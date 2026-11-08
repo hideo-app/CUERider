@@ -1116,7 +1116,8 @@ pub struct AudioEngine {
   bus_fx: Mutex<HashMap<String, Parts>>,
   /// the inputs' effects (put before a Mic cue's own)
   input_fx: Mutex<HashMap<String, Vec<FxSpec>>>,
-  /// effects started ahead for prepared sources (with plugins)
+  /// effects started ahead for prepared sources (with plugins).
+  /// Lock order: always `prepared` first, then `prepared_fx` (never the other way)
   prepared_fx: Mutex<HashMap<PrepKey, (Vec<FxSpec>, Parts, Box<Chain>)>>,
   /// Mic cues in standby / on carts with plugins: their chains started ahead, by
   /// (bus, input, owner); kept while asked for
@@ -1272,12 +1273,13 @@ impl AudioEngine {
       return (if owner.is_empty() { None } else { Some(Parts::new(vec![(owner.to_string(), Vec::new())], fx_channels(channels), rate, block)) }, None);
     }
     if let Some(k) = key {
+      // same lock order as `prepare`: `prepared`, then `prepared_fx`
+      let p = self.prepared.lock().unwrap();
       let mut pf = self.prepared_fx.lock().unwrap();
       if pf.get(k).is_some_and(|(s, p, _)| s == effects && p.ch == fx_channels(channels)) {
         let (_, parts, chain) = pf.remove(k).unwrap();
         // the next start of the same cue (carts) gets its own
-        let items = self.prepared.lock().unwrap().0.clone();
-        if let Some(it) = items.iter().find(|i| self.key(&i.bus, &i.path, &i.plan).as_ref() == Some(k)) {
+        if let Some(it) = p.0.iter().find(|i| self.key(&i.bus, &i.path, &i.plan).as_ref() == Some(k)) {
           if let Some(e) = self.prepared_chain(it, rate) {
             pf.insert(k.clone(), e);
           }
@@ -1733,13 +1735,18 @@ impl AudioEngine {
         Cmd::Replace { id, source: src, elapsed, file_base: elapsed * v.speed }
       }
       Op::Replan { spec } => {
+        // the plan it plays already: the source is not opened again (a gap in the sound)
+        if spec == v.spec {
+          return Ok(());
+        }
         let rate = slot.rate();
         let at = v.current.position(rate);
+        let old = v.spec.build(v.current.duration());
         v.spec = spec;
         // nothing heard yet: the voice plays its first pass under the old plan, then ends as planned
         let Some((index, time)) = at else { return Ok(()) };
         let mut plan = v.spec.build(v.current.duration());
-        let time = plan.resume_point(index, time);
+        let time = plan.resume_point(&old, index, time);
         // the new source starts this far into its pass (its lead)
         let lead = plan.restart_at(time).map_or(0.0, |p| (time - p.start).max(0.0));
         let src = Box::new(Source::open(&v.path, &v.spec, Start::At(time), rate, v.current.channels()));

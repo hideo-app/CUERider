@@ -90,6 +90,10 @@ function handle(m: ToOutput) {
       layers.get(iid)?.voice.devamp(m.mode, () => post({ t: 'sliceEnd', target, iid }))
       break
     }
+    case 'replan':
+      // the cue's range or loops edited while it plays: the picture follows, as native outputs do
+      layers.get(m.iid)?.voice.replan(m.spec)
+      break
     case 'duck':
       layers.get(m.iid)?.voice.duck(m.gain, m.seconds)
       break

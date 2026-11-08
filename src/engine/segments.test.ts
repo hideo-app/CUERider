@@ -67,11 +67,24 @@ describe('SegmentPlan', () => {
   })
 
   it('carries an edited loop on from the right place (as plan.rs)', () => {
+    const spec = (slices: { time: number; playCount: number }[], startAt = 0) => new SegmentPlan(buildSegments(startAt, 30, slices, 1), 1)
     // a loop on 10..20 shortened to 10..15
-    const plan = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: -1 }, { time: 15, playCount: 1 }], 1), 1)
-    expect(plan.resumePoint(1, 12)).toBe(12)
-    expect(plan.resumePoint(1, 17)).toBe(10)
-    expect(plan.resumePoint(0, 12)).toBe(10)
-    expect(plan.resumePoint(2, 12)).toBe(15)
+    const old = spec([{ time: 10, playCount: -1 }, { time: 20, playCount: 1 }])
+    const plan = spec([{ time: 10, playCount: -1 }, { time: 15, playCount: 1 }])
+    expect(plan.resumePoint(old, 1, 12)).toBe(12)
+    expect(plan.resumePoint(old, 1, 17)).toBe(10)
+    // a loop put on 10..15 while the first pass played at 12
+    expect(plan.resumePoint(spec([]), 0, 12)).toBe(10)
+    // the start of the last part moved from 12 to 15 while it played at 13
+    expect(plan.resumePoint(spec([{ time: 10, playCount: -1 }, { time: 12, playCount: 1 }]), 2, 13)).toBe(15)
+  })
+
+  it('an edit before the segment playing does not move it (as plan.rs)', () => {
+    const spec = (slices: number[], startAt = 0) => new SegmentPlan(buildSegments(startAt, 30, slices.map((time) => ({ time, playCount: 1 })), 1), 1)
+    const old = spec([10, 20])
+    expect(spec([5, 10, 20]).resumePoint(old, 1, 12)).toBe(12)
+    expect(spec([20]).resumePoint(old, 2, 25)).toBe(25)
+    expect(spec([20]).resumePoint(old, 1, 12)).toBe(12)
+    expect(spec([10, 20], 15).resumePoint(old, 1, 12)).toBe(15)
   })
 })

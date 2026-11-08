@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Mic cue: an audio input on a bus while it runs — input, bus, level, pan, fades, matrix.
 import { computed } from 'vue'
-import { patchOf, isBusId, CART_BUS, QUEUE_BUS, type Crosspoints, type MicCue } from '../../types'
+import { patchOf, resolveBus, type Crosspoints, type MicCue } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { nativeAudio } from '../../engine/nativeAudio'
 import { cueMatrix, isDefaultRouting } from '../../model/matrix'
@@ -23,8 +23,7 @@ const levelDb = computed(() => gainToDb(native.inputs.peaks[props.cue.input] ?? 
 /** the bus it plays on, and its patch's outputs */
 const outputs = computed(() => {
   const s = show.show.settings
-  const list = show.listOfCue(props.cue.id)
-  const bus = props.cue.bus !== 'auto' && isBusId(props.cue.bus, s) ? props.cue.bus : list && isBusId(list.bus, s) ? list.bus : list?.kind === 'cart' ? CART_BUS : QUEUE_BUS
+  const bus = resolveBus(props.cue.bus, show.listOfCue(props.cue.id), s)
   return patchOf(s, bus)?.outputs ?? 2
 })
 const routing = computed(() => ({ fileChannels: input.value?.channels.length ?? 1, matrix: props.cue.matrix, outLevels: props.cue.outLevels }))

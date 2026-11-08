@@ -64,11 +64,6 @@ export function gangLevels(levels: number[], gangs: string[] | undefined, c: num
   return out
 }
 
-/** level of cue output `o` in dB */
-export function outLevel(c: Pick<MediaCueFields, 'outLevels'>, o: number): number {
-  return c.outLevels[o] ?? 0
-}
-
 /** the cue keeps the default matrix and every output at 0 dB */
 export function isDefaultRouting(c: Pick<MediaCueFields, 'matrix' | 'outLevels'>): boolean {
   return !c.matrix.length && c.outLevels.every((l) => l === 0)
@@ -99,14 +94,6 @@ export function cueGains(c: Pick<MediaCueFields, 'fileChannels' | 'matrix' | 'ou
   return matrixGains(cueMatrix(c, outputs), c.outLevels, outputs)
 }
 
-/**
- * a stereo pair of a 2-output mix seen by the Web Audio engine (it plays two channels):
- * gains [L→L, L→R, R→L, R→R] from the first two rows and outputs
- */
-export function stereoGains(c: Pick<MediaCueFields, 'fileChannels' | 'matrix' | 'outLevels'>, outputs: number): [number, number, number, number] {
-  return stereoOf(matrixGains(cueMatrix(c, outputs), c.outLevels, outputs))
-}
-
 /** what a playing cue needs to route its sound: its matrix and the outputs of its bus's patch */
 export interface CueRouting {
   fileChannels: number
@@ -119,12 +106,6 @@ export interface CueRouting {
 export function fadeGains(r: CueRouting, to: { matrix: Crosspoints; outLevels: number[] }): MatrixGains {
   const m = to.matrix.length ? resizeMatrix(to.matrix, cueChannels(r), r.outputs) : cueMatrix(r, r.outputs)
   return matrixGains(m, to.outLevels, r.outputs)
-}
-
-/** stereo gains [L→L, L→R, R→L, R→R] of a matrix as linear gains (Web Audio engine) */
-export function stereoOf(m: MatrixGains): [number, number, number, number] {
-  const g = (r: number, c: number) => (r < m.rows && c < m.cols ? m.gains[r * m.cols + c] : 0)
-  return m.rows === 1 ? [g(0, 0), g(0, 1), 0, 0] : [g(0, 0), g(0, 1), g(1, 0), g(1, 1)]
 }
 
 // ---------- patches ----------

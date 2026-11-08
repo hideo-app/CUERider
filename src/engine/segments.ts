@@ -134,20 +134,38 @@ export class SegmentPlan {
     return c
   }
 
-  /** restart from a file position (seek): counts reset, position mapped to its segment */
   /**
    * where to carry on after the cue's range or loops were edited while it played (the twin of
-   * plan.rs `resume_point`): the segment it was in, at `time` when still inside it; past its new
-   * end a loop starts over and anything else goes on to what follows; before its start, from it
+   * plan.rs `resume_point`; `this` is the new plan, `old` the one it played, `index` its segment
+   * there): the same segment, at `time` when still inside it; past its new end a loop starts
+   * over and anything else goes on to what follows; before its start, from it
    */
-  resumePoint(index: number, time: number): number {
-    const s = this.segs[Math.min(index, this.segs.length - 1)]
+  resumePoint(old: SegmentPlan, index: number, time: number): number {
+    const s = this.segs[this.sameSegment(old, index)]
     if (!s) return time
     if (time < s.start) return s.start
     if (time < s.end) return time
     return s.count !== 1 && s.count !== 0 && !this.noLoops ? s.start : s.end
   }
 
+  /**
+   * `old`'s segment `index` in this plan (plan.rs `same_segment`): the one starting where it
+   * started (a slice added or removed before it shifts every index); else, as many segments as
+   * before (its start moved), the same index; else the one that now holds its old start
+   */
+  private sameSegment(old: SegmentPlan, index: number): number {
+    const last = Math.max(0, this.segs.length - 1)
+    const from = old.segs[index]?.start
+    if (from === undefined) return Math.min(index, last)
+    const same = this.segs.findIndex((s) => Math.abs(s.start - from) < 1e-6)
+    if (same >= 0) return same
+    if (this.segs.length === old.segs.length) return Math.min(index, last)
+    const holds = this.segs.findIndex((s) => from >= s.start && from < s.end)
+    if (holds >= 0) return holds
+    return this.segs.length && from < this.segs[0].start ? 0 : last
+  }
+
+  /** restart from a file position (seek): counts reset, position mapped to its segment */
   restartAt(time: number): Pass | null {
     this.doneTime = 0
     this.current = null

@@ -55,10 +55,6 @@ function takePreloaded(url: string): HTMLAudioElement | undefined {
   return el
 }
 
-export function preloadedCount(): number {
-  return ready.size
-}
-
 /**
  * One audio bus = its own AudioContext, so it can be routed to its own output device.
  * voices → bus input → built-in effects → bus gain → destination (+ splitter/analysers

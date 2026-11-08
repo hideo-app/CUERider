@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, FxSlot, MediaCue, MicCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
-import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings, resolveVideoTarget } from '../types'
+import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, isGroupCue, isMediaCue, patchOf, resolveBus, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings, resolveVideoTarget } from '../types'
 import type { CueRouting } from '../model/matrix'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
@@ -52,9 +52,7 @@ export function transitionLabel(m: TransitionMode): string {
  * longer has (removed, or pasted from another show) falls back to the list's, then the default
  */
 export function busOf(cue: MediaCue, list: CueList | null, settings: Pick<ShowSettings, 'buses'>): BusId {
-  if (cue.bus !== 'auto' && cue.bus !== 'embed' && isBusId(cue.bus, settings)) return cue.bus
-  if (list && isBusId(list.bus, settings)) return list.bus
-  return list?.kind === 'cart' ? CART_BUS : QUEUE_BUS
+  return resolveBus(cue.bus, list, settings)
 }
 
 /** a video on OBS keeps its sound inside OBS unless a bus is picked explicitly */
@@ -112,9 +110,7 @@ export const useTransportStore = defineStore('transport', () => {
   /** the bus a Mic cue plays on (previews on the preview output when there is one) */
   function micBus(cue: MicCue, preview: boolean): EngineBusId {
     if (preview && settings.value.audition.enabled) return 'audition'
-    if (cue.bus !== 'auto' && isBusId(cue.bus, settings.value)) return cue.bus
-    const list = showStore.listOfCue(cue.id)
-    return list && isBusId(list.bus, settings.value) ? list.bus : list?.kind === 'cart' ? CART_BUS : QUEUE_BUS
+    return resolveBus(cue.bus, showStore.listOfCue(cue.id), settings.value)
   }
 
   /** what an input voice needs: its level and its matrix (input channels × the bus's outputs) */
@@ -210,8 +206,7 @@ export const useTransportStore = defineStore('transport', () => {
   /** a Timecode cue's generator and clock; `ltcVoice`: the LTC voice an earlier page started */
   function timecodeHandle(cue: TimecodeCue, iid: string, ltcVoice?: number): TimecodeHandle {
     if (cue.mode === 'ltc') {
-      const list = showStore.listOfCue(cue.id)
-      const bus = isBusId(cue.bus, settings.value) ? cue.bus : list && isBusId(list.bus, settings.value) ? list.bus : QUEUE_BUS
+      const bus = resolveBus(cue.bus, showStore.listOfCue(cue.id), settings.value)
       if (!nativeAudio().available) throw new Error(t('tc.ltcDesktop'))
       const gen = new LtcGenerator(cue.fps, bus, cue.level, (m) => notify(cueMsg(cue, m)), iid)
       if (ltcVoice !== undefined) gen.attach(ltcVoice)
@@ -1045,8 +1040,23 @@ export const useTransportStore = defineStore('transport', () => {
   // ---------------------------------------------------------------- live range and loops
   // an Audio or Video cue's start, end, slices or play count edited while it plays: what it has
   // on air carries on under the new plan (a loop shortened past where it is starts over). A
-  // video's sound and picture both follow (VideoProxy.replan)
+  // video's sound and picture both follow (VideoProxy.replan). A burst of edits (a marker
+  // dragged on the waveform) is sent once it settles: each replan re-opens the source (a short
+  // gap in the sound, a reseek of the picture)
+  const REPLAN_SETTLE_MS = 150
+  /** the plan each cue on air plays now (as sent to its voices) */
   const onAirPlans = new Map<string, string>()
+  /** edits waiting to settle: the latest plan of the cue, and its timer */
+  const pendingPlans = new Map<string, { plan: string; timer: ReturnType<typeof setTimeout> }>()
+  function sendPlan(id: string) {
+    const p = pendingPlans.get(id)
+    pendingPlans.delete(id)
+    // stopped meanwhile, or edited back to what it plays: nothing to do
+    if (!p || !onAirPlans.has(id) || onAirPlans.get(id) === p.plan) return
+    onAirPlans.set(id, p.plan)
+    const spec = JSON.parse(p.plan)
+    for (const i of runtime.running(id)) runtime.handleOf(i.iid)?.replan?.(spec)
+  }
   watch(
     () => {
       const out: Record<string, string> = {}
@@ -1060,12 +1070,23 @@ export const useTransportStore = defineStore('transport', () => {
     (now) => {
       for (const [id, plan] of Object.entries(now)) {
         const was = onAirPlans.get(id)
-        onAirPlans.set(id, plan)
-        if (was === undefined || was === plan) continue
-        const spec = JSON.parse(plan)
-        for (const i of runtime.running(id)) runtime.handleOf(i.iid)?.replan?.(spec)
+        if (was === undefined) {
+          // just started: it plays this plan already
+          onAirPlans.set(id, plan)
+          continue
+        }
+        const pending = pendingPlans.get(id)
+        if (pending?.plan === plan || (!pending && was === plan)) continue
+        if (pending) clearTimeout(pending.timer)
+        pendingPlans.set(id, { plan, timer: setTimeout(() => sendPlan(id), REPLAN_SETTLE_MS) })
       }
-      for (const id of [...onAirPlans.keys()]) if (!(id in now)) onAirPlans.delete(id)
+      for (const id of [...onAirPlans.keys()]) {
+        if (id in now) continue
+        onAirPlans.delete(id)
+        const pending = pendingPlans.get(id)
+        if (pending) clearTimeout(pending.timer)
+        pendingPlans.delete(id)
+      }
     },
   )
 

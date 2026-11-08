@@ -253,11 +253,22 @@ export class MediaVoice implements Handle {
   replan(p: { startAt: number; endAt: number; slices: { time: number; playCount: number }[]; firstSlicePlayCount: number; playCount: number }) {
     if (this.finished) return
     const index = this.plan.pass?.index ?? 0
+    const old = this.plan
     Object.assign(this.opts, { startAt: p.startAt, endAt: p.endAt, slices: p.slices, firstSlicePlayCount: p.firstSlicePlayCount, playCount: p.playCount })
     this.buildPlan()
-    const time = this.plan.resumePoint(index, this.el.currentTime)
+    const time = this.plan.resumePoint(old, index, this.el.currentTime)
     this.plan.restartAt(time)
     if (Math.abs(time - this.el.currentTime) > 0.01) this.el.currentTime = time
+    // as the native engine: the end may have moved, the end fade is armed again from the new one
+    this.leaveEndFade()
+  }
+
+  /** out of the end fade (a seek back, a new end): its level back, the fade armed again */
+  private leaveEndFade() {
+    if (this.endFading && !this.manualFade) {
+      this.endFading = false
+      this.chain.rampLevel(this.targetGain, 0.05, 'linear')
+    }
   }
 
   /** jump to a position (seconds of play time from the trimmed start) */
@@ -266,11 +277,7 @@ export class MediaVoice implements Handle {
     const fileTime = Math.min(this.end - 0.05, this.opts.startAt + Math.max(0, time) * this.rate)
     this.plan.restartAt(fileTime)
     this.el.currentTime = fileTime
-    if (this.endFading && !this.manualFade) {
-      // rewound out of the end fade: restore level and re-arm it
-      this.endFading = false
-      this.chain.rampLevel(this.targetGain, 0.05, 'linear')
-    }
+    this.leaveEndFade()
   }
 
   stop(fade: number) {

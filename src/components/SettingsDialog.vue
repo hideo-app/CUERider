@@ -29,7 +29,7 @@ import { gainToDb } from '../utils/format'
 import { TC_RATES } from '../engine/timecode'
 import { timecodeState } from '../engine/timecodeIn'
 
-import { nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
+import { isAsioDevice, nativeAudio, type NativeDeviceStatus } from '../engine/nativeAudio'
 import type { EngineBusId } from '../engine/audioEngine'
 
 const emit = defineEmits<{ close: []; open: [dialog: 'relink' | 'collect'] }>()
@@ -637,11 +637,11 @@ function onToggle(sec: Section, e: Event) {
                     <span class="muted small">{{ d.buses.filter((b) => b !== 'audition' || s.audition.enabled).map(busLabel).join(', ') }}</span>
                   </span>
                 </div>
-                <select v-if="d.host === 'ASIO'" :title="t('settings.rateHint')" :value="rateOf(d.device)" @change="setRate(d.device, Number(($event.target as HTMLSelectElement).value))">
+                <select v-if="isAsioDevice(d)" :title="t('settings.rateHint')" :value="rateOf(d.device)" @change="setRate(d.device, Number(($event.target as HTMLSelectElement).value))">
                   <option v-for="r in RATES" :key="r" :value="r">{{ r ? t('settings.rateKhz', { n: r / 1000 }) : t('settings.rateDefault') }}</option>
                 </select>
                 <span v-else class="muted small">{{ d.ok ? t('settings.rateFixed', { n: d.rate / 1000 }) : '—' }}</span>
-                <select v-if="d.host === 'ASIO'" :title="t('settings.bufferHint')" :value="bufferOf(d.device)" @change="setBuffer(d.device, Number(($event.target as HTMLSelectElement).value))">
+                <select v-if="isAsioDevice(d)" :title="t('settings.bufferHint')" :value="bufferOf(d.device)" @change="setBuffer(d.device, Number(($event.target as HTMLSelectElement).value))">
                   <option v-for="b in BUFFERS" :key="b" :value="b">{{ b ? t('settings.bufferFrames', { n: b }) : t('settings.bufferDefault') }}</option>
                 </select>
                 <span v-else class="muted small">{{ d.ok ? t('settings.bufferFixed', { n: d.bufferFrames }) : '—' }}</span>

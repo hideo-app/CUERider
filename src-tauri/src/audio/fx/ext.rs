@@ -223,6 +223,8 @@ impl Segment {
       // out: positions w - delay … ; done by the host, or the dry input
       let done = self.header().out_written.load(Ordering::Acquire);
       let d = self.delay as u64;
+      // counted here, stored once per block (an atomic per frame is wasted on the audio thread)
+      let mut wet_frames = 0u64;
       for f in 0..frames {
         let pos = w + f as u64;
         let frame = &mut buf[f * stride..f * stride + stride.min(ch)];
@@ -232,14 +234,15 @@ impl Segment {
         }
         let p = pos - d;
         let wet = p < done && done - p <= cap - frames as u64;
-        if wet {
-          self.wet.fetch_add(1, Ordering::Relaxed);
-        }
+        wet_frames += wet as u64;
         let ring = if wet { outr } else { inr };
         let at = (p % cap) as usize * ch;
         for (c, s) in frame.iter_mut().enumerate() {
           *s = unsafe { *ring.add(at + c) };
         }
+      }
+      if wet_frames > 0 {
+        self.wet.fetch_add(wet_frames, Ordering::Relaxed);
       }
     }
     #[cfg(not(windows))]

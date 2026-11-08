@@ -45,9 +45,13 @@ function draw() {
 async function load() {
   data = null
   canvas.value?.getContext('2d')?.clearRect(0, 0, canvas.value.width, canvas.value.height)
-  if (!props.file) return
+  const file = props.file
+  if (!file) return
   try {
-    data = await getPeaks(props.file)
+    const peaks = await getPeaks(file)
+    // a slower answer for an earlier file never replaces the current one
+    if (file !== props.file) return
+    data = peaks
     draw()
   } catch {
     /* no waveform for this file: the row stays plain */

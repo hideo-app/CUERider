@@ -18,7 +18,7 @@ import FadeGeometryEditor from './FadeGeometryEditor.vue'
 import GroupTimeline from './GroupTimeline.vue'
 import { busOf } from '../../stores/transport'
 import { OSC_PRESETS } from '../../engine/oscControl'
-import { isBusId, patchOf, QUEUE_BUS, type Crosspoints } from '../../types'
+import { patchOf, resolveBus, type Crosspoints } from '../../types'
 
 import { cueChannels, cueMatrix, resizeMatrix } from '../../model/matrix'
 
@@ -68,8 +68,7 @@ const fadeTarget = computed<{ fileChannels: number; matrix: Crosspoints; outLeve
   const s = show.show.settings
   if (c && isMediaCue(c)) return { fileChannels: c.fileChannels, matrix: c.matrix, outLevels: c.outLevels, outputs: patchOf(s, busOf(c, show.listOfCue(c.id), s))?.outputs ?? 2 }
   if (c?.type === 'mic') {
-    const list = show.listOfCue(c.id)
-    const bus = c.bus !== 'auto' && isBusId(c.bus, s) ? c.bus : list && isBusId(list.bus, s) ? list.bus : QUEUE_BUS
+    const bus = resolveBus(c.bus, show.listOfCue(c.id), s)
     const channels = s.inputs.find((i) => i.id === c.input)?.channels.length ?? 1
     return { fileChannels: channels, matrix: c.matrix, outLevels: c.outLevels, outputs: patchOf(s, bus)?.outputs ?? 2 }
   }

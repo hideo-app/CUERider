@@ -204,12 +204,12 @@ impl SegmentPlan {
     Some(t)
   }
 
-  /// where to carry on after the cue's range or loops were edited while it played: the
-  /// segment it was in (`index`, same place in the new plan) at `time` when that is still
-  /// inside it; past its new end a loop starts over and anything else goes on to what follows;
-  /// before its new start, from that start
-  pub fn resume_point(&self, index: usize, time: f64) -> f64 {
-    let Some(s) = self.segs.get(index.min(self.segs.len().saturating_sub(1))) else { return time };
+  /// where to carry on after the cue's range or loops were edited while it played (`self` is
+  /// the new plan, `old` the one it played, `index` its segment there): the same segment in
+  /// the new plan at `time` when that is still inside it; past its new end a loop starts over
+  /// and anything else goes on to what follows; before its new start, from that start
+  pub fn resume_point(&self, old: &SegmentPlan, index: usize, time: f64) -> f64 {
+    let Some(s) = self.segs.get(self.same_segment(old, index)) else { return time };
     if time < s.start {
       s.start
     } else if time < s.end {
@@ -219,6 +219,26 @@ impl SegmentPlan {
     } else {
       s.end
     }
+  }
+
+  /// the segment of this plan that is `old`'s segment `index`: the one starting where it
+  /// started (a slice added or removed before it shifts every index); else, as many segments as
+  /// before (its start moved), the same index; else (the slice it started at removed, or left
+  /// out by a new range) the one that now holds the point it started at
+  fn same_segment(&self, old: &SegmentPlan, index: usize) -> usize {
+    let last = self.segs.len().saturating_sub(1);
+    let Some(from) = old.segs.get(index).map(|s| s.start) else { return index.min(last) };
+    if let Some(i) = self.segs.iter().position(|s| (s.start - from).abs() < 1e-6) {
+      return i;
+    }
+    if self.segs.len() == old.segs.len() {
+      return index.min(last);
+    }
+    self
+      .segs
+      .iter()
+      .position(|s| from >= s.start && from < s.end)
+      .unwrap_or(if self.segs.first().is_some_and(|s| from < s.start) { 0 } else { last })
   }
 
   /// restart from a file position (seek): counts reset, position mapped to its segment
@@ -278,12 +298,31 @@ mod tests {
 
   #[test]
   fn an_edited_loop_carries_on_from_the_right_place() {
+    let spec = |slices: Vec<Slice>| PlanSpec { start_at: 0.0, end_at: 30.0, slices, first_slice_play_count: 1, play_count: 1 }.build(30.0);
     // a loop on 10..20 shortened to 10..15
-    let plan = PlanSpec { start_at: 0.0, end_at: 30.0, slices: vec![sl(10.0, -1), sl(15.0, 1)], first_slice_play_count: 1, play_count: 1 }.build(30.0);
-    assert_eq!(plan.resume_point(1, 12.0), 12.0, "still inside: carries on");
-    assert_eq!(plan.resume_point(1, 17.0), 10.0, "past the new end of a loop: starts it over");
-    assert_eq!(plan.resume_point(0, 12.0), 10.0, "a pass played once: on to what follows");
-    assert_eq!(plan.resume_point(2, 12.0), 15.0, "before the new start: from it");
+    let old = spec(vec![sl(10.0, -1), sl(20.0, 1)]);
+    let plan = spec(vec![sl(10.0, -1), sl(15.0, 1)]);
+    assert_eq!(plan.resume_point(&old, 1, 12.0), 12.0, "still inside: carries on");
+    assert_eq!(plan.resume_point(&old, 1, 17.0), 10.0, "past the new end of a loop: starts it over");
+    // a loop put on 10..15 while the first pass played at 12
+    assert_eq!(plan.resume_point(&spec(vec![]), 0, 12.0), 10.0, "a pass played once: on to what follows");
+    // the start of the last part moved from 12 to 15 while it played at 13
+    assert_eq!(plan.resume_point(&spec(vec![sl(10.0, -1), sl(12.0, 1)]), 2, 13.0), 15.0, "before the new start: from it");
+  }
+
+  #[test]
+  fn an_edit_before_the_segment_playing_does_not_move_it() {
+    let spec = |slices: Vec<Slice>| PlanSpec { start_at: 0.0, end_at: 30.0, slices, first_slice_play_count: 1, play_count: 1 }.build(30.0);
+    let old = spec(vec![sl(10.0, 1), sl(20.0, 1)]);
+    // playing 10..20 (segment 1) at 12: a slice added at 5 makes it segment 2
+    assert_eq!(spec(vec![sl(5.0, 1), sl(10.0, 1), sl(20.0, 1)]).resume_point(&old, 1, 12.0), 12.0);
+    // playing 20..30 (segment 2) at 25: the slice at 10 removed makes it segment 1
+    assert_eq!(spec(vec![sl(20.0, 1)]).resume_point(&old, 2, 25.0), 25.0);
+    // the slice it started at removed: it is now part of 0..20, still inside
+    assert_eq!(spec(vec![sl(20.0, 1)]).resume_point(&old, 1, 12.0), 12.0);
+    // the cue's start moved past that slice: from the new start
+    let moved = PlanSpec { start_at: 15.0, end_at: 30.0, slices: vec![sl(10.0, 1), sl(20.0, 1)], first_slice_play_count: 1, play_count: 1 }.build(30.0);
+    assert_eq!(moved.resume_point(&old, 1, 12.0), 15.0);
   }
 
   #[test]
