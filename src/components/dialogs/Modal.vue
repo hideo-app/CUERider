@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
 
-withDefaults(defineProps<{ title: string; width?: number }>(), { width: 460 })
+/** `width`: the design width, every dialog drawn a fifth wider (and never wider than the
+ * window); `tall`: the full height (up to 860px) whatever its content, so opening and
+ * closing sections does not resize it */
+const props = withDefaults(defineProps<{ title: string; width?: number; tall?: boolean }>(), { width: 460, tall: false })
+const WIDER = 1.2
 const emit = defineEmits<{ close: [] }>()
 
 // an accessible dialog: named by its title, focus moves in on open (first field, else
@@ -45,7 +49,7 @@ function trapTab(e: KeyboardEvent) {
 
 <template>
   <div class="modal-bg" @mousedown.self="emit('close')" @keydown.esc.stop="emit('close')" @keydown="trapTab">
-    <div ref="box" class="modal insp" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" :style="{ width: width + 'px' }">
+    <div ref="box" class="modal insp" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" :style="{ width: Math.round(props.width * WIDER) + 'px' }" :class="{ tall: props.tall }">
       <div ref="head" class="head">
         <h3 :id="titleId">{{ title }}</h3>
         <slot name="head"></slot>
@@ -81,6 +85,9 @@ function trapTab(e: KeyboardEvent) {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 16px;
+}
+.modal.tall {
+  height: min(860px, calc(100vh - 32px));
 }
 .head,
 .actions {

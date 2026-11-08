@@ -58,7 +58,7 @@ export class TextProxy implements Handle, LinkedOutput {
     this.started = true
     const b = videoBridge()
     b.link(this)
-    if (!onOutput && b.ready[this.cue.target]) this.show(0)
+    if (!onOutput && b.accepts(this.cue.target)) this.show(0)
   }
 
 
@@ -89,7 +89,7 @@ export class TextProxy implements Handle, LinkedOutput {
     if (this.finished) return
     b.link(this)
     if (ok) this.show(this.fadeIn)
-    else this.onNotice?.(b.waitingMessage(this.cue.target))
+    if (!b.ready[this.cue.target]) this.onNotice?.(b.waitingMessage(this.cue.target))
   }
 
   protected show(fadeIn: number) {

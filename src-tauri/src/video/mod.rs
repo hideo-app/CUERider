@@ -10,7 +10,8 @@
 //! It speaks the same messages as the web output page (src/output/main.ts): the UI's
 //! VideoProxy drives both the same way. Web outputs (OBS, other PCs) stay web pages.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,11 @@ pub enum ToOutput {
   Seek {
     iid: String,
     time: f64,
+  },
+  /// the cue's range or loops were edited while it plays
+  Replan {
+    iid: String,
+    spec: PlanSpec,
   },
   Clear,
   Ping,
@@ -435,6 +441,41 @@ impl VideoOutput {
       }
     }
   }
+}
+
+/// thumbnails of the native video buses for the Bus preview: (width, height, RGBA), by bus id
+static THUMBS: Mutex<BTreeMap<String, (u32, u32, Vec<u8>)>> = Mutex::new(BTreeMap::new());
+/// the preview is open until then (ms since the epoch): the buses draw thumbnails only while asked
+static THUMBS_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// thumbnail width, pixels
+pub const THUMB_W: u32 = 240;
+
+fn now_ms() -> u64 {
+  std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// a bus wants to draw a thumbnail now (the preview asked lately)
+pub fn thumbs_wanted() -> bool {
+  THUMBS_UNTIL.load(Ordering::Relaxed) > now_ms()
+}
+
+/// a bus's latest thumbnail
+pub fn put_thumb(id: &str, t: (u32, u32, Vec<u8>)) {
+  THUMBS.lock().unwrap().insert(id.to_string(), t);
+}
+
+/// a bus's thumbnail for the Bus preview: [width u32 LE, height u32 LE, RGBA…], empty when
+/// it has none yet. Asking keeps the buses drawing them for another moment
+#[tauri::command]
+pub fn video_thumbnail(target: String) -> tauri::ipc::Response {
+  THUMBS_UNTIL.store(now_ms() + 1500, Ordering::Relaxed);
+  let thumbs = THUMBS.lock().unwrap();
+  let Some((w, h, px)) = thumbs.get(&target) else { return tauri::ipc::Response::new(Vec::new()) };
+  let mut out = Vec::with_capacity(8 + px.len());
+  out.extend_from_slice(&w.to_le_bytes());
+  out.extend_from_slice(&h.to_le_bytes());
+  out.extend_from_slice(px);
+  tauri::ipc::Response::new(out)
 }
 
 #[tauri::command]

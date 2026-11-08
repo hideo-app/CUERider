@@ -249,6 +249,17 @@ export class MediaVoice implements Handle {
     this.devampCb = onSliceEnd ?? null
   }
 
+  /** the cue's range or loops were edited while it plays: from where it is, under the new plan */
+  replan(p: { startAt: number; endAt: number; slices: { time: number; playCount: number }[]; firstSlicePlayCount: number; playCount: number }) {
+    if (this.finished) return
+    const index = this.plan.pass?.index ?? 0
+    Object.assign(this.opts, { startAt: p.startAt, endAt: p.endAt, slices: p.slices, firstSlicePlayCount: p.firstSlicePlayCount, playCount: p.playCount })
+    this.buildPlan()
+    const time = this.plan.resumePoint(index, this.el.currentTime)
+    this.plan.restartAt(time)
+    if (Math.abs(time - this.el.currentTime) > 0.01) this.el.currentTime = time
+  }
+
   /** jump to a position (seconds of play time from the trimmed start) */
   seek(time: number) {
     if (this.finished) return

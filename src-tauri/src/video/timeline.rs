@@ -15,6 +15,8 @@ pub struct Timeline {
   restart: Option<f64>,
   /// devamps taken, at play time `p` (in order)
   devamps: Vec<(f64, bool)>,
+  /// play time at the restart point (a plan edited while it plays: the time goes on), None = its lead
+  at: Option<f64>,
 }
 
 /// a position in the play order: the current pass and the play time at its start
@@ -40,7 +42,13 @@ impl Cursor {
 
 impl Timeline {
   pub fn new(spec: PlanSpec, duration: f64, restart: Option<f64>) -> Self {
-    Timeline { spec, duration, restart, devamps: Vec::new() }
+    Timeline { spec, duration, restart, devamps: Vec::new(), at: None }
+  }
+
+  /// the restart point is at play time `p` (the axis goes on instead of starting over)
+  pub fn at_play_time(mut self, p: f64) -> Self {
+    self.at = Some(p);
+    self
   }
 
   /// cursor at the first pass, and the play time the picture starts at
@@ -53,9 +61,10 @@ impl Timeline {
       }
       _ => (plan.next()?, 0.0),
     };
-    let mut c = Cursor { plan, pass, acc: 0.0, applied: 0 };
+    let acc = self.at.map_or(0.0, |p| p - lead);
+    let mut c = Cursor { plan, pass, acc, applied: 0 };
     self.apply_devamps(&mut c);
-    Some((c, lead))
+    Some((c, acc + lead))
   }
 
   /// bring a cursor up to date with the devamps taken since it was made
@@ -124,6 +133,16 @@ mod tests {
 
   fn spec(end: f64, slices: Vec<Slice>, count: i32) -> PlanSpec {
     PlanSpec { start_at: 0.0, end_at: end, slices, first_slice_play_count: 1, play_count: count }
+  }
+
+  #[test]
+  fn an_edited_plan_goes_on_from_the_same_play_time() {
+    // a loop 0..2 edited at play time 7.5 (file 1.5): the axis goes on from 7.5
+    let tl = Timeline::new(spec(2.0, vec![], 0), 4.0, Some(1.5)).at_play_time(7.5);
+    let (mut c, p0) = tl.start().unwrap();
+    assert!((p0 - 7.5).abs() < 1e-9 && (c.file_time(p0) - 1.5).abs() < 1e-9);
+    assert!(tl.advance(&mut c));
+    assert!((c.acc - 8.0).abs() < 1e-9 && c.pass.start == 0.0, "the next pass starts at 8.0");
   }
 
   #[test]

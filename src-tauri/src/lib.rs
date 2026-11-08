@@ -30,6 +30,7 @@ mod showfile;
 mod video;
 mod perf;
 mod webmedia;
+mod weblogin;
 
 /// WebView2 hides audio output device names until the page is granted microphone
 /// access. CueRider only needs the names (to pick the output), so grant it silently
@@ -154,6 +155,7 @@ pub fn run() {
       mediafiles::find_files,
       mediafiles::copy_media,
       mediafiles::open_folder,
+      mediafiles::open_web_link,
       webmedia::webmedia_tools,
       webmedia::webmedia_default_dir,
       webmedia::webmedia_touch,
@@ -161,6 +163,10 @@ pub fn run() {
       webmedia::webmedia_cleanup,
       webmedia::webmedia_lookup,
       webmedia::webmedia_download,
+      weblogin::web_login_open,
+      weblogin::web_login_export,
+      weblogin::web_login_status,
+      weblogin::web_login_clear,
       webmedia::webmedia_cancel,
       asrun::asrun_append,
       asrun::asrun_read,
@@ -192,6 +198,7 @@ pub fn run() {
       audio::fx_host_included,
       audio::audio_play_ltc,
       video::video_post,
+      video::video_thumbnail,
       video::video_show,
       video::video_screen,
       video::video_hide,

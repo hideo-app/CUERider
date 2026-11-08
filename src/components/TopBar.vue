@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keyLabel } from '../utils/keyLabels'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Menu, Pause, Play, Settings, SlidersHorizontal, Square } from 'lucide-vue-next'
+import { FilePen, FilePlus, FolderOpen, Menu, Pause, Play, Save, Settings, SlidersHorizontal, Square } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import { t, intlLocale } from '../i18n'
 import { useTransportStore } from '../stores/transport'
@@ -136,10 +136,10 @@ watch(
     <div class="file drop" :class="{ open: panel === 'file' }" @click="onFileClick">
       <input class="show-name" v-model="show.show.name" :title="t('top.showName')" />
       <div class="row">
-        <button class="icon" :disabled="transport.running.length > 0" @click="show.newShow()" :title="transport.running.length ? t('top.stopFirst') : t('top.new') + ' (Ctrl+N)'">{{ t('top.new') }}</button>
-        <button class="icon" :disabled="transport.running.length > 0" @click="show.open()" :title="transport.running.length ? t('top.stopFirst') : t('top.open') + ' (Ctrl+O)'">{{ t('top.open') }}</button>
-        <button class="icon" @click="show.save()" :title="t('top.save') + ' (Ctrl+S)'">{{ t('top.save') }}{{ show.dirty ? ' •' : '' }}</button>
-        <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + ' (Ctrl+Shift+S)'">{{ t('top.saveAs') }}…</button>
+        <button class="icon" :disabled="transport.running.length > 0" @click="show.newShow()" :title="transport.running.length ? t('top.stopFirst') : t('top.new') + ' (Ctrl+N)'" :aria-label="t('top.new')"><FilePlus :size="16" /></button>
+        <button class="icon" :disabled="transport.running.length > 0" @click="show.open()" :title="transport.running.length ? t('top.stopFirst') : t('top.open') + ' (Ctrl+O)'" :aria-label="t('top.open')"><FolderOpen :size="16" /></button>
+        <button class="icon save" @click="show.save()" :title="t('top.save') + ' (Ctrl+S)'" :aria-label="t('top.save')"><Save :size="16" /><span v-if="show.dirty" class="dirty" aria-hidden="true"></span></button>
+        <button class="icon" @click="show.save(true)" :title="t('top.saveAs') + '… (Ctrl+Shift+S)'" :aria-label="t('top.saveAs')"><FilePen :size="16" /></button>
         <OutputMenu />
         <button class="icon" @click="emit('settings')" :title="t('settings.title')" :aria-label="t('settings.title')"><Settings :size="16" /></button>
       </div>
@@ -148,6 +148,19 @@ watch(
 </template>
 
 <style scoped>
+/* unsaved changes: a dot on the Save icon */
+.icon.save {
+  position: relative;
+}
+.icon.save .dirty {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn, #e0a030);
+}
 .tc-in {
   display: flex;
   flex-direction: column;

@@ -65,4 +65,13 @@ describe('SegmentPlan', () => {
     const plan = new SegmentPlan(buildSegments(0, 20, [{ time: 10, playCount: 0 }], 0), 0)
     expect(run(plan)).toEqual([])
   })
+
+  it('carries an edited loop on from the right place (as plan.rs)', () => {
+    // a loop on 10..20 shortened to 10..15
+    const plan = new SegmentPlan(buildSegments(0, 30, [{ time: 10, playCount: -1 }, { time: 15, playCount: 1 }], 1), 1)
+    expect(plan.resumePoint(1, 12)).toBe(12)
+    expect(plan.resumePoint(1, 17)).toBe(10)
+    expect(plan.resumePoint(0, 12)).toBe(10)
+    expect(plan.resumePoint(2, 12)).toBe(15)
+  })
 })

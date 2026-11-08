@@ -540,6 +540,11 @@ export class NativeVoice implements Handle {
     this.engine.control(this.id, { op: 'devamp', whole: mode === 'cue' })
   }
 
+  replan(plan: PlanSpec) {
+    if (this.finished) return
+    this.engine.control(this.id, { op: 'replan', spec: plan })
+  }
+
   duck(gain: number, seconds: number) {
     if (this.finished) return
     this.engine.control(this.id, { op: 'duck', gain, seconds })

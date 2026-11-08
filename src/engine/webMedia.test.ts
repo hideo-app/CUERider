@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { downloadedName, formatBytes, isOnlyUrls, parseUrls, siteOf } from './webMedia'
+import { cleanOpts, downloadedName, formatBytes, isOnlyUrls, optsTag, parseUrls, siteOf } from './webMedia'
 import { validateCue } from '../model/validate'
 import { createCue } from '../model/factory'
 import type { AudioCue } from '../types'
@@ -31,6 +31,18 @@ describe('media from web pages', () => {
     expect(downloadedName({ title: 'A/B: "live"', id: 'x', path: 'C:\\cache\\Youtube\\x.a.m4a' })).toBe('A_B_ _live_.m4a')
     expect(downloadedName({ title: '', id: 'x1', path: '/c/x1.v.mp4' })).toBe('x1.mp4')
     expect(formatBytes(1536 * 1024)).toBe('1.5 MB')
+  })
+
+  it('keeps only the options that change a download, and names them in the file', () => {
+    expect(cleanOpts(undefined, 'video')).toBeUndefined()
+    expect(cleanOpts({ from: 0, to: 0, precise: true, sponsorBlock: false }, 'video')).toBeUndefined()
+    // an end before the start, a quality for audio: left out
+    expect(cleanOpts({ from: 20, to: 10, maxHeight: 720 }, 'audio')).toEqual({ from: 20 })
+    expect(cleanOpts({ from: 30, to: 150.54, precise: true, maxHeight: 0, sponsorBlock: true }, 'video')).toEqual({ from: 30, to: 150.54, precise: true, maxHeight: 0, sponsorBlock: true })
+    expect(optsTag(undefined)).toBe('')
+    expect(optsTag({ from: 30, to: 150.54, precise: true, maxHeight: 720, sponsorBlock: true })).toBe('s30-150.5_k_h720_sb')
+    expect(optsTag({ from: 12 })).toBe('s12-end')
+    expect(optsTag({ maxHeight: 0 })).toBe('h0')
   })
 
   it('reports cues waiting for their download, and lost downloads', () => {

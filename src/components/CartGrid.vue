@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { CircleOff, CircleX, Play, Plus, Repeat } from 'lucide-vue-next'
 import type { BusId, Cue, CueList } from '../types'
 import BusSelect from './BusSelect.vue'
+import ListVideoSelect from './ListVideoSelect.vue'
 import { isMediaCue, mediaLength } from '../types'
 import { useShowStore } from '../stores/show'
 import { useTransportStore, type RunningCue } from '../stores/transport'
@@ -133,6 +134,10 @@ function resize(rows: number, cols: number) {
         <label class="bus-default muted" :title="t('bus.listDefaultTitle')">
           {{ t('bus.listDefault') }}
           <BusSelect :model-value="list.bus" @update:model-value="(v) => (list.bus = v as BusId)" />
+        </label>
+        <label class="bus-default muted" :title="t('video.listDefaultTitle')">
+          {{ t('video.listDefault') }}
+          <ListVideoSelect :list="list" />
         </label>
         <span class="muted">{{ t('cart.grid') }}</span>
         <input class="num" type="number" min="1" max="15" :value="list.rows" @change="resize(+($event.target as HTMLInputElement).value, list.cols)" :title="t('cart.rows')" />

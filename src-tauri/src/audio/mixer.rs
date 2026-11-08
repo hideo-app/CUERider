@@ -93,7 +93,9 @@ pub enum Cmd {
   Fade { id: u32, spec: FadeSpec, matrix: Option<Box<Mat>> },
   Duck { id: u32, gain: f32, seconds: f64 },
   /// seek: a new source from the new position
-  Replace { id: u32, source: Box<Source>, elapsed: f64 },
+  /// a new source from a new position: `elapsed` the play time there, `file_base` the file
+  /// seconds into its first pass the new source starts at (its lead)
+  Replace { id: u32, source: Box<Source>, elapsed: f64, file_base: f64 },
   /// devamp: switch to `source` once `at` frames of the current source have been read
   Splice { id: u32, source: Box<Source>, at: u64 },
   Volume(f32),
@@ -773,7 +775,7 @@ impl BusMixer {
             v.duck.ramp_to(gain, (seconds.max(0.01) * rate as f64) as u64, Curve::Linear, 0.5, true);
           }
         }
-        Cmd::Replace { id, source, elapsed } => {
+        Cmd::Replace { id, source, elapsed, file_base } => {
           let spent = if let Some(v) = self.voice(id) {
             let old = std::mem::replace(&mut v.source, source);
             let pending = v.splice.take().map(|(_, s)| s);
@@ -793,9 +795,9 @@ impl BusMixer {
             // the new position is known now: no report of the old one while the source fills
             v.shared.elapsed.store(elapsed.to_bits(), Ordering::Relaxed);
             v.shared.seeks.fetch_add(1, Ordering::Release);
-            // play time counts on from the new position (file seconds as the seek worked them out)
+            // play time counts on from the new position
             v.play_base = elapsed;
-            v.file_base = elapsed * v.speed;
+            v.file_base = file_base;
             // seeking out of the end fade restores the level
             if v.end_fading && !v.manual_fade {
               v.end_fading = false;

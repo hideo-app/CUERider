@@ -64,6 +64,7 @@ function setup(cues: Cue[], cart: Cue[] = []) {
     findCue: (id) => lists.map((x) => findCue(x.cues, id)).find(Boolean) ?? null,
     listOf: (id) => listOf(lists, id),
     isArmed: (c) => c.armed,
+    videoTargetOf: (c) => ('target' in c ? String(c.target) : ''),
     targetOf: (c) => ('targetId' in c ? c.targetId : ''),
     settings: () => settings,
     sendMidi: (cue, phase) => midiSent.push(`${phase}:${cue.name}`),

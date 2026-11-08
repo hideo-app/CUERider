@@ -3,7 +3,7 @@ import { hotkeyLabel } from '../utils/keyLabels'
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { AlarmClock, ArrowDown, Network, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
+import { AlarmClock, ArrowDown, Network, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, Download, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel, type InlineField } from '../stores/show'
 import { instanceProgress, useTransportStore } from '../stores/transport'
 import type { Cue } from '../types'
@@ -14,6 +14,9 @@ import { cueEndless, cueLength } from '../model/length'
 import { canHold, describeMidiCue } from '../engine/midi'
 import { currentLoudness } from '../model/loudness'
 import { t, type MessageKey } from '../i18n'
+import { jobOfCue, siteOf } from '../engine/webMedia'
+import { openWebLink } from '../platform'
+import { Globe, Instagram, Music2, Youtube } from 'lucide-vue-next'
 
 const props = defineProps<{
   cue: Cue
@@ -74,7 +77,21 @@ const loudnessTitle = computed(() => {
   return m && m.lufs !== null ? `${c.fileName} · ${m.lufs.toFixed(1)} LUFS (${t('insp.trim')} ${c.trim > 0 ? '+' : ''}${c.trim} dB)` : c.file
 })
 
-const progress = computed(() => (inst.value ? instanceProgress(inst.value) : 0))
+/** its file being downloaded from a web page (queued or running) */
+const download = computed(() => {
+  const c = props.cue
+  return isMediaCue(c) ? jobOfCue(c) : undefined
+})
+/** a cue downloaded from a web page: its site's icon opens the page in the browser */
+const web = computed(() => (isMediaCue(props.cue) ? props.cue.webSource : undefined))
+// lucide has no TikTok mark: a note stands for it
+const SITE_ICONS = { instagram: Instagram, youtube: Youtube, tiktok: Music2, other: Globe }
+const webSite = computed(() => (web.value ? siteOf(web.value.url) : 'other'))
+const webIcon = computed(() => SITE_ICONS[webSite.value])
+function openSource() {
+  if (web.value) void openWebLink(web.value.url).catch((e) => (show.lastError = String((e as Error)?.message ?? e)))
+}
+const progress = computed(() => (inst.value ? instanceProgress(inst.value) : download.value ? download.value.percent / 100 : 0))
 
 const remaining = computed(() => {
   const r = inst.value
@@ -92,6 +109,9 @@ const status = computed<Status | null>(() => {
     if (r.state === 'stopping') return { icon: TrendingDown, cls: 'paused', title: t('status.stopping') }
     return { icon: Play, cls: 'running', title: t('status.running'), fill: true }
   }
+  // downloading: the file is on its way, not missing
+  const d = download.value
+  if (d) return { icon: Download, cls: 'downloading', title: d.state === 'queued' ? t('web.queued') : t('web.downloading', { p: d.percent.toFixed(0) }) }
   const issues = show.issues.get(c.id)
   if (issues?.length) return { icon: CircleX, cls: 'broken', title: issues.map((i) => t(i.key, i.params)).join('\n') }
   if (!show.isArmed(c)) return { icon: CircleOff, cls: 'disarmed', title: t('status.disarmed') }
@@ -211,6 +231,7 @@ function toggleCollapse() {
       playhead: show.playheadId === cue.id,
       running: !!inst,
       prewait: inst?.state === 'prewait',
+      downloading: !inst && !!download,
       disarmed: !show.isArmed(cue),
       memo: cue.type === 'memo',
       child: depth > 0,
@@ -241,6 +262,18 @@ function toggleCollapse() {
       </button>
       <input v-if="editing === 'name'" ref="editInput" v-model="draft" class="cell-edit name-edit" @blur="commit('name')" @keydown="onEditKey" />
       <span v-else class="nm" :title="cue.name" @dblclick.stop="quickGo ? onRowDblClick() : startEdit('name')">{{ cue.name }}</span>
+      <button
+        v-if="web"
+        class="src-link"
+        :class="'site-' + webSite"
+        :title="t('web.openSource', { site: web.site || web.url })"
+        :aria-label="t('web.openSource', { site: web.site || web.url })"
+        @mousedown.stop
+        @dblclick.stop
+        @click.stop="openSource"
+      >
+        <component :is="webIcon" :size="12" />
+      </button>
       <span v-if="isMediaCue(cue) && cue.playCount !== 1" class="badge" :title="t('insp.playCount')"><Repeat :size="12" />{{ cue.playCount === 0 ? '' : cue.playCount }}</span>
       <span v-if="cue.triggers.wallClock.enabled" class="badge" :title="t('trig.wallClock')"><AlarmClock :size="12" /> {{ cue.triggers.wallClock.time }}</span>
       <span v-if="cue.triggers.midi.enabled" class="badge" title="MIDI"><Piano :size="12" /></span>

@@ -135,6 +135,19 @@ export class SegmentPlan {
   }
 
   /** restart from a file position (seek): counts reset, position mapped to its segment */
+  /**
+   * where to carry on after the cue's range or loops were edited while it played (the twin of
+   * plan.rs `resume_point`): the segment it was in, at `time` when still inside it; past its new
+   * end a loop starts over and anything else goes on to what follows; before its start, from it
+   */
+  resumePoint(index: number, time: number): number {
+    const s = this.segs[Math.min(index, this.segs.length - 1)]
+    if (!s) return time
+    if (time < s.start) return s.start
+    if (time < s.end) return time
+    return s.count !== 1 && s.count !== 0 && !this.noLoops ? s.start : s.end
+  }
+
   restartAt(time: number): Pass | null {
     this.doneTime = 0
     this.current = null

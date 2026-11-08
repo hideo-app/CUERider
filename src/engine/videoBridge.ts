@@ -1,3 +1,4 @@
+import type { PlanSpec } from './nativeAudio'
 import { ref } from 'vue'
 import { fadeGeometry, geometryOf, setAll, type Geometry } from '../model/geometry'
 import type { FadeSpec, Handle } from './handle'
@@ -35,6 +36,7 @@ export type ToOutput =
     } & Targeted)
   | ({ t: 'fadeSpec'; spec: FadeSpec } & Targeted)
   | ({ t: 'devamp'; mode: 'slice' | 'cue' } & Targeted)
+  | ({ t: 'replan'; spec: PlanSpec } & Targeted)
   | ({ t: 'duck'; gain: number; seconds: number } & Targeted)
   | ({ t: 'text'; text: string; style: TextStyle; fadeIn: number; opacity: number; geometry?: Geometry } & Targeted)
   | ({ t: 'image'; file: string; fit: VideoFit; fadeIn: number; opacity: number; geometry?: Geometry } & Targeted)
@@ -142,6 +144,15 @@ class VideoBridge {
     return this.native.has(target)
   }
 
+  /**
+   * the output takes what is sent to it now: an open output, or (desktop) a native bus, which
+   * keeps playing with its window closed (the Bus preview shows it; opening the window shows
+   * it where it is). `ready` stays "the window is open"
+   */
+  accepts(target: VideoTarget): boolean {
+    return !!this.ready[target] || (isTauri && this.native.has(target))
+  }
+
   constructor() {
     if (this.ch) this.ch.onmessage = (ev: MessageEvent<FromOutput>) => this.receive(ev.data)
     if (isTauri) {
@@ -196,8 +207,9 @@ class VideoBridge {
     this.ready[target] = false
     delete this.windowScreens[target]
     // output window closed / OBS source hidden: the show goes on here and is shown
-    // again, at its current position, when the output comes back
-    ;[...this.linked.values()].filter((p) => p.target === target).forEach((p) => p.remoteLost())
+    // again, at its current position, when the output comes back. A native bus keeps what
+    // it plays with its window closed: nothing is lost
+    if (!(isTauri && this.native.has(target))) [...this.linked.values()].filter((p) => p.target === target).forEach((p) => p.remoteLost())
     this.changed()
   }
 
@@ -266,8 +278,8 @@ class VideoBridge {
   /** make sure the output for `target` is listening; resolves false on timeout */
   async ensureOutput(target: VideoTarget): Promise<boolean> {
     // the output window is never opened by a cue: the operator opens it (Output button).
-    // A hidden output window does not answer, so it counts as not available.
-    if (this.ready[target]) return true
+    // A native bus takes it even while its window is closed; a web output only when open
+    if (this.accepts(target)) return true
     return new Promise<boolean>((resolve) => {
       const ok = () => {
         clearInterval(iv)
@@ -507,11 +519,9 @@ export class VideoProxy implements Handle, LinkedOutput {
       this.target = target
     }
     b.register(this)
-    if (b.ready[target]) this.sendPlay()
-    else {
-      this.connected = false
-      this.onNotice?.(b.waitingMessage(target))
-    }
+    if (b.accepts(target)) this.sendPlay()
+    else this.connected = false
+    if (!b.ready[target]) this.onNotice?.(b.waitingMessage(target))
   }
 
   update(elapsed: number, duration: number) {
@@ -555,7 +565,7 @@ export class VideoProxy implements Handle, LinkedOutput {
     }
     b.register(this)
     if (s.onOutput) this.connected = true
-    else if (b.ready[this.target]) this.sendPlay()
+    else if (b.accepts(this.target)) this.sendPlay()
   }
 
   async start() {
@@ -572,7 +582,8 @@ export class VideoProxy implements Handle, LinkedOutput {
     // rerouted meanwhile: reroute() already took care of it
     if (target !== this.target) return
     if (ok) this.sendPlay()
-    else this.onNotice?.(b.waitingMessage(target))
+    // its output is not open: it plays there unseen (native) or waits (web), said once
+    if (!b.ready[target]) this.onNotice?.(b.waitingMessage(target))
   }
 
   private startCompanion() {
@@ -680,6 +691,14 @@ export class VideoProxy implements Handle, LinkedOutput {
     if (this.finished) return
     this.geometry = g ? geometryOf(g) : undefined
     this.send({ t: 'fadeSpec', spec: { duration: 0, curve: 'linear', intensity: 0.5, relative: false, geometry: setAll(g), stopWhenDone: false } })
+  }
+
+  /** the cue's range or loops were edited while it plays: sound and picture carry on under it */
+  replan(spec: PlanSpec) {
+    if (this.finished) return
+    Object.assign(this.opts, { startAt: spec.startAt, endAt: spec.endAt, slices: spec.slices, firstSlicePlayCount: spec.firstSlicePlayCount, playCount: spec.playCount })
+    this.companion?.replan?.(spec)
+    this.send({ t: 'replan', spec })
   }
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {

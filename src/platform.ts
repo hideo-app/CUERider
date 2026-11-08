@@ -165,6 +165,12 @@ export async function openFolder(path: string): Promise<void> {
   if (isTauri) await tauriInvoke('open_folder', { path })
 }
 
+/** a web page in the default browser */
+export async function openWebLink(url: string): Promise<void> {
+  if (isTauri) await tauriInvoke('open_web_link', { url })
+  else window.open(url, '_blank', 'noopener')
+}
+
 // ---------- as-run log (one file per day; localStorage in the browser) ----------
 const ASRUN_KEY = 'cuerider.asrun.'
 

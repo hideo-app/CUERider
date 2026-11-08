@@ -292,7 +292,9 @@ onBeforeUnmount(() => {
               <template v-else>{{ t('fx.clapIdle') }}</template>
             </p>
             <p class="muted small mono path">{{ s.clap?.path }}</p>
-            <template v-if="info(s)">
+            <!-- a plugin may have hundreds of parameters: closed until asked for -->
+            <details v-if="info(s)" class="clap-params">
+              <summary>{{ t('fx.clapParams', { n: visibleParams(info(s)).length }) }}</summary>
               <div class="filter">
                 <Search :size="13" />
                 <input v-model="filter[s.id]" :placeholder="t('fx.filterParams')" />
@@ -312,7 +314,7 @@ onBeforeUnmount(() => {
                   <span class="val mono">{{ Number(clapValue(s, p).toFixed(3)) }}</span>
                 </template>
               </div>
-            </template>
+            </details>
             <p v-if="guiError" class="warn small">{{ guiError }}</p>
           </div>
         </div>
@@ -460,6 +462,21 @@ onBeforeUnmount(() => {
 }
 .clap .path {
   word-break: break-all;
+}
+.clap-params {
+  margin-top: 6px;
+}
+.clap-params > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+  user-select: none;
+}
+.clap-params > summary:hover {
+  color: var(--text);
+}
+.clap-params[open] > summary {
+  margin-bottom: 4px;
 }
 .filter {
   display: flex;

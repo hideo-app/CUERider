@@ -9,7 +9,7 @@ import { isWebTarget } from '../../types'
 import { TRANSITION_MODES, transitionLabel, useTransportStore } from '../../stores/transport'
 import { formatDb, formatTime, isImageFile } from '../../utils/format'
 import { isTauri, pickMediaFiles } from '../../platform'
-import { cancel, failureOf, fetchFor, jobFor, kindOf, webMedia } from '../../engine/webMedia'
+import { cancel, failureOf, fetchFor, jobOfCue, webMedia } from '../../engine/webMedia'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import Waveform from '../Waveform.vue'
@@ -27,7 +27,7 @@ const transport = useTransportStore()
 
 // "embedded in OBS" only exists for videos on OBS: moving the video to the window resets it
 watch(
-  () => props.cue.type === 'video' && props.cue.target,
+  () => props.cue.type === 'video' && show.videoTargetOf(props.cue),
   (target) => {
     if (target && !isWebTarget(target, show.show.settings) && props.cue.bus === 'embed') props.cue.bus = 'auto'
   },
@@ -90,7 +90,7 @@ async function replaceFile() {
 
 // ---------- downloaded from a web page ----------
 const web = computed(() => props.cue.webSource)
-const job = computed(() => (web.value ? jobFor(web.value.url, kindOf(props.cue)) : undefined))
+const job = computed(() => jobOfCue(props.cue))
 const webError = computed(() => failureOf(props.cue))
 const webMissing = computed(() => !!web.value && (!props.cue.file || show.missingFiles.has(props.cue.file)))
 function fromLink() {
@@ -210,6 +210,7 @@ function sortSlices() {
         <div class="insp-grid">
           <label>{{ t('insp.target') }}</label>
           <select v-model="cue.target">
+            <option value="auto">{{ show.autoTargetLabel(show.listOfCue(cue.id)) }}</option>
             <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
           </select>
           <label>{{ t('insp.fit') }}</label>
@@ -238,10 +239,10 @@ function sortSlices() {
         <div class="out-col">
           <BusSelect
             v-model="cue.bus"
-            :auto-label="cue.type === 'video' && isWebTarget(cue.target, show.show.settings) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
-            :embed-label="cue.type === 'video' && isWebTarget(cue.target, show.show.settings) ? t('insp.outputEmbed') : undefined"
+            :auto-label="cue.type === 'video' && isWebTarget(show.videoTargetOf(cue), show.show.settings) ? t('insp.outputAutoObs') : t('insp.outputAuto')"
+            :embed-label="cue.type === 'video' && isWebTarget(show.videoTargetOf(cue), show.show.settings) ? t('insp.outputEmbed') : undefined"
           />
-          <span v-if="cue.type === 'video' && isWebTarget(cue.target, show.show.settings) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
+          <span v-if="cue.type === 'video' && isWebTarget(show.videoTargetOf(cue), show.show.settings) && cue.bus !== 'auto' && cue.bus !== 'embed'" class="muted small">{{ t('insp.outputObsBusHint') }}</span>
         </div>
         <label>{{ t('insp.volume') }}</label>
         <div class="slider">

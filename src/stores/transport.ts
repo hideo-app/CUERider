@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import type { BusId, Cue, CueList, FxSlot, MediaCue, MicCue, TimecodeCue, TransitionMode, VideoCue } from '../types'
-import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings } from '../types'
+import { isWebTarget, busEnabled, outputEnabled, mediaEnd, mediaLength, busIds, CART_BUS, isBusId, isGroupCue, isMediaCue, patchOf, QUEUE_BUS, VIRTUAL_DEVICE, type AudioPatch, type ShowSettings, resolveVideoTarget } from '../types'
 import type { CueRouting } from '../model/matrix'
 import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
@@ -26,6 +26,7 @@ import { midiCueBytes, midiOutput, sendMidiBytes } from '../engine/midi'
 import { MidiFileHandle } from '../engine/midiFilePlayer'
 import { LtcGenerator, MtcGenerator, TimecodeHandle } from '../engine/timecodeOut'
 import { t, type MessageKey } from '../i18n'
+import { logMessage } from '../engine/appLog'
 
 export type { Instance as RunningCue } from '../engine/runtime/runtime'
 
@@ -62,8 +63,8 @@ function videoKeepsSoundInObs(cue: MediaCue): boolean {
 }
 
 /** where a video cue goes right now: picture output and sound route */
-function videoRoute(cue: VideoCue, list: CueList | null, settings: Pick<ShowSettings, 'buses' | 'windowOutputs' | 'ndiOutputs' | 'obsOutputs' | 'webOutputs'>) {
-  const target = cue.target
+function videoRoute(cue: VideoCue, list: CueList | null, settings: Pick<ShowSettings, 'buses' | 'windowOutputs' | 'ndiOutputs' | 'obsOutputs' | 'webOutputs' | 'videoTarget'>) {
+  const target = resolveVideoTarget(cue.target, list, settings)
   const bus = busOf(cue, list, settings)
   // The sound of a video on a bus always plays HERE, in the main window, on that bus; the
   // output (window or OBS) only shows the picture, muted. Opening, closing or hiding the
@@ -87,6 +88,8 @@ export const useTransportStore = defineStore('transport', () => {
   const settings = computed(() => showStore.show.settings)
 
   function notify(text: string, kind: Toast['kind'] = 'error') {
+    // every message stays in the program's log, after its toast is gone
+    logMessage(kind, text)
     const toast = { id: uid(), text, kind }
     toasts.value.push(toast)
     setTimeout(() => (toasts.value = toasts.value.filter((x) => x.id !== toast.id)), 6000)
@@ -255,6 +258,7 @@ export const useTransportStore = defineStore('transport', () => {
     listOf: (id) => showStore.listOfCue(id),
     isArmed: (c) => showStore.isArmed(c),
     targetOf: (c) => showStore.targetOf(c),
+    videoTargetOf: (c) => showStore.videoTargetOf(c),
     settings: () => settings.value,
     createHandle(cue, iid, o): Handle {
       switch (cue.type) {
@@ -311,8 +315,8 @@ export const useTransportStore = defineStore('transport', () => {
         }
         case 'text':
           // video bus off: the text's timing only
-          if (!outputEnabled(settings.value, cue.target)) return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
-          const tp = new TextProxy(iid, cue, o.fadeIn)
+          if (!outputEnabled(settings.value, showStore.videoTargetOf(cue))) return new TimerHandle(cue.duration > 0 ? cue.duration : Infinity)
+          const tp = new TextProxy(iid, { ...cue, target: showStore.videoTargetOf(cue) }, o.fadeIn)
           tp.onNotice = (m) => notify(cueMsg(cue, m), 'info')
           return tp
         default:
@@ -681,8 +685,9 @@ export const useTransportStore = defineStore('transport', () => {
           break
         }
         if (cue.type !== 'text' || (cue.duration > 0 && elapsed >= cue.duration + cue.fadeOut)) return false
-        const onOutput = outputs[cue.target]?.has(s.iid) ?? false
-        const tp = new TextProxy(s.iid, cue, 0, elapsed)
+        const target = showStore.videoTargetOf(cue)
+        const onOutput = outputs[target]?.has(s.iid) ?? false
+        const tp = new TextProxy(s.iid, { ...cue, target }, 0, elapsed)
         tp.onNotice = (m) => notify(cueMsg(cue, m), 'info')
         tp.adopt(s.opacity ?? cue.opacity, onOutput, s.paused, s.geometry)
         if (onOutput) keepItems.add(s.iid)
@@ -1035,6 +1040,33 @@ export const useTransportStore = defineStore('transport', () => {
       for (const id of [...onAirLevels.keys()]) if (!(id in now)) onAirLevels.delete(id)
     },
     { deep: true },
+  )
+
+  // ---------------------------------------------------------------- live range and loops
+  // an Audio or Video cue's start, end, slices or play count edited while it plays: what it has
+  // on air carries on under the new plan (a loop shortened past where it is starts over). A
+  // video's sound and picture both follow (VideoProxy.replan)
+  const onAirPlans = new Map<string, string>()
+  watch(
+    () => {
+      const out: Record<string, string> = {}
+      for (const i of running.value) {
+        if (i.state === 'stopping' || out[i.cueId]) continue
+        const c = showStore.cueById(i.cueId)
+        if (c?.type === 'audio' || c?.type === 'video') out[c.id] = JSON.stringify(planOf({ startAt: c.startAt, endAt: c.endAt, slices: c.slices, firstSlicePlayCount: c.firstSlicePlayCount, playCount: c.playCount }))
+      }
+      return out
+    },
+    (now) => {
+      for (const [id, plan] of Object.entries(now)) {
+        const was = onAirPlans.get(id)
+        onAirPlans.set(id, plan)
+        if (was === undefined || was === plan) continue
+        const spec = JSON.parse(plan)
+        for (const i of runtime.running(id)) runtime.handleOf(i.iid)?.replan?.(spec)
+      }
+      for (const id of [...onAirPlans.keys()]) if (!(id in now)) onAirPlans.delete(id)
+    },
   )
 
   /** gain reduction of an owner's chain in the Web Audio engine (meters; slots in the

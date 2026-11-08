@@ -2,7 +2,7 @@
  * "Broken cue" checks (QLab shows a red ✕ with the reason).
  * Returns i18n keys + params so the UI can translate them.
  */
-import type { Cue, CueList, GroupCue } from '../types'
+import type { Cue, CueList, GroupCue, MediaCue } from '../types'
 import { hasTarget, isGroupCue, isMediaCue, mediaEnd, mediaLength } from '../types'
 import { walk } from './tree'
 
@@ -33,6 +33,8 @@ export interface ValidateContext {
   findCue(id: string): Cue | null
   /** files known not to exist (filled asynchronously by the desktop app) */
   missingFiles: Set<string>
+  /** a cue whose file is being downloaded from its web page: on its way, not missing */
+  downloading?(c: MediaCue): boolean
 }
 
 export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContext, numberCount: Map<string, number>): Issue[] {
@@ -42,7 +44,9 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
   if (isMediaCue(c)) {
     const web = c.webSource
     // from a web page: the file comes (back) from there, unless it was a story
-    if (!c.file && web) out.push({ key: 'warn.webPending', params: { url: web.url } })
+    if (web && ctx.downloading?.(c)) {
+      /* the file is coming */
+    } else if (!c.file && web) out.push({ key: 'warn.webPending', params: { url: web.url } })
     else if (!c.file) out.push({ key: 'warn.noFile' })
     else if (ctx.missingFiles.has(c.file) && web && !web.ephemeral) out.push({ key: 'warn.webMissing', params: { url: web.url } })
     else if (ctx.missingFiles.has(c.file)) out.push({ key: 'warn.fileMissing', params: { file: c.fileName } })

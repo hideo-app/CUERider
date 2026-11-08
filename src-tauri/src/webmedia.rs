@@ -58,7 +58,6 @@ fn find_tool(name: &str) -> Option<PathBuf> {
   }
   if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
     dirs.push(PathBuf::from(&home).join("scoop").join("shims"));
-    dirs.push(PathBuf::from(&home).join(".deno").join("bin"));
   }
   for d in dirs {
     for n in exe_names(name) {
@@ -88,8 +87,6 @@ pub struct Tools {
   ytdlp: String,
   ytdlp_version: String,
   ffmpeg: String,
-  /// YouTube needs a JavaScript runtime for yt-dlp (Deno)
-  deno: String,
 }
 
 #[tauri::command]
@@ -107,10 +104,10 @@ pub async fn webmedia_tools(ytdlp: String, ffmpeg: String) -> Tools {
       .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
       .unwrap_or_default();
     let s = |p: Option<PathBuf>| p.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    Tools { ytdlp: s(y), ytdlp_version: version, ffmpeg: s(resolve_tool(&ffmpeg, "ffmpeg")), deno: s(find_tool("deno")) }
+    Tools { ytdlp: s(y), ytdlp_version: version, ffmpeg: s(resolve_tool(&ffmpeg, "ffmpeg")) }
   })
   .await
-  .unwrap_or(Tools { ytdlp: String::new(), ytdlp_version: String::new(), ffmpeg: String::new(), deno: String::new() })
+  .unwrap_or(Tools { ytdlp: String::new(), ytdlp_version: String::new(), ffmpeg: String::new() })
 }
 
 // ---------- cache folder and its index ----------
@@ -329,9 +326,9 @@ pub async fn webmedia_cleanup(app: tauri::AppHandle, dir: String, days: u32, kee
 
 /// a file already in the cache for this site / id / kind (no network)
 #[tauri::command]
-pub fn webmedia_lookup(app: tauri::AppHandle, dir: String, site: String, id: String, kind: String) -> Result<Option<String>, String> {
+pub fn webmedia_lookup(app: tauri::AppHandle, dir: String, site: String, id: String, kind: String, tag: Option<String>) -> Result<Option<String>, String> {
   let dir = cache_dir(&app, &dir)?;
-  let prefix = format!("{}.{}.", sanitize(&id), kind_tag(&kind)).to_lowercase();
+  let prefix = format!("{}.{}{}.", sanitize(&id), kind_tag(&kind), opts_suffix(tag.as_deref().unwrap_or(""))).to_lowercase();
   let Ok(rd) = fs::read_dir(dir.join(sanitize(&site))) else { return Ok(None) };
   for e in rd.flatten() {
     let name = e.file_name().to_string_lossy().to_lowercase();
@@ -345,6 +342,16 @@ pub fn webmedia_lookup(app: tauri::AppHandle, dir: String, site: String, id: Str
 /// like yt-dlp --windows-filenames for the parts we put in paths
 fn sanitize(s: &str) -> String {
   s.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect::<String>().trim_end_matches(['.', ' ']).to_string()
+}
+
+/// the options of a download in its file name: "-s30-150_k" ('' = none); only safe characters
+fn opts_suffix(tag: &str) -> String {
+  let t: String = tag.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).take(60).collect();
+  if t.is_empty() {
+    t
+  } else {
+    format!("-{t}")
+  }
 }
 
 fn kind_tag(kind: &str) -> &'static str {
@@ -367,10 +374,52 @@ pub struct DownloadReq {
   ytdlp: String,
   ffmpeg: String,
   dir: String,
-  /// '' = none, 'browser:<name>' (firefox, chrome…), 'file:<cookies.txt>'
+  /// '' = none, 'file:<cookies.txt>' (one picked by the operator, or CueRider's own sign-in)
   cookies: String,
   /// video: highest picture height wanted (0 = best)
   max_height: u32,
+  /// yt-dlp's version ("2025.11.12"; '' = not known)
+  #[serde(default)]
+  ytdlp_version: String,
+  /// this download's own options (the import dialog)
+  #[serde(default)]
+  opts: Opts,
+  /// the options in the file name (webMedia.ts optsTag)
+  #[serde(default)]
+  tag: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Opts {
+  /// only part of the media, seconds
+  from: Option<f64>,
+  to: Option<f64>,
+  /// cut exactly at those times (re-encodes around the cuts)
+  #[serde(default)]
+  precise: bool,
+  /// replaces the computer's setting (0 = best)
+  max_height: Option<u32>,
+  /// SponsorBlock: sponsors, self-promotion and non-music parts cut out (YouTube)
+  #[serde(default)]
+  sponsor_block: bool,
+}
+
+/// YouTube wants a JavaScript runtime in yt-dlp: Deno by default. Node.js, when the computer
+/// has it, is allowed too (the option exists from yt-dlp 2025.11.12; older ones refuse it)
+fn node_runtime(version: &str) -> bool {
+  let v = version.trim();
+  v.len() >= 10 && v.as_bytes()[..10].iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'.' } else { b.is_ascii_digit() }) && v[..10] >= *"2025.11.12"
+}
+
+/// seconds as yt-dlp reads them in --download-sections
+fn sec(v: f64) -> String {
+  let v = (v * 10.0).round() / 10.0;
+  if v.fract() == 0.0 {
+    format!("{}", v as i64)
+  } else {
+    format!("{v:.1}")
+  }
 }
 
 #[derive(Serialize, Deserialize, Default, Debug)]
@@ -467,11 +516,16 @@ fn build_args(req: &DownloadReq, dir: &Path, ffmpeg: Option<&Path>) -> Vec<Strin
   .iter()
   .map(|s| s.to_string())
   .collect();
+  if node_runtime(&req.ytdlp_version) {
+    a.extend(["--js-runtimes".into(), "node".into()]);
+  }
   a.push("-P".into());
   a.push(dir.to_string_lossy().into_owned());
   a.push("-o".into());
-  a.push(format!("%(extractor_key)s/%(id)s.{}.%(ext)s", kind_tag(&req.kind)));
-  let h = if req.max_height > 0 { format!("res:{},", req.max_height) } else { String::new() };
+  a.push(format!("%(extractor_key)s/%(id)s.{}{}.%(ext)s", kind_tag(&req.kind), opts_suffix(&req.tag)));
+  let o = &req.opts;
+  let max_height = o.max_height.unwrap_or(req.max_height);
+  let h = if max_height > 0 { format!("res:{max_height},") } else { String::new() };
   if req.kind == "video" {
     // H.264 + AAC first: what Windows plays without extensions
     a.extend(["-S".into(), format!("vcodec:h264,{h}acodec:aac")]);
@@ -489,11 +543,22 @@ fn build_args(req: &DownloadReq, dir: &Path, ffmpeg: Option<&Path>) -> Vec<Strin
   if let Some(f) = ffmpeg {
     a.push("--ffmpeg-location".into());
     a.push(f.to_string_lossy().into_owned());
+    // these work on the file with ffmpeg
+    let from = o.from.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+    let to = o.to.filter(|v| v.is_finite() && *v > from);
+    if from > 0.0 || to.is_some() {
+      a.push("--download-sections".into());
+      a.push(format!("*{}-{}", sec(from), to.map(sec).unwrap_or_else(|| "inf".into())));
+      if o.precise {
+        a.push("--force-keyframes-at-cuts".into());
+      }
+    }
+    if o.sponsor_block {
+      a.extend(["--sponsorblock-remove", "sponsor,selfpromo,interaction,music_offtopic"].map(String::from));
+    }
   }
   let cookies = req.cookies.trim();
-  if let Some(b) = cookies.strip_prefix("browser:").filter(|b| !b.is_empty()) {
-    a.extend(["--cookies-from-browser".into(), b.to_string()]);
-  } else if let Some(f) = cookies.strip_prefix("file:").filter(|f| !f.is_empty()) {
+  if let Some(f) = cookies.strip_prefix("file:").filter(|f| !f.is_empty()) {
     a.extend(["--cookies".into(), f.to_string()]);
   }
   a.push("--".into());
@@ -520,6 +585,40 @@ fn error_message(stderr: &str) -> String {
   msg.split(" See  https://").next().unwrap_or(&msg).split(" See https://").next().unwrap_or(&msg).trim().to_string()
 }
 
+/// a file whose sound is HE-AAC gets it re-encoded as AAC-LC, the picture copied as it is.
+/// The audio engine (symphonia) decodes only HE-AAC's core: half the rate, no highs (it then
+/// plays at the right speed, see audio/source.rs `real_rate`, but dull). Ok(false): nothing to do
+fn plain_aac(ffmpeg: &Path, file: &Path) -> Result<bool, String> {
+  let mut probe = Command::new(ffmpeg);
+  probe.args(["-hide_banner", "-i"]).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+  hide_console(&mut probe);
+  // no output file: ffmpeg describes the input on stderr and stops
+  let info = probe.output().map_err(|e| e.to_string())?;
+  if !is_he_aac(&String::from_utf8_lossy(&info.stderr)) {
+    return Ok(false);
+  }
+  let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+  // "….temp.mp4": a leftover is cleaned up with the cache's other partial files
+  let tmp = file.with_extension(format!("temp.{ext}"));
+  let mut cmd = Command::new(ffmpeg);
+  cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(file);
+  cmd.args(["-map", "0", "-c", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]).arg(&tmp);
+  cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+  hide_console(&mut cmd);
+  let out = cmd.output().map_err(|e| e.to_string())?;
+  if !out.status.success() || !tmp.is_file() {
+    let _ = fs::remove_file(&tmp);
+    return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+  }
+  fs::rename(&tmp, file).map_err(|e| e.to_string())?;
+  Ok(true)
+}
+
+/// ffmpeg's description of a file names an HE-AAC (v1 or v2) audio stream
+fn is_he_aac(ffmpeg_info: &str) -> bool {
+  ffmpeg_info.lines().any(|l| l.contains("Audio: aac (HE-AAC"))
+}
+
 fn is_ephemeral(site: &str, url: &str) -> bool {
   let s = site.to_lowercase();
   let u = url.to_lowercase();
@@ -540,9 +639,9 @@ pub async fn webmedia_download(app: tauri::AppHandle, req: DownloadReq) -> Resul
 
   let mut cmd = Command::new(&ytdlp);
   cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-  // the tools' folders first on the PATH: yt-dlp finds ffmpeg and Deno (YouTube) even when
-  // this process started before they were installed
-  let mut path: Vec<PathBuf> = [ffmpeg.clone(), find_tool("deno")].into_iter().flatten().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+  // ffmpeg's folder first on the PATH: yt-dlp finds it even when this process started
+  // before it was installed (yt-dlp's own needs, like a JavaScript runtime, are its own)
+  let mut path: Vec<PathBuf> = ffmpeg.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
   if let Some(p) = std::env::var_os("PATH") {
     path.extend(std::env::split_paths(&p));
   }
@@ -598,6 +697,11 @@ pub async fn webmedia_download(app: tauri::AppHandle, req: DownloadReq) -> Resul
   }
   let p = printed.ok_or_else(|| error_message(&stderr))?;
   let path = p.filepath.filter(|f| Path::new(f).is_file()).ok_or_else(|| error_message(&stderr))?;
+  // HE-AAC sound (Instagram, TikTok) becomes plain AAC: the audio engine's decoder has no SBR
+  if let Some(ff) = ffmpeg.clone() {
+    let p2 = PathBuf::from(&path);
+    let _ = tauri::async_runtime::spawn_blocking(move || plain_aac(&ff, &p2)).await;
+  }
   let url = p.webpage_url.unwrap_or_else(|| req.url.trim().to_string());
   let out = Downloaded {
     title: p.title.unwrap_or_default(),
@@ -700,6 +804,26 @@ mod tests {
     assert_eq!(o.percent("  N/A|140"), None);
   }
 
+  /// a copy of a real HE-AAC file: `CUERIDER_HEAAC=path cargo test -- --ignored he_aac_becomes`
+  #[test]
+  #[ignore]
+  fn he_aac_becomes_plain_aac() {
+    let Ok(src) = std::env::var("CUERIDER_HEAAC") else { return };
+    let Some(ff) = find_tool("ffmpeg") else { return };
+    let copy = std::env::temp_dir().join(format!("cuerider-heaac-{}.mp4", std::process::id()));
+    fs::copy(&src, &copy).unwrap();
+    assert_eq!(plain_aac(&ff, &copy), Ok(true));
+    assert_eq!(plain_aac(&ff, &copy), Ok(false), "already plain");
+    let _ = fs::remove_file(&copy);
+  }
+
+  #[test]
+  fn finds_he_aac_in_ffmpeg_info() {
+    assert!(is_he_aac("  Stream #0:1[0x2](und): Audio: aac (HE-AAC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 64 kb/s (default)"));
+    assert!(is_he_aac("  Stream #0:0: Audio: aac (HE-AACv2) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp"));
+    assert!(!is_he_aac("  Stream #0:1: Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s"));
+  }
+
   #[test]
   fn stories_are_ephemeral() {
     assert!(is_ephemeral("InstagramStory", ""));
@@ -718,16 +842,58 @@ mod tests {
       dir: String::new(),
       cookies: cookies.into(),
       max_height: 1080,
+      ytdlp_version: String::new(),
+      opts: Opts::default(),
+      tag: String::new(),
     };
     let dir = Path::new("cache");
     let ff = Path::new("ffmpeg.exe");
     let a = build_args(&req("audio", ""), dir, Some(ff)).join(" ");
     assert!(a.contains("-x --audio-format m4a") && a.contains("%(id)s.a.%(ext)s") && !a.contains("--cookies"));
     let v = build_args(&req("video", "browser:firefox"), dir, Some(ff)).join(" ");
-    assert!(v.contains("vcodec:h264,res:1080,acodec:aac") && v.contains("--merge-output-format mp4") && v.contains("--cookies-from-browser firefox"));
+    assert!(v.contains("vcodec:h264,res:1080,acodec:aac") && v.contains("--merge-output-format mp4") && !v.contains("--cookies"), "a browser is never read");
     let plain = build_args(&req("video", "file:C:/c.txt"), dir, None).join(" ");
     assert!(plain.contains("b[ext=mp4]/b") && !plain.contains("--ffmpeg-location") && plain.contains("--cookies C:/c.txt"));
     assert!(plain.ends_with("-- https://www.youtube.com/watch?v=x"));
+  }
+
+  #[test]
+  fn node_allowed_only_where_yt_dlp_knows_the_option() {
+    assert!(node_runtime("2025.11.12") && node_runtime("2026.03.01") && node_runtime("2025.12.08.232920"));
+    assert!(!node_runtime("2025.10.22") && !node_runtime("") && !node_runtime("nightly"));
+  }
+
+  #[test]
+  fn options_reach_yt_dlp_and_the_file_name() {
+    let mut req = DownloadReq {
+      job: "j".into(),
+      url: "https://www.youtube.com/watch?v=x".into(),
+      kind: "video".into(),
+      ytdlp: String::new(),
+      ffmpeg: String::new(),
+      dir: String::new(),
+      cookies: String::new(),
+      max_height: 1080,
+      ytdlp_version: String::new(),
+      opts: Opts { from: Some(30.0), to: Some(150.5), precise: true, max_height: Some(720), sponsor_block: true },
+      tag: "s30-150.5_k_h720_sb".into(),
+    };
+    let dir = Path::new("cache");
+    let ff = Path::new("ffmpeg.exe");
+    let a = build_args(&req, dir, Some(ff)).join(" ");
+    assert!(a.contains("--download-sections *30-150.5 --force-keyframes-at-cuts"), "{a}");
+    assert!(a.contains("--sponsorblock-remove sponsor,selfpromo,interaction,music_offtopic"));
+    assert!(a.contains("res:720,") && a.contains("%(id)s.v-s30-150.5_k_h720_sb.%(ext)s"));
+    // to the end; best quality
+    req.opts = Opts { from: Some(12.0), to: None, precise: false, max_height: Some(0), sponsor_block: false };
+    let a = build_args(&req, dir, Some(ff)).join(" ");
+    assert!(a.contains("--download-sections *12-inf") && !a.contains("--force-keyframes") && !a.contains("res:"));
+    // without ffmpeg they cannot be done: left out
+    let a = build_args(&req, dir, None).join(" ");
+    assert!(!a.contains("--download-sections"));
+    // the tag never brings odd characters into the path
+    assert_eq!(opts_suffix("../x y"), "-..xy");
+    assert_eq!(opts_suffix(""), "");
   }
 
   #[test]

@@ -2,7 +2,7 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioInput, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show } from '../types'
+import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioInput, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show, AUTO_TARGET } from '../types'
 import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type NameFn } from './factory'
 import { straightRoutes } from './matrix'
 import { fixEffects } from './effects'
@@ -372,14 +372,20 @@ function fixTargets(settings: ShowSettings, raw: Raw, lists: CueList[]) {
   const all = [...wins, ...ndis, ...obs, ...outs]
   const fallback = outs[0]?.id ?? all[0]?.id ?? WINDOW_TARGET
   const fix = (t: unknown) => (all.some((o) => o.id === t) ? (t as string) : fallback)
+  // a cue on "Automatic" keeps it (resolved when it plays)
+  const fixCue = (t: unknown) => (t === AUTO_TARGET ? AUTO_TARGET : fix(t))
   settings.videoTarget = fix(settings.videoTarget)
   const visit = (cues: Cue[]) => {
     for (const c of cues) {
-      if ((c.type === 'video' || c.type === 'text') && 'target' in c) c.target = fix(c.target)
+      if ((c.type === 'video' || c.type === 'text') && 'target' in c) c.target = fixCue(c.target)
       if (isGroupCue(c)) visit(c.children)
     }
   }
-  for (const l of lists) visit(l.cues)
+  for (const l of lists) {
+    visit(l.cues)
+    // a list's own default on an output that is gone: the show's default again
+    if (l.videoTarget !== undefined && !all.some((o) => o.id === l.videoTarget)) delete l.videoTarget
+  }
 }
 
 export function migrateShow(data: unknown, names: MigrateNames): Show {
@@ -419,6 +425,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
         cols: Number(l.cols ?? base.cols),
         playheadId: (l.playheadId as string | null) ?? null,
         bus: typeof l.bus === 'string' && l.bus ? l.bus : base.bus,
+        ...(typeof l.videoTarget === 'string' && l.videoTarget ? { videoTarget: l.videoTarget } : {}),
       } as CueList
     })
   } else {

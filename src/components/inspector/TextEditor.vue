@@ -92,6 +92,7 @@ const previewStyle = computed(() => {
       </div>
       <label>{{ t('insp.target') }}</label>
       <select v-model="cue.target">
+        <option value="auto">{{ show.autoTargetLabel(show.listOfCue(cue.id)) }}</option>
         <option v-for="o in show.videoOutputs" :key="o.id" :value="o.id">{{ o.label }}</option>
       </select>
       <label>{{ t('geo.title') }}</label>

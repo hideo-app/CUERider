@@ -49,6 +49,9 @@ pub struct PassMark {
   /// output frames of this source before / after the pass
   pub from: u64,
   pub to: Option<u64>,
+  /// the plan segment it plays, and the file second its first frame comes from
+  pub index: usize,
+  pub begin_time: f64,
   /// plan state right after this pass was taken
   pub plan_after: SegmentPlan,
 }
@@ -101,6 +104,14 @@ impl SourceShared {
     self.channels.store(n.clamp(1, MAXC) as u32, Ordering::Release);
   }
   /// the pass being heard
+  /// the plan segment being heard and the file second at the frame being read (`rate`: the
+  /// output rate the source is decoded to); None before the first pass is planned
+  pub fn position(&self, rate: u32) -> Option<(usize, f64)> {
+    let m = self.current_mark()?;
+    let read = self.read.load(Ordering::Relaxed);
+    Some((m.index, m.begin_time + read.saturating_sub(m.from) as f64 / rate.max(1) as f64))
+  }
+
   pub fn current_mark(&self) -> Option<PassMark> {
     let read = self.read.load(Ordering::Relaxed);
     let marks = self.marks.lock().unwrap();
@@ -301,6 +312,8 @@ struct Reader {
   buf: Vec<f32>,
   buf_at: u64,
   used: usize,
+  /// the rate the decoder really gives was checked against the first packet (see `fill`)
+  rate_checked: bool,
 }
 
 impl Reader {
@@ -334,6 +347,10 @@ impl Reader {
         Err(e) => return Err(e.to_string()),
       };
       let spec = *decoded.spec();
+      if !self.rate_checked {
+        self.rate_checked = true;
+        self.rate = real_rate(self.rate, decoded.frames() as u64, packet.dur as f64 * self.ts_secs);
+      }
       let channels = spec.channels.count().max(1);
       let sb = self.sb.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
       if sb.capacity() < decoded.capacity() * channels {
@@ -404,6 +421,23 @@ impl Reader {
   }
 }
 
+/// the rate a decoder's frames really are at. HE-AAC (Instagram, TikTok…) carries its sound
+/// in two halves: an AAC core at half the rate plus SBR for the highs. symphonia decodes the
+/// core only and labels it with the file's rate: 1024 frames for a packet that lasts 2048,
+/// heard twice as fast and an octave up. Then the rate is the core's (the highs are missing,
+/// the speed and pitch are right). `secs`: the packet's length from the container
+fn real_rate(labelled: u32, frames: u64, secs: f64) -> u32 {
+  if frames == 0 || !(secs > 0.0) {
+    return labelled;
+  }
+  let expected = secs * labelled as f64;
+  if ((frames * 2) as f64 - expected).abs() <= 1.0 {
+    labelled / 2
+  } else {
+    labelled
+  }
+}
+
 fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Producer<f32>, sh: &SourceShared) -> Result<(), String> {
   let file = File::open(path).map_err(|e| e.to_string())?;
   let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -424,12 +458,12 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
     .make(&track.codec_params, &DecoderOptions::default())
     .map_err(|e| format!("unsupported codec: {e}"))?;
   let ch = track.codec_params.channels.map_or(0, |c| c.count().min(MAXC));
-  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: None, ch, buf: Vec::with_capacity(16384), buf_at: 0, used: 0 };
-  if reader.ch == 0 {
-    // the channels are only known once a packet is decoded
-    reader.fill()?;
-    reader.ch = reader.ch.max(1);
-  }
+  let mut reader = Reader { format, decoder, track: track.id, rate: src_rate, ts_secs, sb: None, ch, buf: Vec::with_capacity(16384), buf_at: 0, used: 0, rate_checked: false };
+  // the channels are only known once a packet is decoded, and so is the rate the decoder
+  // really gives (HE-AAC: half the file's, see `real_rate`)
+  reader.fill()?;
+  reader.ch = reader.ch.max(1);
+  let src_rate = reader.rate;
   let ch = reader.ch;
   sh.set_channels(ch);
 
@@ -477,7 +511,7 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
       // its end is known before it is decoded (a devamp may need it while it plays)
       let from_out = (frames_in as f64 * ratio).round() as u64;
       let to = (end != u64::MAX).then(|| ((frames_in + end.saturating_sub(begin)) as f64 * ratio).round() as u64);
-      marks.push(PassMark { from: from_out, to, plan_after: plan.clone() });
+      marks.push(PassMark { from: from_out, to, index: p.index, begin_time: begin as f64 / src_rate as f64, plan_after: plan.clone() });
     }
     if end > begin {
       if reader.pos() != begin {
@@ -692,5 +726,30 @@ pub mod tests {
     assert!((secs - 1.0).abs() < 0.1, "{secs}");
     assert!(s.iter().fold(0f32, |a, v| a.max(v.abs())) > 0.1, "silent");
     let _ = std::fs::remove_file(&out);
+  }
+
+  #[test]
+  fn he_aac_plays_at_its_core_rate() {
+    // 1024 frames for a packet of 2048 at 48 kHz: the core at 24 kHz
+    assert_eq!(real_rate(48000, 1024, 2048.0 / 48000.0), 24000);
+    assert_eq!(real_rate(44100, 1024, 2048.0 / 44100.0), 22050);
+    // plain AAC, mp3, an unknown packet length: as labelled
+    assert_eq!(real_rate(48000, 1024, 1024.0 / 48000.0), 48000);
+    assert_eq!(real_rate(44100, 1152, 1152.0 / 44100.0), 44100);
+    assert_eq!(real_rate(48000, 1024, 0.0), 48000);
+  }
+
+  /// a real HE-AAC file (an Instagram reel): `CUERIDER_HEAAC=path cargo test -- --ignored he_aac_file`
+  #[test]
+  #[ignore]
+  fn he_aac_file_lasts_as_long_as_it_says() {
+    let Ok(path) = std::env::var("CUERIDER_HEAAC") else { return };
+    let src = Source::open(&path, &PlanSpec::plain(0.0, 0.0), Start::Fresh, 48000, 0);
+    let sh = src.shared.clone();
+    let s = drain(src);
+    assert!(sh.error.lock().unwrap().is_none(), "{:?}", sh.error.lock().unwrap());
+    let heard = s.len() as f64 / sh.channels() as f64 / 48000.0;
+    let said = load_f64(&sh.duration);
+    assert!((heard - said).abs() < 0.5, "heard {heard} s, file says {said} s");
   }
 }

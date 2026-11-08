@@ -58,6 +58,9 @@ pub enum Cmd {
   /// play from `time` cue seconds after the start point, new generation `gen`
   Seek { gen: u32, time: f64 },
   Devamp { p: f64, whole: bool },
+  /// the cue's range or loops were edited at play time `p`: from where it is, under `spec`,
+  /// its play time going on (as the sound, audio::Op::Replan)
+  Replan { gen: u32, spec: PlanSpec, p: f64 },
 }
 
 pub struct Decoder {
@@ -531,6 +534,25 @@ impl Worker {
             }
             ended = false;
           }
+          Cmd::Replan { gen, spec, p } => {
+            // where it is now: the pass's segment and file time (past the end: nothing to do)
+            let Ok(c) = tl.locate(p) else { continue };
+            let (index, file) = (c.pass.index, c.file_time(p));
+            self.spec = spec;
+            self.gen = gen;
+            let time = self.spec.build(duration).resume_point(index, file);
+            tl = Timeline::new(self.spec.clone(), duration, Some(time)).at_play_time(p);
+            let Some((c, p0)) = tl.start() else { continue };
+            cur = c;
+            outbox.clear();
+            outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur), hardware: reader.hardware });
+            replay = None;
+            recording = false;
+            cache = None;
+            from = Some(cur.file_time(p0));
+            reader.seek(cur.file_time(p0), self.shift);
+            ended = false;
+          }
           Cmd::Devamp { p, whole } => {
             let slice_end = tl.devamp(p, whole);
             outbox.push_back(Item::SliceEnd(slice_end));
@@ -744,19 +766,35 @@ impl Worker {
     data.clear();
     unsafe {
       let buf = sample.ConvertToContiguousBuffer().map_err(|e| e.message())?;
-      if let Ok(b2) = buf.cast::<IMF2DBuffer>() {
+      if let Ok(b2) = buf.cast::<IMF2DBuffer2>() {
+        // the buffer's length tells where the chroma plane starts (see `luma_rows`)
+        let (mut ptr, mut start) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let (mut pitch, mut len) = (0i32, 0u32);
+        b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut ptr, &mut pitch, &mut start, &mut len).map_err(|e| e.message())?;
+        let pitch_u = pitch.unsigned_abs() as usize;
+        let rows = luma_rows(len as usize, pitch_u, h);
+        if pitch > 0 && pitch_u >= w && len as usize >= pitch_u * (rows + h / 2) {
+          copy_planes(ptr, pitch as isize, w, h, rows, &mut data);
+        } else {
+          data.resize(size, 128);
+        }
+        let _ = b2.Unlock2D();
+      } else if let Ok(b2) = buf.cast::<IMF2DBuffer>() {
         let mut ptr = std::ptr::null_mut();
         let mut pitch = 0i32;
         b2.Lock2D(&mut ptr, &mut pitch).map_err(|e| e.message())?;
-        copy_planes(ptr, pitch as isize, w, h, &mut data);
+        let len = b2.GetContiguousLength().unwrap_or(0) as usize;
+        let rows = luma_rows(len, pitch.unsigned_abs() as usize, h);
+        copy_planes(ptr, pitch as isize, w, h, rows, &mut data);
         let _ = b2.Unlock2D();
       } else {
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         buf.Lock(&mut ptr, None, Some(&mut len)).map_err(|e| e.message())?;
         let pitch = f.stride.unsigned_abs().max(f.w) as usize;
-        if len as usize >= pitch * h + pitch * (h / 2) {
-          copy_planes(ptr, pitch as isize, w, h, &mut data);
+        let rows = luma_rows(len as usize, pitch, h);
+        if len as usize >= pitch * (rows + h / 2) {
+          copy_planes(ptr, pitch as isize, w, h, rows, &mut data);
         } else {
           data.resize(size, 128);
         }
@@ -767,12 +805,30 @@ impl Worker {
   }
 }
 
-/// NV12 with rows of `pitch` bytes → tightly packed rows of `w` bytes
-unsafe fn copy_planes(ptr: *const u8, pitch: isize, w: usize, h: usize, out: &mut Vec<u8>) {
+/// rows of the luma plane in a decoder's NV12 buffer: often more than the picture's `h`, the
+/// surface padded to the codec's blocks (1080 → 1088 for H.264), and the chroma plane starts
+/// after them. Taken from the buffer's length (luma + half as much chroma); `h` when that
+/// does not say
+fn luma_rows(len: usize, pitch: usize, h: usize) -> usize {
+  if pitch == 0 {
+    return h;
+  }
+  let rows = len / pitch * 2 / 3;
+  // padding is a few rows (block alignment); anything else is not this layout
+  if rows > h && rows <= h + 64 {
+    rows
+  } else {
+    h
+  }
+}
+
+/// NV12 with rows of `pitch` bytes, the chroma plane after `rows` luma rows → tightly packed
+/// rows of `w` bytes, `h` luma rows then `h / 2` chroma rows
+unsafe fn copy_planes(ptr: *const u8, pitch: isize, w: usize, h: usize, rows: usize, out: &mut Vec<u8>) {
   for y in 0..h {
     out.extend_from_slice(std::slice::from_raw_parts(ptr.offset(y as isize * pitch), w));
   }
-  let uv = ptr.offset(h as isize * pitch);
+  let uv = ptr.offset(rows as isize * pitch);
   for y in 0..h / 2 {
     out.extend_from_slice(std::slice::from_raw_parts(uv.offset(y as isize * pitch), w));
   }
@@ -889,6 +945,48 @@ mod tests {
   }
 
   #[test]
+  fn chroma_plane_found_past_the_padded_rows() {
+    // 180 rows: the decoder pads the surface to 192, the chroma plane comes after those
+    let out = std::env::temp_dir().join(format!("cuerider-dec-{}-red.mp4", std::process::id()));
+    let ok = std::process::Command::new("ffmpeg")
+      .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x180:r=25:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+      .arg(&out)
+      .status()
+      .is_ok_and(|s| s.success());
+    if !ok {
+      eprintln!("ffmpeg not available: skipped");
+      return;
+    }
+    let dec = Decoder::spawn(out.to_string_lossy().into_owned(), plain(1), 0.0, 1.0);
+    let f = loop {
+      match dec.rx.recv_timeout(Duration::from_secs(10)).expect("decoder stalled") {
+        Item::Frame(f) => break f,
+        Item::Error(e) => panic!("{e}"),
+        Item::End { .. } => panic!("no frame"),
+        _ => {}
+      }
+    };
+    let (w, h) = (f.w as usize, f.h as usize);
+    // every chroma row of the picture is red: U low, V high (no rows of luma read as colour)
+    for y in 0..(f.vh as usize) / 2 {
+      let row = &f.data[w * h + y * w..][..f.vw as usize];
+      for px in row.chunks(2) {
+        assert!(px[0] < 128 && px[1] > 200, "chroma row {y}: U {} V {}", px[0], px[1]);
+      }
+    }
+  }
+
+  #[test]
+  fn luma_rows_from_the_buffer_length() {
+    assert_eq!(luma_rows(1920 * 1088 * 3 / 2, 1920, 1080), 1088);
+    assert_eq!(luma_rows(2048 * 1088 * 3 / 2, 2048, 1080), 1088);
+    assert_eq!(luma_rows(1920 * 1080 * 3 / 2, 1920, 1080), 1080);
+    // unknown or not this layout: the picture's rows
+    assert_eq!(luma_rows(0, 1920, 1080), 1080);
+    assert_eq!(luma_rows(1920 * 4000, 1920, 1080), 1080);
+  }
+
+  #[test]
   fn decodes_every_frame_in_order() {
     let Some(path) = video("plain") else { return };
     let (ps, starts, end) = run(&Decoder::spawn(path.clone(), plain(1), 0.0, 1.0), |_, _| {});
@@ -909,6 +1007,31 @@ mod tests {
     assert!((75..=78).contains(&ps.len()), "{} frames", ps.len());
     assert!(ps.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] < 0.045), "{ps:?}");
     assert!((end.unwrap() - 3.0).abs() < 0.05);
+    let _ = std::fs::remove_file(path);
+  }
+
+  #[test]
+  fn an_edited_loop_goes_on_without_a_jump() {
+    let Some(path) = video("replan") else { return };
+    // an endless loop on 0..1, edited at about 1.3 s of play time to play 0..1 once: the
+    // picture goes on from where it is (play time 1.3, file 0.3) and ends at that pass's end
+    let spec = PlanSpec { end_at: 1.0, ..plain(0) };
+    let mut at: Option<f64> = None;
+    let mut after: Vec<f64> = Vec::new();
+    let (_, starts, end) = run(&Decoder::spawn(path.clone(), spec, 0.0, 1.0), |d, f| {
+      if at.is_none() && f.p > 1.3 {
+        at = Some(f.p);
+        d.send(Cmd::Replan { gen: 1, spec: PlanSpec { end_at: 1.0, ..plain(1) }, p: f.p });
+      } else if f.gen == 1 {
+        after.push(f.p);
+      }
+    });
+    let at = at.expect("never reached 1.3 s");
+    assert!(starts.len() == 2 && (starts[1] - at).abs() < 1e-9, "{starts:?} at {at}");
+    assert!(after.first().is_some_and(|p| *p >= at - 0.05 && *p < at + 0.1), "{after:?}");
+    assert!(after.windows(2).all(|w| w[1] > w[0]));
+    // the pass it was in (1..2 of play time) is its last
+    assert!((end.unwrap() - 2.0).abs() < 0.05, "{end:?}");
     let _ = std::fs::remove_file(path);
   }
 

@@ -8,6 +8,7 @@ import CueTypeMenu from './CueTypeMenu.vue'
 import CueRow from './CueRow.vue'
 import CueTypeIcon from './CueTypeIcon.vue'
 import BusSelect from './BusSelect.vue'
+import ListVideoSelect from './ListVideoSelect.vue'
 import { openContextMenu } from '../utils/contextMenu'
 import { cueRowMenu, listMenu } from '../utils/menus'
 
@@ -116,6 +117,10 @@ watch(
         <label class="bus-default muted" :title="t('bus.listDefaultTitle')">
           <span class="lbl">{{ t('bus.listDefault') }}</span>
           <BusSelect :model-value="show.activeList.bus" @update:model-value="(v) => (show.activeList.bus = v as BusId)" />
+        </label>
+        <label class="bus-default muted" :title="t('video.listDefaultTitle')">
+          <span class="lbl">{{ t('video.listDefault') }}</span>
+          <ListVideoSelect :list="show.activeList" />
         </label>
         <span class="sep"></span>
         <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ' (Ctrl+1)'"><CueTypeIcon type="audio" /> <span class="lbl">{{ cueTypeLabel('audio') }}</span></button>
@@ -290,6 +295,11 @@ tbody tr.prewait {
     linear-gradient(90deg, rgba(255, 197, 61, 0.2) calc(var(--progress) * 100%), transparent calc(var(--progress) * 100%)),
     linear-gradient(90deg, var(--cue-color) 4px, transparent 4px);
 }
+tbody tr.downloading {
+  background:
+    linear-gradient(90deg, rgba(0, 144, 255, 0.16) calc(var(--progress) * 100%), transparent calc(var(--progress) * 100%)),
+    linear-gradient(90deg, var(--cue-color) 4px, transparent 4px);
+}
 tbody tr.disarmed :deep(td:not(.c-st):not(.c-ph)) {
   opacity: 0.55;
 }
@@ -341,6 +351,35 @@ tbody :deep(.st.running) {
 }
 tbody :deep(.st.paused) {
   color: var(--warn);
+}
+/* the site a cue was downloaded from: opens its page */
+tbody :deep(.src-link) {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  margin-left: 4px;
+  min-height: 0;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+/* each site in its own colour (the other sites stay grey) */
+tbody :deep(.src-link.site-instagram) {
+  color: #e1306c;
+}
+tbody :deep(.src-link.site-youtube) {
+  color: #ff0033;
+}
+tbody :deep(.src-link.site-tiktok) {
+  color: #25f4ee;
+}
+tbody :deep(.src-link:hover) {
+  filter: brightness(1.25);
+}
+tbody :deep(.st.downloading) {
+  color: var(--accent);
 }
 tbody :deep(.st.disarmed) {
   color: var(--text-2);

@@ -123,9 +123,42 @@ pub fn open_folder(path: String) -> Result<(), String> {
   std::process::Command::new(cmd).arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// a web page in the default browser (a downloaded cue's source). Only http(s) links, and
+/// nothing a command line could read as more than one argument
+#[tauri::command]
+pub fn open_web_link(url: String) -> Result<(), String> {
+  if !is_web_link(&url) {
+    return Err("not a web address".into());
+  }
+  #[cfg(windows)]
+  let mut cmd = {
+    let mut c = std::process::Command::new("rundll32");
+    c.arg("url.dll,FileProtocolHandler");
+    c
+  };
+  #[cfg(target_os = "macos")]
+  let mut cmd = std::process::Command::new("open");
+  #[cfg(all(unix, not(target_os = "macos")))]
+  let mut cmd = std::process::Command::new("xdg-open");
+  cmd.arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn is_web_link(url: &str) -> bool {
+  let lower = url.to_ascii_lowercase();
+  (lower.starts_with("https://") || lower.starts_with("http://")) && url.len() < 4096 && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn opens_only_web_links() {
+    assert!(is_web_link("https://www.instagram.com/reel/DfaJFWJjjoq/"));
+    assert!(!is_web_link("file:///C:/Windows/System32/calc.exe"));
+    assert!(!is_web_link("https://x.y/\" & calc"));
+    assert!(!is_web_link("https://x.y/a b"));
+  }
 
   fn temp_dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("cuerider-media-{tag}-{}", std::process::id()));

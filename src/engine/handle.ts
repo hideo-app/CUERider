@@ -1,5 +1,6 @@
 import type { GeoFade } from '../model/geometry'
 import type { FxSlot } from '../types'
+import type { PlanSpec } from './nativeAudio'
 /** Common interface for anything that "runs" after a cue is fired */
 export interface Handle {
   readonly elapsed: number
@@ -16,6 +17,8 @@ export interface Handle {
   fade?(spec: FadeSpec): void
   /** optional: leave the current loop (slice or whole cue); `onSliceEnd` fires when it is left */
   devamp?(mode: 'slice' | 'cue', onSliceEnd?: () => void): void
+  /** the cue's range or loops were edited while it plays: it carries on under the new plan */
+  replan?(plan: PlanSpec): void
   /** optional: extra gain for ducking (1 = none), applied with its own ramp */
   duck?(gain: number, seconds: number): void
   /** optional: the cue's effects changed while it plays (Web Audio voices) */

@@ -1017,6 +1017,8 @@ pub enum Op {
   Duck { gain: f32, seconds: f64 },
   /// leave the current loop: `whole` = ignore every loop from now on
   Devamp { whole: bool },
+  /// the cue's range or loops were edited while it plays: it carries on under the new plan
+  Replan { spec: PlanSpec },
 }
 
 /// an effect chain's meters for the UI
@@ -1727,7 +1729,24 @@ impl AudioEngine {
         let src = Box::new(Source::open(&v.path, &v.spec, Start::At(file_time), slot.rate(), v.current.channels()));
         v.current = src.shared.clone();
         v.pending = None;
-        Cmd::Replace { id, source: src, elapsed: (file_time - v.spec.start_at) / v.speed }
+        let elapsed = (file_time - v.spec.start_at) / v.speed;
+        Cmd::Replace { id, source: src, elapsed, file_base: elapsed * v.speed }
+      }
+      Op::Replan { spec } => {
+        let rate = slot.rate();
+        let at = v.current.position(rate);
+        v.spec = spec;
+        // nothing heard yet: the voice plays its first pass under the old plan, then ends as planned
+        let Some((index, time)) = at else { return Ok(()) };
+        let mut plan = v.spec.build(v.current.duration());
+        let time = plan.resume_point(index, time);
+        // the new source starts this far into its pass (its lead)
+        let lead = plan.restart_at(time).map_or(0.0, |p| (time - p.start).max(0.0));
+        let src = Box::new(Source::open(&v.path, &v.spec, Start::At(time), rate, v.current.channels()));
+        v.current = src.shared.clone();
+        v.pending = None;
+        // the play time goes on from where it is (it does not jump back with the file position)
+        Cmd::Replace { id, source: src, elapsed: v.shared.elapsed(), file_base: lead }
       }
       Op::Devamp { whole } => {
         // the pass being heard ends as planned; what follows is planned again without the loop
@@ -2294,6 +2313,10 @@ mod tests {
     engine.play(req(2, PlanSpec { play_count: 0, ..PlanSpec::plain(0.0, 0.2) })).unwrap();
     thread::sleep(Duration::from_millis(700));
     engine.control(2, Op::Devamp { whole: false }).unwrap();
+    // an endless loop edited to play once while it plays: it carries on and ends
+    engine.play(req(3, PlanSpec { play_count: 0, ..PlanSpec::plain(0.0, 0.2) })).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    engine.control(3, Op::Replan { spec: PlanSpec::plain(0.0, 0.2) }).unwrap();
     thread::sleep(Duration::from_millis(900));
     // the bus under test (the other buses, not configured, open the system default)
     let ours = |st: &[DeviceStatus]| st.iter().find(|d| d.ok && d.buses.contains(&"queue".to_string())).cloned().expect("queue device open");
@@ -2311,6 +2334,10 @@ mod tests {
     let passes = looped.2 / 0.2;
     assert!((passes - passes.round()).abs() < 0.03 && passes >= 3.0, "{}", looped.2);
     assert_eq!(looped.4, 1);
+    let replanned = l.iter().find(|v| v.0 == 3 && v.1 == "ended").expect("loop edited to play once did not end");
+    println!("edited loop ended after {:.3} s", replanned.2);
+    // its play time went on (0.3 s before the edit, then the rest of its pass)
+    assert!(replanned.2 > 0.3 && replanned.2 < 0.8, "{}", replanned.2);
     drop(l);
 
     // a new block size reopens the device (ASIO only: WASAPI keeps the Windows period)

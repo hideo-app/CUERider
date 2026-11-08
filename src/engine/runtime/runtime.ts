@@ -66,6 +66,8 @@ export interface RuntimeDeps {
   listOf(id: string): CueList | null
   isArmed(c: Cue): boolean
   targetOf(c: Cue): string
+  /** the video output a Video / Text cue plays on ("Automatic" resolved) */
+  videoTargetOf(c: Cue): string
   settings(): ShowSettings
   /** media / text cues; throws if the cue cannot play */
   createHandle(cue: Cue, iid: string, opts: MediaStartOptions): Handle
@@ -214,7 +216,7 @@ export class Runtime {
       seekable: isMediaCue(cue) || cue.type === 'timecode',
       fromCart: list.kind === 'cart',
       preview: a.preview,
-      videoTarget: isVisualCue(cue) ? cue.target : undefined,
+      videoTarget: isVisualCue(cue) ? this.d.videoTargetOf(cue) : undefined,
     } satisfies Instance)
     const ctl: Control = { inst, handle: null, prewait: null, timers: new Set(), children: new Set(), ended: false, stopped: false }
     this.controls.set(inst.iid, ctl)
@@ -326,7 +328,7 @@ export class Runtime {
       fromCart: list.kind === 'cart',
       // the children of a previewed group are previews too
       preview: via === 'preview' || !!(parentIid && this.controls.get(parentIid)?.inst.preview),
-      videoTarget: isVisualCue(cue) ? cue.target : undefined,
+      videoTarget: isVisualCue(cue) ? this.d.videoTargetOf(cue) : undefined,
     } satisfies Instance)
     const ctl: Control = { inst, handle: null, prewait: null, timers: new Set(), children: new Set(), ended: false, stopped: false }
     this.controls.set(inst.iid, ctl)
@@ -542,7 +544,7 @@ export class Runtime {
     if (mode === 'overlap' || cue.triggers.duck.enabled) return fadeIn
     const self = this.controls.get(iid)?.inst
     const list = this.d.listOf(cue.id)
-    const target = isVisualCue(cue) ? cue.target : undefined
+    const target = isVisualCue(cue) ? this.d.videoTargetOf(cue) : undefined
     const others = this.instances.filter(
       (i) =>
         i.iid !== iid &&

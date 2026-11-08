@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { AudioCue, BusId, Cue, CueList, CueType, GroupCue, ListKind, MediaCue, Show, VideoCue } from '../types'
-import { busIds, CART_BUS, FIXED_BUSES, hasFile, hasTarget, isBusId, isGroupCue, isMediaCue, isWebTarget, MAX_BUSES, QUEUE_BUS, WINDOW_TARGET, type OutputKind } from '../types'
+import { busIds, CART_BUS, FIXED_BUSES, hasFile, hasTarget, isBusId, isGroupCue, isMediaCue, isWebTarget, MAX_BUSES, QUEUE_BUS, WINDOW_TARGET, type OutputKind, AUTO_TARGET, resolveVideoTarget } from '../types'
 import { baseName, isImageFile, isVideoFile, uid } from '../utils/format'
 import {
   askSaveChanges,
@@ -24,10 +24,12 @@ import { probeDuration } from '../engine/audioEngine'
 import { t, type MessageKey } from '../i18n'
 import { createCue, createList, defaultBus, defaultPatch, emptyShow } from '../model/factory'
 import { migrateShow } from '../model/migrate'
+import { APP_VERSION, compareVersions } from '../version'
 import { nextFreeNumber, renumber as renumberNumbers } from '../model/numbering'
 import { History } from '../model/history'
 import * as tree from '../model/tree'
 import { validateAll, type Issue } from '../model/validate'
+import { jobOfCue } from '../engine/webMedia'
 import { parseCues, pasteProperties, preparePaste, serializeCues, topLevelSelection } from '../model/clipboard'
 import { missingFiles as checkMissing } from '../engine/waveform'
 import { basename, dirname, isLocalPath, relativeTo, resolveFrom } from '../model/paths'
@@ -252,6 +254,8 @@ export const useShowStore = defineStore('show', () => {
     const to = videoOutputs.value[0]?.id ?? WINDOW_TARGET
     for (const c of allCues.value) if ((c.type === 'video' || c.type === 'text') && c.target === id) c.target = to
     if (s.videoTarget === id) s.videoTarget = to
+    // a list on it goes back to the show's default
+    for (const l of lists.value) if (l.videoTarget === id) delete l.videoTarget
   }
   const removeWebOutput = removeVideoOutput
 
@@ -322,6 +326,17 @@ export const useShowStore = defineStore('show', () => {
   }
 
   /** target including runtime Target cues */
+  /** "Automatic (Ledwall)": the label of a cue's / list's automatic video output */
+  function autoTargetLabel(list: CueList | null | undefined): string {
+    return t('insp.targetAuto', { name: targetName(resolveVideoTarget(AUTO_TARGET, list, show.value.settings)) })
+  }
+
+  /** the video output a Video / Text cue plays on now ("Automatic" resolved: its list's, else the show's) */
+  function videoTargetOf(c: Cue): string {
+    if (c.type !== 'video' && c.type !== 'text') return ''
+    return resolveVideoTarget(c.target, listOfCue(c.id), show.value.settings)
+  }
+
   function targetOf(c: Cue): string {
     if (!hasTarget(c)) return ''
     return targetOverride.value[c.id] ?? c.targetId
@@ -430,10 +445,11 @@ export const useShowStore = defineStore('show', () => {
   }
 
   /** workspace defaults for new cues: video / text destination, video sound output */
-  function withCueDefaults(cue: Cue): Cue {
+  /** a new cue's settings: the show's (video on "Automatic": the list's output), then its type's template */
+  function withCueDefaults(cue: Cue, list: CueList = activeList.value): Cue {
     const s = show.value.settings
-    if (cue.type === 'video' || cue.type === 'text') cue.target = s.videoTarget
-    if (cue.type === 'video') cue.bus = s.videoBus === 'embed' && !isWebTarget(s.videoTarget, s) ? 'auto' : s.videoBus
+    if (cue.type === 'video' || cue.type === 'text') cue.target = AUTO_TARGET
+    if (cue.type === 'video') cue.bus = s.videoBus === 'embed' && !isWebTarget(resolveVideoTarget(AUTO_TARGET, list, s), s) ? 'auto' : s.videoBus
     // the type's template, if the show has one
     return applyTemplate(cue, s.templates?.[cue.type])
   }
@@ -560,7 +576,7 @@ export const useShowStore = defineStore('show', () => {
     const used = usedNumbers()
     const added: MediaCue[] = []
     for (const [i, url] of urls.entries()) {
-      const cue = withCueDefaults(createCue(type, into || isCart.value ? nextFreeNumber(used) : numberAfter(insertionPoint().afterId, undefined, used), defaultCueName)) as MediaCue
+      const cue = withCueDefaults(createCue(type, into || isCart.value ? nextFreeNumber(used) : numberAfter(insertionPoint().afterId, undefined, used), defaultCueName), into ?? activeList.value) as MediaCue
       if (cue.number) used.add(cue.number)
       cue.webSource = { url, site: '', id: '', title: '' }
       cue.name = url.replace(/^https?:\/\/(www\.)?/i, '')
@@ -915,7 +931,7 @@ export const useShowStore = defineStore('show', () => {
   // ---------- broken cues ----------
   /** media files reported missing by the desktop app */
   const missingFiles = ref(new Set<string>())
-  const issues = computed<Map<string, Issue[]>>(() => validateAll(lists.value, { findCue: cueById, missingFiles: missingFiles.value }))
+  const issues = computed<Map<string, Issue[]>>(() => validateAll(lists.value, { findCue: cueById, missingFiles: missingFiles.value, downloading: (c) => !!jobOfCue(c) }))
   const issueCount = computed(() => issues.value.size)
 
   /** re-check media files on disk (desktop app): when files change and every 30 s */
@@ -967,6 +983,7 @@ export const useShowStore = defineStore('show', () => {
    */
   function serializeFor(path: string, replace?: Map<string, string>): string {
     const copy = JSON.parse(JSON.stringify(show.value)) as Show
+    copy.savedWith = APP_VERSION
     const dir = path && isTauri ? dirname(path) : ''
     for (const l of copy.lists)
       tree.walk(l.cues, (c) => {
@@ -1123,8 +1140,11 @@ export const useShowStore = defineStore('show', () => {
 
   function load(json: string, path: string | null) {
     let data: Show
+    let savedWith = ''
     try {
-      data = migrateShow(JSON.parse(json), migrateNames())
+      const raw = JSON.parse(json)
+      savedWith = typeof raw?.savedWith === 'string' ? raw.savedWith : ''
+      data = migrateShow(raw, migrateNames())
     } catch {
       throw new Error(t('show.invalidFile'))
     }
@@ -1137,6 +1157,8 @@ export const useShowStore = defineStore('show', () => {
     resetRuntimeOverrides()
     history.reset(JSON.stringify(show.value))
     markSaved()
+    // written by a newer CueRider: what it added is not read here
+    if (savedWith && compareVersions(savedWith, APP_VERSION) > 0) lastInfo.value = t('show.newerVersion', { saved: savedWith, app: APP_VERSION })
   }
 
   function markSaved() {
@@ -1364,6 +1386,8 @@ export const useShowStore = defineStore('show', () => {
     listOfCue,
     isArmed,
     targetOf,
+    videoTargetOf,
+    autoTargetLabel,
     isNumberTaken,
     renumberCues,
     addCue,

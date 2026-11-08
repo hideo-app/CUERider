@@ -488,6 +488,19 @@ impl VideoLayer {
     }
   }
 
+  /// the cue's range or loops were edited: the decoder carries on from the frame shown, the
+  /// play time going on (the clock relation to the sound stays as it is)
+  fn replan(&mut self, spec: crate::audio::plan::PlanSpec) {
+    let Some(dec) = &self.dec else { return };
+    self.gen += 1;
+    while let Some(f) = self.queue.pop_front() {
+      dec.recycle(f.data);
+    }
+    self.end_p = None;
+    self.slice_ends.clear();
+    dec.send(Cmd::Replan { gen: self.gen, spec, p: self.last_p });
+  }
+
   fn devamp(&mut self, whole: bool) {
     if let Some(dec) = &self.dec {
       dec.send(Cmd::Devamp { p: self.last_p, whole });
@@ -774,14 +787,18 @@ impl Window {
     ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
   }
 
+  /// shown (again) in front of the other windows: a window shown without being activated
+  /// otherwise lands behind whatever is in front. Keyboard focus stays on the operator window
   fn show(&mut self) {
-    if !self.visible {
-      unsafe {
-        // keyboard focus stays on the operator window
+    unsafe {
+      if !self.visible || IsIconic(self.hwnd).as_bool() {
         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
       }
-      self.visible = true;
+      if self.fullscreen.is_none() {
+        let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      }
     }
+    self.visible = true;
   }
 
   fn hide(&mut self) {
@@ -978,6 +995,8 @@ struct Player {
   obs: Option<ObsOut>,
   gpu: Option<Gpu>,
   texts_r: Option<TextRenderer>,
+  /// the last thumbnail for the Bus preview
+  thumb_at: Instant,
   emit: Emit,
   clock: ClockFn,
   layers: Vec<VideoLayer>,
@@ -1001,19 +1020,19 @@ impl Player {
     let gpu = match (&win, &ndi) {
       (Some(win), _) => {
         let (w, h) = win.client_size();
-        Gpu::new(win.hwnd, w, h)
+        Some(Gpu::new(win.hwnd, w, h))
       }
-      (None, Some(n)) => Gpu::offscreen(n.width, n.height),
-      (None, None) => Err(windows::core::Error::empty()),
+      (None, Some(n)) => Some(Gpu::offscreen(n.width, n.height)),
+      // an OBS bus: new_obs makes its own (not an error)
+      (None, None) => None,
     }
-    .map_err(|e| log::error!("video output: Direct3D: {e}"))
-    .ok();
+    .and_then(|g| g.map_err(|e| log::error!("video output: Direct3D: {e}")).ok());
     let texts_r = gpu.as_ref().and_then(|g| TextRenderer::new(&g.device).map_err(|e| log::error!("video output: Direct2D: {e}")).ok());
     if let Some(n) = ndi.as_mut() {
       n.open(&name);
     }
     let stats = super::bus_stats(&id);
-    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0, stats, last_frame: None, pace: 0.0 };
+    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, thumb_at: Instant::now(), emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0, stats, last_frame: None, pace: 0.0 };
     p.report_ndi();
     // an NDI source is there as soon as it exists
     p.announce();
@@ -1059,6 +1078,9 @@ impl Player {
       return;
     }
     let drawn = self.draw(now, [0.0, 0.0, 0.0, 0.0]);
+    if drawn && self.thumb_due(now) {
+      self.take_thumb(now);
+    }
     let o = self.obs.as_mut().unwrap();
     o.due = (o.due + o.period).max(now.checked_sub(o.period).unwrap_or(now));
     match (&o.frames, drawn, self.gpu.as_ref()) {
@@ -1142,10 +1164,32 @@ impl Player {
         continue;
       }
       let shown = self.win.as_ref().is_some_and(|w| w.visible && !w.minimized());
-      let drawn = shown && self.draw(now, [0.0, 0.0, 0.0, 1.0]) && self.gpu.as_ref().is_some_and(|g| g.present());
+      // the Bus preview open: a thumbnail now and then, drawn even while the window is hidden
+      let due = self.thumb_due(now);
+      let mut drawn = false;
+      if shown || due {
+        let ok = self.draw(now, [0.0, 0.0, 0.0, 1.0]);
+        if ok && due {
+          self.take_thumb(now);
+        }
+        drawn = ok && shown && self.gpu.as_ref().is_some_and(|g| g.present());
+      }
       if !drawn {
         thread::sleep(Duration::from_millis(8));
       }
+    }
+  }
+
+  /// the Bus preview is open and this bus's thumbnail is due (5 a second)
+  fn thumb_due(&self, now: Instant) -> bool {
+    super::thumbs_wanted() && now.saturating_duration_since(self.thumb_at) >= Duration::from_millis(200)
+  }
+
+  /// the frame just drawn, as the Bus preview's thumbnail
+  fn take_thumb(&mut self, now: Instant) {
+    self.thumb_at = now;
+    if let Some(t) = self.gpu.as_mut().and_then(|g| g.thumbnail(super::THUMB_W)) {
+      super::put_thumb(&self.id, t);
     }
   }
 
@@ -1153,7 +1197,11 @@ impl Player {
   /// for its slot, which paces the loop at the source's frame rate)
   fn send_ndi(&mut self, now: Instant) {
     let mut frame = std::mem::take(&mut self.ndi.as_mut().unwrap().frame);
-    let ok = self.draw(now, [0.0, 0.0, 0.0, 0.0]) && self.gpu.as_ref().is_some_and(|g| g.read(&mut frame));
+    let ok = self.draw(now, [0.0, 0.0, 0.0, 0.0]);
+    if ok && self.thumb_due(now) {
+      self.take_thumb(now);
+    }
+    let ok = ok && self.gpu.as_ref().is_some_and(|g| g.read(&mut frame));
     let n = self.ndi.as_mut().unwrap();
     match (&n.sender, ok) {
       (Some(s), true) => s.send(&frame),
@@ -1223,10 +1271,8 @@ impl Player {
       return;
     }
     win.hide();
-    self.layers.clear();
-    self.retiring.clear();
-    self.held.clear();
-    self.texts.clear();
+    // what it plays goes on unseen (the Bus preview shows it, opening the window again
+    // shows it where it is): only the identify overlay goes
     self.ident = None;
     (self.emit)(FromOutput::Closed { target: self.target() });
   }
@@ -1349,6 +1395,11 @@ impl Player {
         }
         if let Some(l) = self.layer(&iid) {
           l.fade(&spec, now);
+        }
+      }
+      ToOutput::Replan { iid, spec } => {
+        if let Some(l) = self.layer(&iid) {
+          l.replan(spec);
         }
       }
       ToOutput::Devamp { iid, mode } => {

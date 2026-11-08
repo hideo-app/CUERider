@@ -114,6 +114,8 @@ export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
  */
 export type VideoTarget = string
 export const WINDOW_TARGET = 'window'
+/** a Video / Text cue's output "Automatic": its list's default video output, else the show's */
+export const AUTO_TARGET = 'auto'
 export type OutputKind = 'window' | 'ndi' | 'obs' | 'web'
 
 export interface WindowOutput {
@@ -208,6 +210,13 @@ export function outputKind(s: OutputLists, target: VideoTarget): OutputKind | nu
   if (s.obsOutputs.some((o) => o.id === target)) return 'obs'
   if (s.webOutputs.some((o) => o.id === target)) return 'web'
   return null
+}
+
+/** the output a cue's `target` means: "Automatic" is its list's default (when that output still
+ * exists), else the show's (settings.videoTarget) */
+export function resolveVideoTarget(target: VideoTarget, list: Pick<CueList, 'videoTarget'> | null | undefined, s: OutputLists & Pick<ShowSettings, 'videoTarget'>): VideoTarget {
+  if (target !== AUTO_TARGET) return target
+  return list?.videoTarget && outputKind(s, list.videoTarget) ? list.videoTarget : s.videoTarget
 }
 
 /** a video bus that is on (an unknown one counts as off) */
@@ -366,6 +375,21 @@ export interface WebSource {
   title: string
   /** gone from the site after a while (stories): cannot be downloaded again */
   ephemeral?: boolean
+  /** what the download asked of yt-dlp: a new download asks the same */
+  opts?: WebOptions
+}
+
+/** options of a download from a link (yt-dlp) */
+export interface WebOptions {
+  /** only part of the media: from / to, seconds (to 0 = the end) */
+  from?: number
+  to?: number
+  /** the part cut exactly at those times (re-encoded around the cuts: slower) */
+  precise?: boolean
+  /** highest picture height (0 = best); missing = this computer's setting */
+  maxHeight?: number
+  /** SponsorBlock (YouTube): sponsors, self-promotion and non-music parts cut out */
+  sponsorBlock?: boolean
 }
 
 export interface MediaCueFields {
@@ -750,6 +774,8 @@ export interface CueList {
   cols: number
   /** bus for its cues set to "Automatic" (new lists → Bus 1, new carts → Instant) */
   bus: BusId
+  /** video output new Video / Text cues of the list start on; missing = the show's (settings.videoTarget) */
+  videoTarget?: string
 }
 
 export interface OscSettings {
@@ -871,6 +897,8 @@ export interface ShowSettings {
 export interface Show {
   app: 'CueRider'
   version: 2
+  /** the CueRider version that wrote the file (only in the file: set on save) */
+  savedWith?: string
   name: string
   lists: CueList[]
   activeListId: string

@@ -204,6 +204,23 @@ impl SegmentPlan {
     Some(t)
   }
 
+  /// where to carry on after the cue's range or loops were edited while it played: the
+  /// segment it was in (`index`, same place in the new plan) at `time` when that is still
+  /// inside it; past its new end a loop starts over and anything else goes on to what follows;
+  /// before its new start, from that start
+  pub fn resume_point(&self, index: usize, time: f64) -> f64 {
+    let Some(s) = self.segs.get(index.min(self.segs.len().saturating_sub(1))) else { return time };
+    if time < s.start {
+      s.start
+    } else if time < s.end {
+      time
+    } else if s.count != 1 && s.count != 0 && !self.no_loops {
+      s.start
+    } else {
+      s.end
+    }
+  }
+
   /// restart from a file position (seek): counts reset, position mapped to its segment
   pub fn restart_at(&mut self, time: f64) -> Option<Pass> {
     if self.segs.is_empty() {
@@ -257,6 +274,16 @@ mod tests {
     let v: Vec<(f64, f64, i32)> = segs.iter().map(|s| (s.start, s.end, s.count)).collect();
     assert_eq!(v, vec![(0.0, 10.0, 1), (10.0, 20.0, 3), (20.0, 30.0, 0)]);
     assert_eq!(run(&mut SegmentPlan::new(segs, 1)), vec![0, 1, 1, 1]);
+  }
+
+  #[test]
+  fn an_edited_loop_carries_on_from_the_right_place() {
+    // a loop on 10..20 shortened to 10..15
+    let plan = PlanSpec { start_at: 0.0, end_at: 30.0, slices: vec![sl(10.0, -1), sl(15.0, 1)], first_slice_play_count: 1, play_count: 1 }.build(30.0);
+    assert_eq!(plan.resume_point(1, 12.0), 12.0, "still inside: carries on");
+    assert_eq!(plan.resume_point(1, 17.0), 10.0, "past the new end of a loop: starts it over");
+    assert_eq!(plan.resume_point(0, 12.0), 10.0, "a pass played once: on to what follows");
+    assert_eq!(plan.resume_point(2, 12.0), 15.0, "before the new start: from it");
   }
 
   #[test]

@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { keyLabel } from './utils/keyLabels'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, CircleAlert, CircleCheck, Info, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
+import { Activity, CircleAlert, CircleCheck, Info, Logs, MonitorSpeaker, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
 import type { Cue, CueType } from './types'
 import { eventToHotkey } from './utils/format'
 import { confirmDialog, fileToPicked, isTauri, onNativeFileDrop, pathToPicked, tauriInvoke, type PickedFile } from './platform'
 import { videoBridge } from './engine/videoBridge'
+import { APP_VERSION } from './version'
+import { appLog, catchUncaught } from './engine/appLog'
+import LogDialog from './components/dialogs/LogDialog.vue'
+import BusPreview from './components/BusPreview.vue'
 import { t } from './i18n'
 import { startOscControl } from './engine/oscControl'
 import { startRemoteControl } from './engine/remoteControl'
@@ -40,7 +44,8 @@ const show = useShowStore()
 const transport = useTransportStore()
 /** the Performance panel (floating, not modal) */
 const perfOpen = ref(false)
-const dialog = ref<'settings' | 'renumber' | 'warnings' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | 'asrun' | null>(null)
+const busPreviewOpen = ref(false)
+const dialog = ref<'settings' | 'renumber' | 'warnings' | 'log' | 'loadTime' | 'pasteProps' | 'search' | 'relink' | 'collect' | 'asrun' | null>(null)
 // a right-click menu asks for one of these
 watch(dialogRequest, (d) => {
   if (!d) return
@@ -346,6 +351,8 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
   if (show.dirty || transport.running.length) e.preventDefault()
 }
 
+catchUncaught()
+
 watch(
   () => show.lastInfo,
   (msg) => {
@@ -446,12 +453,17 @@ onBeforeUnmount(() => {
         <button class="ghost" @click="show.redo()" :title="t('footer.redo') + ' (Ctrl+Shift+Z)'" :aria-label="t('footer.redo') + ' (Ctrl+Shift+Z)'"><Redo2 :size="15" /></button>
         <button class="ghost" @click="inspectorOpen = !inspectorOpen" :title="t('footer.inspector') + ' (Ctrl+I)'"><PanelRight :size="15" /> <span class="lbl">{{ t('insp.title') }}</span></button>
       </template>
-      <div class="spacer"></div>
+      <!-- the free space between the two groups: the program's version, centred in it -->
+      <div class="spacer footer-version mono">CueRider {{ APP_VERSION }}</div>
       <button class="ghost" :class="{ bad: show.issueCount }" @click="dialog = 'warnings'" :title="t('warn.title') + ' (Ctrl+B)'">
         <template v-if="show.issueCount"><TriangleAlert :size="15" /> {{ show.issueCount }}<span class="lbl">&nbsp;{{ t('footer.brokenLabel') }}</span></template>
         <template v-else><CircleCheck :size="15" /> <span class="lbl">{{ t('footer.noBroken') }}</span></template>
       </button>
+      <button class="ghost log-btn" :class="{ bad: appLog.unseenErrors }" @click="dialog = 'log'" :title="t('log.title')" :aria-label="appLog.unseenErrors ? t('log.unseen', { n: appLog.unseenErrors }) : t('log.title')">
+        <Logs :size="15" /> <span class="lbl">{{ t('log.open') }}</span><span v-if="appLog.unseenErrors" class="log-badge">{{ appLog.unseenErrors }}</span>
+      </button>
       <button class="ghost" @click="dialog = 'asrun'" :title="t('asrun.title') + ' (Ctrl+L)'"><ScrollText :size="15" /> <span class="lbl">{{ t('asrun.open') }}</span></button>
+      <button class="ghost" :class="{ on: busPreviewOpen }" @click="busPreviewOpen = !busPreviewOpen" :title="t('buspv.title')"><MonitorSpeaker :size="15" /> <span class="lbl">{{ t('buspv.open') }}</span></button>
       <button class="ghost" :class="{ on: perfOpen }" @click="perfOpen = !perfOpen" :title="t('perf.title') + ' (Ctrl+Shift+P)'"><Activity :size="15" /> <span class="lbl">{{ t('perf.open') }}</span></button>
       <button class="ghost reset" @click="resetWorkspace" :title="t('footer.resetTitle')"><RotateCcw :size="15" /> <span class="lbl">{{ t('footer.reset') }}</span></button>
       <span v-if="!show.canEdit" class="badge-show">{{ t('mode.showBadge') }}</span>
@@ -467,9 +479,11 @@ onBeforeUnmount(() => {
     <RelinkDialog v-if="dialog === 'relink'" @close="dialog = null" />
     <CollectDialog v-if="dialog === 'collect'" @close="dialog = null" />
     <AsRunDialog v-if="dialog === 'asrun'" @close="dialog = null" />
+    <LogDialog v-if="dialog === 'log'" @close="dialog = null" />
     <WebImportDialog v-if="webMedia.dialog" @close="webMedia.dialog = null" @settings="(webMedia.dialog = null), (settingsAt = 'web'), (dialog = 'settings')" />
     <ContextMenu />
     <PerfPanel v-if="perfOpen" @close="perfOpen = false" />
+    <BusPreview v-if="busPreviewOpen" @close="busPreviewOpen = false" />
 
     <div v-if="dropping" class="drop-hint">{{ t('app.dropHint') }}</div>
 
@@ -586,6 +600,29 @@ onBeforeUnmount(() => {
 }
 .footer .mode {
   display: flex;
+}
+.log-badge {
+  margin-left: 4px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--stop);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+.footer-version {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-3, var(--text-2));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
 }
 .footer .mode button {
   border-radius: 0;

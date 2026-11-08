@@ -86,6 +86,8 @@ pub struct Gpu {
   raster: ID3D11RasterizerState,
   pub w: u32,
   pub h: u32,
+  /// read-back copy for the Bus preview's thumbnails (made on first use, at the frame's size)
+  thumb: Option<(ID3D11Texture2D, u32, u32)>,
 }
 
 fn compile(entry: &str, target: &str) -> windows::core::Result<Vec<u8>> {
@@ -241,6 +243,7 @@ impl Gpu {
         raster: raster.unwrap(),
         w: w.max(1),
         h: h.max(1),
+        thumb: None,
       };
       gpu.make_target()?;
       Ok(gpu)
@@ -370,6 +373,34 @@ impl Gpu {
       }
     }
     true
+  }
+
+  /// the frame just drawn (before it is shown), shrunk to `tw` wide with its proportions:
+  /// RGBA rows, the compositor's colours over black. For the Bus preview, a few times a second
+  pub fn thumbnail(&mut self, tw: u32) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+      let src: ID3D11Texture2D = match (&self.swap, &self.target) {
+        (Some(swap), _) => swap.GetBuffer(0).ok()?,
+        (None, Some(t)) => t.clone(),
+        _ => return None,
+      };
+      let mut desc = D3D11_TEXTURE2D_DESC::default();
+      src.GetDesc(&mut desc);
+      let (w, h) = (desc.Width.max(1), desc.Height.max(1));
+      if self.thumb.as_ref().map(|t| (t.1, t.2)) != Some((w, h)) {
+        let sd = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..desc };
+        let mut t = None;
+        self.device.CreateTexture2D(&sd, None, Some(&mut t)).ok()?;
+        self.thumb = Some((t?, w, h));
+      }
+      let staging = &self.thumb.as_ref()?.0;
+      self.ctx.CopyResource(staging, &src);
+      let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+      self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).ok()?;
+      let out = shrink(map.pData as *const u8, map.RowPitch as usize, w, h, tw);
+      self.ctx.Unmap(staging, 0);
+      Some(out)
+    }
   }
 
   pub fn resize(&mut self, w: u32, h: u32) {
@@ -644,5 +675,62 @@ mod tests {
     let px = render(Geometry { crop: Crop { l: 50.0, r: 0.0, t: 0.0, b: 25.0 }, ..Default::default() }, red_source);
     assert!(red(&px, 120, 30) && red(&px, 82, 60));
     assert!(!red(&px, 40, 30) && !red(&px, 120, 80));
+  }
+}
+
+/// a BGRA frame (`pitch` bytes a row) shrunk to `tw` wide, as RGBA, each pixel the average of
+/// the block it covers (alpha left opaque: premultiplied colours read as over black)
+unsafe fn shrink(data: *const u8, pitch: usize, w: u32, h: u32, tw: u32) -> (u32, u32, Vec<u8>) {
+  let tw = tw.clamp(1, w);
+  let th = ((h as u64 * tw as u64) / w as u64).max(1) as u32;
+  let mut out = vec![0u8; (tw * th * 4) as usize];
+  for ty in 0..th {
+    let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
+    for tx in 0..tw {
+      let (x0, x1) = ((tx * w / tw) as usize, (((tx + 1) * w / tw).max(tx * w / tw + 1)) as usize);
+      // every other pixel of the block in each direction: plenty for a thumbnail
+      let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+      let mut y = y0;
+      while y < y1 {
+        let row = data.add(y * pitch);
+        let mut x = x0;
+        while x < x1 {
+          let p = row.add(x * 4);
+          b += *p as u32;
+          g += *p.add(1) as u32;
+          r += *p.add(2) as u32;
+          n += 1;
+          x += 2;
+        }
+        y += 2;
+      }
+      let o = ((ty * tw + tx) * 4) as usize;
+      let n = n.max(1);
+      out[o] = (r / n) as u8;
+      out[o + 1] = (g / n) as u8;
+      out[o + 2] = (b / n) as u8;
+      out[o + 3] = 255;
+    }
+  }
+  (tw, th, out)
+}
+
+#[cfg(test)]
+mod thumb_tests {
+  use super::shrink;
+
+  #[test]
+  fn shrinks_bgra_to_rgba_with_its_proportions() {
+    // 4×2 BGRA: left half red, right half blue
+    let mut px = Vec::new();
+    for _y in 0..2 {
+      for x in 0..4 {
+        px.extend_from_slice(if x < 2 { &[0, 0, 255, 255] } else { &[255, 0, 0, 255] });
+      }
+    }
+    let (w, h, out) = unsafe { shrink(px.as_ptr(), 16, 4, 2, 2) };
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(&out[..4], &[255, 0, 0, 255], "left: red");
+    assert_eq!(&out[4..], &[0, 0, 255, 255], "right: blue");
   }
 }
