@@ -14,6 +14,7 @@ import { pickMediaFiles } from '../platform'
 import { t } from '../i18n'
 import { openContextMenu } from '../utils/contextMenu'
 import { cartMenu } from '../utils/menus'
+import { useWindowDrag } from '../utils/windowDrag'
 
 const props = withDefaults(defineProps<{ list: CueList; compact?: boolean }>(), { compact: false })
 const show = useShowStore()
@@ -93,6 +94,7 @@ function onCellUp() {
 const dragging = ref<string | null>(null)
 const over = ref<string | null>(null)
 let moved = false
+const cellDrag = useWindowDrag()
 
 function startDrag(e: MouseEvent, cue: Cue) {
   dragging.value = cue.id
@@ -104,17 +106,14 @@ function startDrag(e: MouseEvent, cue: Cue) {
     const el = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-cell]')
     over.value = el?.dataset.cell ?? null
   }
-  const up = () => {
-    window.removeEventListener('mousemove', move)
+  cellDrag.follow(move, () => {
     if (moved && over.value) {
       const [r, c] = over.value.split(',').map(Number)
       show.moveInCart(cue.id, r, c)
     }
     dragging.value = null
     over.value = null
-  }
-  window.addEventListener('mousemove', move)
-  window.addEventListener('mouseup', up, { once: true })
+  })
 }
 
 function resize(rows: number, cols: number) {

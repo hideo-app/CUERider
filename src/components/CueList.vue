@@ -11,6 +11,7 @@ import BusSelect from './BusSelect.vue'
 import ListVideoSelect from './ListVideoSelect.vue'
 import { openContextMenu } from '../utils/contextMenu'
 import { cueRowMenu, listMenu } from '../utils/menus'
+import { useWindowDrag } from '../utils/windowDrag'
 
 const show = useShowStore()
 const emit = defineEmits<{ renumber: [] }>()
@@ -30,14 +31,16 @@ function onContextMenu(e: MouseEvent) {
 const body = ref<HTMLElement>()
 const dragIds = ref<string[] | null>(null)
 const drop = ref<{ id: string; where: 'before' | 'after' | 'inside' } | null>(null)
+// the drag itself, and a press that may become one
+const rowDrag = useWindowDrag()
+const armed = useWindowDrag()
 
 function startDrag(e: MouseEvent, c: Cue) {
   if (!show.canEdit) return
   e.preventDefault()
   if (!show.selectedIds.includes(c.id)) show.select(c.id)
   dragIds.value = [...show.selectedIds]
-  window.addEventListener('mousemove', onDragMove)
-  window.addEventListener('mouseup', endDrag, { once: true })
+  rowDrag.follow(onDragMove, endDrag)
 }
 
 /** row pressed outside the grip: a click selects, moving a few pixels starts the drag */
@@ -47,22 +50,15 @@ function armDrag(e: MouseEvent, c: Cue, deferSelect: boolean) {
   if (show.canEdit) e.preventDefault() // no text selection while dragging
   const move = (ev: MouseEvent) => {
     if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 5) return
-    cleanup()
+    armed.stop()
     if (!show.canEdit) return
     startDrag(ev, c)
     onDragMove(ev)
   }
-  const up = () => {
-    cleanup()
+  armed.follow(move, () => {
     // plain click on a selected row: now narrow the selection to it
     if (deferSelect) show.select(c.id, 'single')
-  }
-  const cleanup = () => {
-    window.removeEventListener('mousemove', move)
-    window.removeEventListener('mouseup', up)
-  }
-  window.addEventListener('mousemove', move)
-  window.addEventListener('mouseup', up, { once: true })
+  })
 }
 
 function onDragMove(e: MouseEvent) {
@@ -81,7 +77,6 @@ function onDragMove(e: MouseEvent) {
 }
 
 function endDrag() {
-  window.removeEventListener('mousemove', onDragMove)
   if (dragIds.value && drop.value && !dragIds.value.includes(drop.value.id)) show.moveCues(dragIds.value, drop.value.id, drop.value.where)
   dragIds.value = null
   drop.value = null

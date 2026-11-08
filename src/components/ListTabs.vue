@@ -5,6 +5,7 @@ import { useShowStore } from '../stores/show'
 import { t } from '../i18n'
 import { openContextMenu } from '../utils/contextMenu'
 import { tabMenu } from '../utils/menus'
+import { useWindowDrag } from '../utils/windowDrag'
 
 const show = useShowStore()
 const renaming = ref<string | null>(null)
@@ -31,6 +32,7 @@ const dragId = ref<string | null>(null)
 const dropIndex = ref<number | null>(null)
 /** a drag just ended: the click that follows must not switch tabs */
 let suppressClick = false
+const tabDrag = useWindowDrag()
 
 function onTabDown(e: MouseEvent, id: string) {
   if (e.button !== 0 || !show.canEdit || renaming.value) return
@@ -43,9 +45,7 @@ function onTabDown(e: MouseEvent, id: string) {
     }
     dropIndex.value = indexAt(ev.clientX)
   }
-  const up = () => {
-    window.removeEventListener('mousemove', move)
-    window.removeEventListener('mouseup', up)
+  tabDrag.follow(move, () => {
     if (dragId.value && dropIndex.value !== null) {
       show.moveList(dragId.value, dropIndex.value)
       suppressClick = true
@@ -53,9 +53,7 @@ function onTabDown(e: MouseEvent, id: string) {
     }
     dragId.value = null
     dropIndex.value = null
-  }
-  window.addEventListener('mousemove', move)
-  window.addEventListener('mouseup', up)
+  })
 }
 
 /** insertion index for a pointer x: before the first tab whose middle is to the right */

@@ -12,6 +12,7 @@ import { videoBridge } from '../engine/videoBridge'
 import { busEnabled } from '../types'
 import LevelMeter from './LevelMeter.vue'
 import { t } from '../i18n'
+import { usePanelDrag } from '../utils/windowDrag'
 
 const emit = defineEmits<{ close: [] }>()
 const show = useShowStore()
@@ -60,27 +61,7 @@ onBeforeUnmount(() => {
 })
 
 // ---------- moved by its header, as the Performance panel ----------
-const pos = ref({ right: 470, bottom: 52 })
-let drag: { x: number; y: number; right: number; bottom: number } | null = null
-function startDrag(e: MouseEvent) {
-  if ((e.target as HTMLElement).closest('button')) return
-  drag = { x: e.clientX, y: e.clientY, ...pos.value }
-  window.addEventListener('mousemove', moveDrag)
-  window.addEventListener('mouseup', endDrag)
-}
-function moveDrag(e: MouseEvent) {
-  if (!drag) return
-  pos.value = {
-    right: Math.max(0, Math.min(window.innerWidth - 120, drag.right - (e.clientX - drag.x))),
-    bottom: Math.max(0, Math.min(window.innerHeight - 60, drag.bottom - (e.clientY - drag.y))),
-  }
-}
-function endDrag() {
-  drag = null
-  window.removeEventListener('mousemove', moveDrag)
-  window.removeEventListener('mouseup', endDrag)
-}
-onBeforeUnmount(endDrag)
+const { pos, startDrag } = usePanelDrag({ right: 470, bottom: 52 })
 </script>
 
 <template>

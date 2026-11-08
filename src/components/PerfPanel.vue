@@ -9,6 +9,7 @@ import { Activity, X } from 'lucide-vue-next'
 import { useShowStore } from '../stores/show'
 import { isTauri, tauriInvoke } from '../platform'
 import { t } from '../i18n'
+import { usePanelDrag } from '../utils/windowDrag'
 
 const emit = defineEmits<{ close: [] }>()
 const show = useShowStore()
@@ -148,26 +149,7 @@ const mb = (b: number) => `${(b / 1048576).toFixed(0)} MB`
 const level = (v: number | null) => (v === null ? '' : v < 0.5 ? 'ok' : v < 0.8 ? 'mid' : 'bad')
 
 // ---------- dragging the panel by its title ----------
-const pos = ref({ right: 16, bottom: 52 })
-let drag: { x: number; y: number; right: number; bottom: number } | null = null
-function startDrag(e: MouseEvent) {
-  if ((e.target as HTMLElement).closest('button')) return
-  drag = { x: e.clientX, y: e.clientY, ...pos.value }
-  window.addEventListener('mousemove', moveDrag)
-  window.addEventListener('mouseup', endDrag)
-}
-function moveDrag(e: MouseEvent) {
-  if (!drag) return
-  pos.value = {
-    right: Math.max(0, Math.min(window.innerWidth - 120, drag.right - (e.clientX - drag.x))),
-    bottom: Math.max(0, Math.min(window.innerHeight - 60, drag.bottom - (e.clientY - drag.y))),
-  }
-}
-function endDrag() {
-  drag = null
-  window.removeEventListener('mousemove', moveDrag)
-  window.removeEventListener('mouseup', endDrag)
-}
+const { pos, startDrag } = usePanelDrag({ right: 16, bottom: 52 })
 </script>
 
 <template>

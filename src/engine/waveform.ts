@@ -10,6 +10,8 @@ export interface PeakData {
 }
 
 const cache = new Map<string, Promise<PeakData>>()
+/** files × sizes kept (~5 KB each): a long session does not keep every file it ever showed */
+const MAX_CACHED = 400
 
 async function fromRust(path: string, buckets: number): Promise<PeakData> {
   const r = await tauriInvoke<{ peaks: number[]; duration: number }>('waveform_peaks', { path, buckets })
@@ -40,12 +42,17 @@ async function fromWebAudio(url: string, buckets: number): Promise<PeakData> {
 export function getPeaks(file: string, buckets = 1200): Promise<PeakData> {
   const key = `${file}|${buckets}`
   let p = cache.get(key)
-  if (!p) {
-    const local = isTauri && !/^(blob:|https?:|data:)/.test(file)
-    p = (local ? fromRust(file, buckets).catch(() => fromWebAudio(mediaUrl(file), buckets)) : fromWebAudio(mediaUrl(file), buckets))
-    p.catch(() => cache.delete(key))
+  if (p) {
+    // most recently used last: the oldest go first when the cache is full
+    cache.delete(key)
     cache.set(key, p)
+    return p
   }
+  const local = isTauri && !/^(blob:|https?:|data:)/.test(file)
+  p = local ? fromRust(file, buckets).catch(() => fromWebAudio(mediaUrl(file), buckets)) : fromWebAudio(mediaUrl(file), buckets)
+  p.catch(() => cache.delete(key))
+  cache.set(key, p)
+  while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!)
   return p
 }
 

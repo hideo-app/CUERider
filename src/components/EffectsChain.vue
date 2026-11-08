@@ -193,9 +193,14 @@ onMounted(() => {
   if (!native.available) return
   if (!fx.scanned) void scanPlugins()
   if (list.value.some((s) => s.kind === 'clap')) void fxRefreshInfo(props.owner)
+  // one request at a time: a slow answer does not let them pile up
+  let asking = false
   meterTimer = setInterval(async () => {
-    if (!list.value.length) return
-    const m = (await fxMeters([props.owner]))[props.owner]
+    if (!list.value.length || asking) return
+    asking = true
+    const m = await fxMeters([props.owner])
+      .then((all) => all[props.owner])
+      .finally(() => (asking = false))
     // the Web Audio engine's (its list has no CLAP slots: spread back over the chain)
     const web = transport.webFxGr(props.owner)
     let wi = 0

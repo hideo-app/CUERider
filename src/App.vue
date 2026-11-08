@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { keyLabel } from './utils/keyLabels'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Activity, CircleAlert, CircleCheck, Info, Logs, MonitorSpeaker, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
@@ -24,20 +24,21 @@ import CueList from './components/CueList.vue'
 import CartGrid from './components/CartGrid.vue'
 import InspectorPanel from './components/inspector/InspectorPanel.vue'
 import ActiveCues from './components/ActiveCues.vue'
-import SettingsDialog from './components/SettingsDialog.vue'
+const SettingsDialog = defineAsyncComponent(() => import('./components/SettingsDialog.vue'))
 import RenumberDialog from './components/dialogs/RenumberDialog.vue'
 import WarningsDialog from './components/dialogs/WarningsDialog.vue'
 import LoadToTimeDialog from './components/dialogs/LoadToTimeDialog.vue'
 import PasscodeDialog from './components/dialogs/PasscodeDialog.vue'
 import PastePropertiesDialog from './components/dialogs/PastePropertiesDialog.vue'
 import SearchPalette from './components/dialogs/SearchPalette.vue'
-import RelinkDialog from './components/dialogs/RelinkDialog.vue'
-import CollectDialog from './components/dialogs/CollectDialog.vue'
-import AsRunDialog from './components/dialogs/AsRunDialog.vue'
-import WebImportDialog from './components/dialogs/WebImportDialog.vue'
+// rarely used dialogs: loaded the first time they open, not with the main window
+const RelinkDialog = defineAsyncComponent(() => import('./components/dialogs/RelinkDialog.vue'))
+const CollectDialog = defineAsyncComponent(() => import('./components/dialogs/CollectDialog.vue'))
+const AsRunDialog = defineAsyncComponent(() => import('./components/dialogs/AsRunDialog.vue'))
+const WebImportDialog = defineAsyncComponent(() => import('./components/dialogs/WebImportDialog.vue'))
 import { isOnlyUrls, startWebMedia, webMedia } from './engine/webMedia'
 import ContextMenu from './components/ContextMenu.vue'
-import PerfPanel from './components/PerfPanel.vue'
+const PerfPanel = defineAsyncComponent(() => import('./components/PerfPanel.vue'))
 import { dialogRequest } from './utils/menus'
 
 const show = useShowStore()

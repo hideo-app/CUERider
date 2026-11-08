@@ -25,7 +25,7 @@ import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, 
  type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
 import MatrixEditor from './MatrixEditor.vue'
 import { patchChannels, routeDb, setOutputs } from '../model/matrix'
-import { gainToDb } from '../utils/format'
+import { gainToDb, meterFraction } from '../utils/format'
 import { TC_RATES } from '../engine/timecode'
 import { timecodeState } from '../engine/timecodeIn'
 
@@ -180,7 +180,7 @@ function inputStatus(i: AudioInput): string {
 }
 function inputMeter(i: AudioInput): number {
   const db = gainToDb(native.inputs.peaks[i.id] ?? 0)
-  return Math.max(0, Math.min(100, ((db + 60) / 60) * 100))
+  return meterFraction(db) * 100
 }
 // statuses (open, DAW track names) while the Audio section is open
 const inputTimer = setInterval(() => {

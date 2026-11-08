@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { audioEngine } from '../engine/audioEngine'
-import { gainToDb } from '../utils/format'
+import { gainToDb, meterFraction } from '../utils/format'
 import type { BusId } from '../types'
 import { t } from '../i18n'
 
@@ -14,24 +14,44 @@ const hold: number[] = new Array(16).fill(0)
 const holdTime: number[] = new Array(16).fill(0)
 const level: number[] = new Array(16).fill(0)
 
+// the theme's colours (style.css), read once
+let colors = { go: '#2ecc71', warn: '#ffc53d', stop: '#e5484d', text: '#e6e8ee' }
+function readColors() {
+  const s = getComputedStyle(document.documentElement)
+  const v = (name: string, or: string) => s.getPropertyValue(name).trim() || or
+  colors = { go: v('--go', colors.go), warn: v('--warn', colors.warn), stop: v('--stop', colors.stop), text: v('--text', colors.text) }
+}
+
+// made again only when the canvas changes size, not on every frame
+let ctx: CanvasRenderingContext2D | null = null
+let grad: CanvasGradient | null = null
+/** what the last frame drew: silent bars are not drawn again */
+let drawnBars = -1
+let drewSilence = false
+
 function draw() {
   raf = requestAnimationFrame(draw)
   const c = canvas.value
-  if (!c) return
-  const g = c.getContext('2d')!
+  if (!c || !ctx || !grad) return
+  const g = ctx
   const w = c.width
   const h = c.height
   const peaks = audioEngine().peaks(props.bus)
   const now = performance.now()
-  g.clearRect(0, 0, w, h)
   const n = Math.min(16, Math.max(2, peaks.length))
+  let silent = true
+  for (let i = 0; i < n; i++) if ((peaks[i] ?? 0) > 0 || level[i] > 0.0005 || hold[i] > 0) silent = false
+  if (silent && drewSilence && drawnBars === n) return
+  drewSilence = silent
+  drawnBars = n
+  g.clearRect(0, 0, w, h)
   const gap = n > 4 ? 1 : 2
   const barH = (h - gap * (n - 1)) / n
   for (let i = 0; i < n; i++) {
     // smooth decay
     level[i] = Math.max(peaks[i] ?? 0, level[i] * 0.88)
-    const db = gainToDb(level[i])
-    const frac = Math.max(0, Math.min(1, (db + 60) / 60))
+    if (level[i] < 0.0005) level[i] = 0
+    const frac = meterFraction(gainToDb(level[i]))
     if (frac >= hold[i] || now - holdTime[i] > 1200) {
       hold[i] = frac
       holdTime[i] = now
@@ -39,15 +59,12 @@ function draw() {
     const y = i * (barH + gap)
     g.fillStyle = '#0d0e11'
     g.fillRect(0, y, w, barH)
-    const grad = g.createLinearGradient(0, 0, w, 0)
-    grad.addColorStop(0, '#2ecc71')
-    grad.addColorStop(0.75, '#2ecc71')
-    grad.addColorStop(0.9, '#ffc53d')
-    grad.addColorStop(1, '#e5484d')
     g.fillStyle = grad
     g.fillRect(0, y, w * frac, barH)
-    g.fillStyle = hold[i] > 0.97 ? '#e5484d' : '#e6e8ee'
-    g.fillRect(Math.max(0, w * hold[i] - 2), y, 2, barH)
+    if (hold[i] > 0) {
+      g.fillStyle = hold[i] > 0.97 ? colors.stop : colors.text
+      g.fillRect(Math.max(0, w * hold[i] - 2), y, 2, barH)
+    }
   }
 }
 
@@ -57,10 +74,21 @@ function fit(c: HTMLCanvasElement) {
   const r = window.devicePixelRatio || 1
   c.width = Math.max(1, Math.round(c.clientWidth * r))
   c.height = Math.max(1, Math.round(c.clientHeight * r))
+  ctx = c.getContext('2d')
+  if (ctx) {
+    grad = ctx.createLinearGradient(0, 0, c.width, 0)
+    grad.addColorStop(0, colors.go)
+    grad.addColorStop(0.75, colors.go)
+    grad.addColorStop(0.9, colors.warn)
+    grad.addColorStop(1, colors.stop)
+  }
+  // a resized canvas is blank: drawn again even when silent
+  drawnBars = -1
 }
 
 onMounted(() => {
   const c = canvas.value!
+  readColors()
   fit(c)
   if (typeof ResizeObserver !== 'undefined') {
     ro = new ResizeObserver(() => fit(c))

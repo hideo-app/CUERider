@@ -557,7 +557,9 @@ export const useTransportStore = defineStore('transport', () => {
   /** set once `resume` has run: before that the saved state must not be overwritten */
   let resumed = false
 
-  function saveLive() {
+  /** nothing on air and the same overrides as the last write: the 250 ms tick writes nothing */
+  let idleSaved = ''
+  function saveLive(force = false) {
     if (!resumed) return
     const instances: SavedInstance[] = []
     for (const i of runtime.instances) {
@@ -582,6 +584,11 @@ export const useTransportStore = defineStore('transport', () => {
         asrunDay: asrunDayOf.get(i.iid),
       })
     }
+    if (!instances.length) {
+      const idle = JSON.stringify([runtime.paused, showStore.armOverride, showStore.targetOverride])
+      if (!force && idle === idleSaved) return
+      idleSaved = idle
+    } else idleSaved = ''
     writeLiveState({
       v: 1,
       savedAt: Date.now(),
@@ -591,8 +598,8 @@ export const useTransportStore = defineStore('transport', () => {
       instances,
     })
   }
-  setInterval(saveLive, 250)
-  if (typeof window !== 'undefined') window.addEventListener('pagehide', saveLive)
+  setInterval(() => saveLive(), 250)
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', () => saveLive(true))
 
   /** one saved instance back in the runtime; false = it is gone (ended while the page was away) */
   async function adoptOne(s: SavedInstance, cue: Cue, elapsed: number, live: LiveVoice[], outputs: Record<string, Set<string>>, keepVoices: Set<number>, keepItems: Set<string>): Promise<boolean> {
@@ -1034,7 +1041,7 @@ export const useTransportStore = defineStore('transport', () => {
       }
       for (const id of [...onAirLevels.keys()]) if (!(id in now)) onAirLevels.delete(id)
     },
-    { deep: true },
+    // no deep watch: the getter makes a new object each time, so it runs on every level change
   )
 
   // ---------------------------------------------------------------- live range and loops
@@ -1234,7 +1241,7 @@ export const useTransportStore = defineStore('transport', () => {
   watch(
     () => Object.fromEntries(busIds(settings.value).map((id) => [id, { sinkId: routingOf(id)?.deviceId ?? '', volumeDb: settings.value.buses[id].volume }])),
     (buses) => videoBridge().post({ t: 'buses', buses }),
-    { immediate: true, deep: true },
+    { immediate: true },
   )
 
   return {

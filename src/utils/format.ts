@@ -10,6 +10,11 @@ export function gainToDb(g: number): number {
   return 20 * Math.log10(g)
 }
 
+/** a level in dB as the filled part of a meter: 0 at silence (-60 dB), 1 at 0 dB */
+export function meterFraction(db: number): number {
+  return Math.max(0, Math.min(1, (db - SILENCE_DB) / -SILENCE_DB))
+}
+
 /** level in dB for display: "-∞ dB" at silence, signed with one decimal otherwise */
 export function formatDb(v: number): string {
   return v <= SILENCE_DB ? '-∞ dB' : `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`

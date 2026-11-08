@@ -197,7 +197,8 @@ export function startRemoteControl(show: ShowStore, transport: TransportStore, o
   const oscIn: OscHandler = osc
   // reactive: the lists watch below runs again when the first page joins
   const clients = reactive(new Map<string, RemoteRole>())
-  const send = (conn: string | null, msg: unknown) => invoke('remote_send', { conn, json: JSON.stringify(msg) }).catch(() => {})
+  /** `json`: the message already serialized (state and live are compared as text first) */
+  const sendJson = (conn: string | null, json: string) => invoke('remote_send', { conn, json }).catch(() => {})
 
   watch(
     () => JSON.stringify(remoteConfig),
@@ -218,7 +219,7 @@ export function startRemoteControl(show: ShowStore, transport: TransportStore, o
   watch(
     () => (clients.size ? JSON.stringify(buildState(show, osc)) : ''),
     (s) => {
-      if (s && s !== lastState) send(null, JSON.parse(s))
+      if (s && s !== lastState) sendJson(null, s)
       lastState = s
     },
   )
@@ -230,16 +231,16 @@ export function startRemoteControl(show: ShowStore, transport: TransportStore, o
     const s = JSON.stringify(buildLive(show, transport, osc))
     if (s === lastLive) return
     lastLive = s
-    send(null, JSON.parse(s))
+    sendJson(null, s)
   }, 200)
 
   import('@tauri-apps/api/event').then(({ listen }) => {
     listen<{ conn: string; role: string; name: string }>('remote-joined', (ev) => {
       clients.set(ev.payload.conn, asRole(ev.payload.role))
       show.lastInfo = `Remote: ${ev.payload.name}`
-      send(ev.payload.conn, buildState(show, osc))
-      send(ev.payload.conn, buildLive(show, transport, osc))
       lastState = JSON.stringify(buildState(show, osc))
+      sendJson(ev.payload.conn, lastState)
+      sendJson(ev.payload.conn, JSON.stringify(buildLive(show, transport, osc)))
     })
     listen<string>('remote-left', (ev) => {
       clients.delete(ev.payload)
@@ -265,7 +266,7 @@ export function startRemoteControl(show: ShowStore, transport: TransportStore, o
     if (!st?.clients.length) return
     for (const c of st.clients) clients.set(c.conn, asRole(c.role))
     lastState = JSON.stringify(buildState(show, oscIn))
-    send(null, JSON.parse(lastState))
+    sendJson(null, lastState)
     lastLive = ''
   }
 }

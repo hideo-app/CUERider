@@ -7,6 +7,9 @@ import { getPeaks, type PeakData } from '../engine/waveform'
 import { useTransportStore } from '../stores/transport'
 import { formatTime } from '../utils/format'
 import { t } from '../i18n'
+import { useWindowDrag } from '../utils/windowDrag'
+
+const markerDrag = useWindowDrag()
 
 const props = defineProps<{ cue: MediaCue; editable: boolean }>()
 const transport = useTransportStore()
@@ -118,8 +121,7 @@ function onDown(e: MouseEvent) {
   downX = e.clientX
   moved = false
   e.preventDefault()
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp, { once: true })
+  markerDrag.follow(onMove, onUp)
 }
 
 function round(v: number) {
@@ -140,7 +142,6 @@ function onMove(e: MouseEvent) {
 }
 
 function onUp() {
-  window.removeEventListener('mousemove', onMove)
   if (drag?.kind === 'slice') props.cue.slices.sort((a, b) => a.time - b.time)
   drag = null
 }

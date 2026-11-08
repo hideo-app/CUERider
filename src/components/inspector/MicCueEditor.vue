@@ -5,7 +5,7 @@ import { patchOf, resolveBus, type Crosspoints, type MicCue } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { nativeAudio } from '../../engine/nativeAudio'
 import { cueMatrix, isDefaultRouting } from '../../model/matrix'
-import { formatDb, gainToDb } from '../../utils/format'
+import { formatDb, gainToDb, meterFraction } from '../../utils/format'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import BusSelect from '../BusSelect.vue'
@@ -53,7 +53,7 @@ function resetMatrix() {
       </select>
       <div v-if="input" class="meter-row">
         <span class="meter" role="meter" :aria-valuenow="Math.round(levelDb)" aria-valuemin="-60" aria-valuemax="0" :aria-label="t('mic.level')">
-          <span class="fill" :style="{ width: `${Math.max(0, Math.min(100, ((levelDb + 60) / 60) * 100))}%` }"></span>
+          <span class="fill" :style="{ width: `${meterFraction(levelDb) * 100}%` }"></span>
         </span>
         <span class="muted small">
           <template v-if="status && !status.ok">{{ status.error || t('input.closed') }}</template>

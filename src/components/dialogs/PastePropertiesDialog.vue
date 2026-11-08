@@ -33,7 +33,7 @@ watch(
       /* private mode */
     }
   },
-  { deep: true },
+  // toggles assign a new Set: no deep watch needed
 )
 
 function toggle(key: string, on: boolean) {
