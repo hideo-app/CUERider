@@ -7,7 +7,7 @@ import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { isWebTarget } from '../../types'
 import { TRANSITION_MODES, transitionLabel, useTransportStore } from '../../stores/transport'
-import { formatDb, formatTime, isImageFile } from '../../utils/format'
+import { formatDb, formatPan, formatTime, isImageFile } from '../../utils/format'
 import { isTauri, pickMediaFiles } from '../../platform'
 import { cancel, failureOf, fetchFor, jobOfCue, webMedia } from '../../engine/webMedia'
 import { t } from '../../i18n'
@@ -18,8 +18,9 @@ import MatrixEditor from '../MatrixEditor.vue'
 import GeometryEditor from './GeometryEditor.vue'
 import EnvelopeEditor from './EnvelopeEditor.vue'
 import { busOf } from '../../stores/transport'
-import { patchOf, type Crosspoints } from '../../types'
-import { cueChannels, cueMatrix, isDefaultRouting } from '../../model/matrix'
+import { patchOf } from '../../types'
+import { cueChannels, isDefaultRouting } from '../../model/matrix'
+import { channelLabels, useCueMatrix } from '../../utils/cueMatrix'
 
 const props = defineProps<{ cue: MediaCue; section: 'time' | 'levels' }>()
 const show = useShowStore()
@@ -52,25 +53,12 @@ const patch = computed(() => {
 })
 const outputs = computed(() => patch.value?.outputs ?? 2)
 /** names of the file's channels: L / R for stereo, numbers otherwise */
-const rowLabels = computed(() => {
-  const n = cueChannels(props.cue)
-  if (n === 1) return [t('matrix.mono')]
-  if (n === 2) return ['L', 'R']
-  return Array.from({ length: n }, (_, i) => String(i + 1))
-})
-const colLabels = computed(() => Array.from({ length: outputs.value }, (_, i) => String(i + 1)))
-const shownMatrix = computed(() => cueMatrix(props.cue, outputs.value))
-const shownLevels = computed(() => colLabels.value.map((_, i) => props.cue.outLevels[i] ?? 0))
-function setMatrix(m: Crosspoints) {
-  props.cue.matrix = m
-}
-function setLevels(l: number[]) {
-  props.cue.outLevels = l
-}
-function resetMatrix() {
-  props.cue.matrix = []
-  props.cue.outLevels = []
-}
+const rowLabels = computed(() => channelLabels(cueChannels(props.cue)))
+const { colLabels, shownMatrix, shownLevels, setMatrix, setLevels, resetMatrix } = useCueMatrix(
+  () => props.cue,
+  () => props.cue.fileChannels,
+  () => outputs.value,
+)
 // channels not known yet (older shows): ask the file
 watch(
   () => props.cue.file,
@@ -259,7 +247,7 @@ function sortSlices() {
           <label>{{ t('insp.pan') }}</label>
           <div class="slider">
             <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
-            <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
+            <span class="val">{{ formatPan(cue.pan) }}</span>
           </div>
         </template>
         <template v-if="patch">

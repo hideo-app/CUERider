@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // Mic cue: an audio input on a bus while it runs — input, bus, level, pan, fades, matrix.
 import { computed } from 'vue'
-import { patchOf, resolveBus, type Crosspoints, type MicCue } from '../../types'
+import { patchOf, resolveBus, type MicCue } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { nativeAudio } from '../../engine/nativeAudio'
-import { cueMatrix, isDefaultRouting } from '../../model/matrix'
-import { formatDb, gainToDb, meterFraction } from '../../utils/format'
+import { isDefaultRouting } from '../../model/matrix'
+import { useCueMatrix } from '../../utils/cueMatrix'
+import { formatDb, formatPan, gainToDb, meterFraction } from '../../utils/format'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import BusSelect from '../BusSelect.vue'
@@ -26,21 +27,12 @@ const outputs = computed(() => {
   const bus = resolveBus(props.cue.bus, show.listOfCue(props.cue.id), s)
   return patchOf(s, bus)?.outputs ?? 2
 })
-const routing = computed(() => ({ fileChannels: input.value?.channels.length ?? 1, matrix: props.cue.matrix, outLevels: props.cue.outLevels }))
 const rowLabels = computed(() => (input.value?.channels ?? [0]).map((c) => t('input.ch', { n: c + 1 })))
-const colLabels = computed(() => Array.from({ length: outputs.value }, (_, i) => String(i + 1)))
-const shownMatrix = computed(() => cueMatrix(routing.value, outputs.value))
-const shownLevels = computed(() => colLabels.value.map((_, i) => props.cue.outLevels[i] ?? 0))
-function setMatrix(m: Crosspoints) {
-  props.cue.matrix = m
-}
-function setLevels(l: number[]) {
-  props.cue.outLevels = l
-}
-function resetMatrix() {
-  props.cue.matrix = []
-  props.cue.outLevels = []
-}
+const { colLabels, shownMatrix, shownLevels, setMatrix, setLevels, resetMatrix } = useCueMatrix(
+  () => props.cue,
+  () => input.value?.channels.length ?? 1,
+  () => outputs.value,
+)
 </script>
 
 <template>
@@ -73,7 +65,7 @@ function resetMatrix() {
       <label>{{ t('insp.pan') }}</label>
       <div class="slider">
         <input type="range" min="-1" max="1" step="0.05" v-model.number="cue.pan" @dblclick="cue.pan = 0" />
-        <span class="val">{{ cue.pan === 0 ? 'C' : cue.pan < 0 ? `L${Math.round(-cue.pan * 100)}` : `R${Math.round(cue.pan * 100)}` }}</span>
+        <span class="val">{{ formatPan(cue.pan) }}</span>
       </div>
     </template>
     <label>Fade in</label>

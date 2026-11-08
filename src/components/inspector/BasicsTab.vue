@@ -2,9 +2,10 @@
 import { computed } from 'vue'
 import { CircleX, Flag } from 'lucide-vue-next'
 import type { Cue } from '../../types'
-import { useShowStore, CUE_COLORS, colorName } from '../../stores/show'
+import { useShowStore } from '../../stores/show'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
+import ColorSwatches from './ColorSwatches.vue'
 
 const props = defineProps<{ cue: Cue }>()
 const show = useShowStore()
@@ -23,17 +24,7 @@ const inCart = computed(() => show.listOfCue(props.cue.id)?.kind === 'cart')
       <label>{{ t('insp.name') }}</label>
       <input v-model="cue.name" />
       <label>{{ t('insp.color') }}</label>
-      <div class="colors">
-        <button
-          v-for="col in CUE_COLORS"
-          :key="col"
-          class="swatch"
-          :class="{ on: cue.color === col }"
-          :style="{ background: col || 'var(--bg)' }"
-          :title="colorName(col)"
-          @click="cue.color = col"
-         :aria-label="colorName(col)" :aria-pressed="cue.color === col"></button>
-      </div>
+      <ColorSwatches v-model="cue.color" />
       <label>{{ t('insp.preWait') }}</label>
       <TimeInput v-model="cue.preWait" />
       <template v-if="!inCart">
@@ -63,21 +54,6 @@ const inCart = computed(() => show.listOfCue(props.cue.id)?.kind === 'cart')
 </template>
 
 <style scoped>
-.colors {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.swatch {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 4px;
-}
-.swatch.on {
-  outline: 2px solid #fff;
-  outline-offset: 1px;
-}
 .issues {
   padding: 8px 10px;
   border-radius: 6px;

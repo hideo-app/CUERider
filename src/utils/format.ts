@@ -84,3 +84,8 @@ export function eventToHotkey(e: KeyboardEvent): string {
 export function videoFpsLabel(fps: number): string {
   return fps === 29 ? '29.97' : fps === 59 ? '59.94' : String(fps)
 }
+
+/** a pan position (-1 … 1) as shown: "C", "L40", "R25" */
+export function formatPan(pan: number): string {
+  return pan === 0 ? 'C' : pan < 0 ? `L${Math.round(-pan * 100)}` : `R${Math.round(pan * 100)}`
+}

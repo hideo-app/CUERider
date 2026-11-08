@@ -21,6 +21,7 @@ import { OSC_PRESETS } from '../../engine/oscControl'
 import { patchOf, resolveBus, type Crosspoints } from '../../types'
 
 import { cueChannels, cueMatrix, resizeMatrix } from '../../model/matrix'
+import { channelLabels, outputLabels } from '../../utils/cueMatrix'
 
 /** a ready-made OSC command into the Network cue (its address and arguments) */
 function applyOscPreset(c: Cue, index: string) {
@@ -77,11 +78,8 @@ const fadeTarget = computed<{ fileChannels: number; matrix: Crosspoints; outLeve
 const targetOutputs = computed(() => fadeTarget.value?.outputs ?? 2)
 const fxFade = ref<InstanceType<typeof FadeFxEditor> | null>(null)
 const geoFade = ref<InstanceType<typeof FadeGeometryEditor> | null>(null)
-const fadeRows = computed(() => {
-  const n = fadeTarget.value ? cueChannels(fadeTarget.value) : 2
-  return n === 1 ? [t('matrix.mono')] : n === 2 ? ['L', 'R'] : Array.from({ length: n }, (_, i) => String(i + 1))
-})
-const fadeCols = computed(() => Array.from({ length: targetOutputs.value }, (_, i) => String(i + 1)))
+const fadeRows = computed(() => channelLabels(fadeTarget.value ? cueChannels(fadeTarget.value) : 2))
+const fadeCols = computed(() => outputLabels(targetOutputs.value))
 /** what the fade goes to: its own crosspoints, or the target's until it has some */
 const fadeMatrix = computed<Crosspoints>(() => {
   if (props.cue.type !== 'fade' || !fadeTarget.value) return []

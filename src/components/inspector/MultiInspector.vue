@@ -4,7 +4,8 @@ import { isWebTarget, SECOND_TRIGGERS } from '../../types'
 import { computed } from 'vue'
 import { Flag } from 'lucide-vue-next'
 import type { Cue, CueType } from '../../types'
-import { useShowStore, cueTypeLabel, CUE_COLORS, colorName } from '../../stores/show'
+import { useShowStore, cueTypeLabel } from '../../stores/show'
+import ColorSwatches from './ColorSwatches.vue'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
 import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
@@ -116,17 +117,7 @@ function pickTarget(e: Event) {
 
     <div class="insp-grid">
       <label>{{ t('insp.color') }}</label>
-      <div class="colors">
-        <button
-          v-for="col in CUE_COLORS"
-          :key="col"
-          class="swatch"
-          :class="{ on: f.color.value === col }"
-          :style="{ background: col || 'var(--bg)' }"
-          :title="colorName(col)"
-          @click="f.color.set(col)"
-         :aria-label="colorName(col)" :aria-pressed="f.color.value === col"></button>
-      </div>
+      <ColorSwatches :model-value="f.color.value" @update:model-value="f.color.set" />
 
       <label>{{ t('insp.preWait') }}</label>
       <TimeInput :model-value="f.preWait.value ?? 0" :mixed="f.preWait.mixed" @update:model-value="f.preWait.set" />
@@ -225,21 +216,6 @@ function pickTarget(e: Event) {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-.colors {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.swatch {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 4px;
-}
-.swatch.on {
-  outline: 2px solid #fff;
-  outline-offset: 1px;
 }
 .n {
   width: 90px;
