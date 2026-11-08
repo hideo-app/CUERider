@@ -900,10 +900,9 @@ struct VoiceEntry {
 }
 
 impl VoiceEntry {
-  /// a new source from file time `at` (seek, replan), replacing the one heard and any
-  /// devamp waiting
-  fn reopen(&mut self, at: f64, rate: u32) -> Box<Source> {
-    let src = Box::new(Source::open(&self.path, &self.spec, Start::At(at), rate, self.current.channels()));
+  /// a new source from `start` (seek, replan), replacing the one heard and any devamp waiting
+  fn reopen(&mut self, start: Start, rate: u32) -> Box<Source> {
+    let src = Box::new(Source::open(&self.path, &self.spec, start, rate, self.current.channels()));
     self.current = src.shared.clone();
     self.pending = None;
     src
@@ -1749,7 +1748,7 @@ impl AudioEngine {
         if end > 0.0 {
           file_time = file_time.min(end - 0.05).max(v.spec.start_at);
         }
-        let source = v.reopen(file_time, slot.rate());
+        let source = v.reopen(Start::At(file_time), slot.rate());
         let elapsed = (file_time - v.spec.start_at) / v.speed;
         Cmd::Replace { id, source, elapsed, file_base: elapsed * v.speed }
       }
@@ -1760,15 +1759,23 @@ impl AudioEngine {
         }
         let rate = slot.rate();
         let at = v.current.position(rate);
-        let old = v.spec.build(v.current.duration());
+        // the plan as it stands in the pass heard, with a devamp taken (one still waiting for
+        // its frame too): the new plan keeps it
+        let mark = v.current.current_mark();
         v.spec = spec;
         // nothing heard yet: the voice plays its first pass under the old plan, then ends as planned
-        let Some((index, time)) = at else { return Ok(()) };
-        let mut plan = v.spec.build(v.current.duration());
+        let (Some((index, time)), Some(mark)) = (at, mark) else { return Ok(()) };
+        let mut old = mark.plan_after;
+        if let Some((_, whole)) = &v.pending {
+          old.devamp(*whole);
+        }
+        let d = v.current.duration();
+        let mut plan = v.spec.build(if d > 0.0 { d } else { f64::MAX / 4.0 });
         let time = plan.resume_point(&old, index, time);
         // the new source starts this far into its pass (its lead)
         let lead = plan.restart_at(time).map_or(0.0, |p| (time - p.start).max(0.0));
-        let source = v.reopen(time, rate);
+        plan.carry_devamp(&old);
+        let source = v.reopen(Start::Resume(plan, time), rate);
         // the play time goes on from where it is (it does not jump back with the file position)
         Cmd::Replace { id, source, elapsed: v.shared.elapsed(), file_base: lead }
       }

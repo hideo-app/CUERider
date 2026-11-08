@@ -34,6 +34,9 @@ pub enum Start {
   At(f64),
   /// carry on with a plan already under way (devamp): its next pass comes first
   Continue(SegmentPlan),
+  /// file position `at` in a plan already restarted there (`restart_at`): a replan, which
+  /// keeps the state it was given (a devamp)
+  Resume(SegmentPlan, f64),
 }
 
 /// one pass of the plan in the output stream of a source
@@ -448,6 +451,10 @@ fn decode(path: &str, spec: &PlanSpec, start: Start, rate: u32, mut tx: rtrb::Pr
     Start::Continue(mut plan) => {
       let first = plan.next();
       (plan, first, None)
+    }
+    Start::Resume(plan, t) => {
+      let first = plan.pass();
+      (plan, first, Some(t))
     }
   };
   if let (Some(p), Some(f)) = (first, from) {

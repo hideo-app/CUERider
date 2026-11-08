@@ -194,7 +194,11 @@ export class BufferVoice implements Handle {
 
   devamp(mode: 'slice' | 'cue', onSliceEnd?: () => void) {
     const cur = this.cancelFuture()
+    // paused: the plan goes on from the pass it was paused in
+    if (this._paused && this.resumeAt) this.plan = this.resumeAt.planAfter
     this.plan.devamp(mode)
+    // the pass playing keeps it (pause, replan restore from there)
+    if (cur) cur.planAfter = this.plan.clone()
     this.devampCb = onSliceEnd ?? null
     this.devampAt = cur ? cur.endWhen : this.ctx.currentTime
     this.fillAhead()
@@ -294,15 +298,22 @@ export class BufferVoice implements Handle {
     if (this.finished || !this.buffer) return
     const now = this.ctx.currentTime
     const cur = this.queue.find((s) => now >= s.when && now < s.endWhen) ?? this.queue[0]
-    const at = this._paused ? this.resumeAt : cur ? { pass: cur.pass, filePos: Math.min(cur.pass.end, cur.from + Math.max(0, now - cur.when) * this.rate) } : null
+    const at = this._paused
+      ? this.resumeAt
+      : cur
+        ? { pass: cur.pass, planAfter: cur.planAfter, filePos: Math.min(cur.pass.end, cur.from + Math.max(0, now - cur.when) * this.rate) }
+        : null
     if (!at) return
     const elapsed = this.elapsed
-    const old = this.plan
+    // the plan as it stands in the pass heard (with a devamp taken)
+    const old = at.planAfter
     Object.assign(this.opts, planOf(p))
     this.plan = new SegmentPlan(buildSegments(this.opts.startAt, this.fileEnd, this.opts.slices ?? [], this.opts.firstSlicePlayCount ?? 1), this.opts.playCount)
     const time = this.plan.resumePoint(old, at.pass.index, at.filePos)
     const pass = this.plan.restartAt(time)
     if (!pass) return this.finish()
+    // a devamp taken holds under the new plan
+    this.plan.carryDevamp(old)
     // the play time before this pass, so that `elapsed` goes on from where it is
     const before = elapsed * this.rate - (time - pass.start)
     if (this._paused) {
@@ -312,6 +323,8 @@ export class BufferVoice implements Handle {
     this.stopAllNodes()
     this.endWhen = 0
     this.schedule(pass, time, now + 0.02, before)
+    // a devamp waiting for its slice end: the end of this pass
+    if (this.devampCb) this.devampAt = this.queue[0].endWhen
     if (this.endFading && !this.manualFade) {
       // the end may have moved: the end fade is armed again from the new one
       this.endFading = false

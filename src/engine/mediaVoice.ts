@@ -258,6 +258,9 @@ export class MediaVoice implements Handle {
     this.buildPlan()
     const time = this.plan.resumePoint(old, index, this.el.currentTime)
     this.plan.restartAt(time)
+    // a devamp taken holds under the new plan; one waiting for its slice end waits for this pass's
+    this.plan.carryDevamp(old)
+    if (this.devampCb) this.devampIndex = this.plan.pass?.index ?? -1
     if (Math.abs(time - this.el.currentTime) > 0.01) this.el.currentTime = time
     // as the native engine: the end may have moved, the end fade is armed again from the new one
     this.leaveEndFade()
