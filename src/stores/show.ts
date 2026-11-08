@@ -655,23 +655,21 @@ export const useShowStore = defineStore('show', () => {
     fixPlayhead(activeList.value)
   }
 
-  function cloneCue(c: Cue): Cue {
-    const copy = JSON.parse(JSON.stringify(c)) as Cue
-    tree.walk([copy], (x) => {
-      x.id = uid()
-      x.number = ''
-      x.triggers.hotkey = ''
-    })
-    return copy
-  }
-
   function duplicateSelected() {
     if (!canEdit.value) return
     const locs = selectedIds.value.map((id) => tree.locate(cues.value, id)).filter((l): l is tree.Located => !!l)
     if (!locs.length) return
+    locs.sort((a, b) => b.index - a.index)
+    // copied together, as Paste does: new ids, targets between the duplicated cues follow the
+    // copies (a Fade in a duplicated group fades the copy, not the original), numbers and
+    // hotkeys left empty (numbered below)
+    const fresh = preparePaste(
+      locs.map((l) => l.cue),
+      { cueExists: () => true, numberTaken: () => true, hotkeyTaken: () => true },
+    )
     const copies: Cue[] = []
-    for (const l of locs.sort((a, b) => b.index - a.index)) {
-      const copy = cloneCue(l.cue)
+    for (const [k, l] of locs.entries()) {
+      const copy = fresh[k]
       if (isCart.value) {
         copy.cartPos = firstFreeCell(activeList.value)
         cues.value.push(copy)
@@ -948,7 +946,13 @@ export const useShowStore = defineStore('show', () => {
   setInterval(refreshMissingFiles, 30000)
 
   // ---------- undo / redo ----------
-  const history = new History(JSON.stringify(show.value))
+  /**
+   * the show's content: what undo and the "modified" mark look at. The lists' playheads are
+   * left out: a GO moves them and is not an edit (they are still saved with the show)
+   */
+  const withoutPlayhead = (key: string, v: unknown) => (key === 'playheadId' ? undefined : v)
+  const contentNow = () => JSON.stringify(show.value, withoutPlayhead)
+  const history = new History(contentNow())
   let restoring = false
   let historyTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -956,7 +960,13 @@ export const useShowStore = defineStore('show', () => {
     if (!json) return
     restoring = true
     const ids = selectedIds.value
+    // the playheads stay where the operator left them (snapshots do not carry them)
+    const heads = new Map(show.value.lists.map((l) => [l.id, l.playheadId]))
     show.value = JSON.parse(json)
+    for (const l of show.value.lists) {
+      l.playheadId = heads.get(l.id) ?? null
+      fixPlayhead(l)
+    }
     selectedIds.value = ids.filter((id) => cueById(id))
     queueMicrotask(() => (restoring = false))
   }
@@ -964,29 +974,35 @@ export const useShowStore = defineStore('show', () => {
   function undo() {
     if (!canEdit.value) return
     // read now: an edit of this very moment may not have reached the watcher yet
-    if (historyTimer) flushHistory(JSON.stringify(show.value))
+    if (historyTimer) flushHistory(contentNow())
     applySnapshot(history.undo())
   }
   function redo() {
     if (!canEdit.value) return
     applySnapshot(history.redo())
   }
-  function flushHistory(json = showJson()) {
+  function flushHistory(json = contentJson()) {
     if (historyTimer) clearTimeout(historyTimer)
     historyTimer = null
     history.record(json)
   }
 
   /**
-   * the show as compact JSON, made once per edit for the timers that need it (history, the
-   * dirty check, autosave, snapshots): a burst of edits (a fader dragged) is not serialized
-   * once per change. Only for timers: they run after the watcher has counted every edit
+   * the show as compact JSON, made once per edit for the timers that need it: a burst of
+   * edits (a fader dragged) is not serialized once per change. `showJson`: all of it
+   * (autosave, snapshots); `contentJson`: without the playheads (history, the dirty check).
+   * Only for timers: they run after the watcher has counted every edit
    */
   let edits = 0
   let jsonCache: { at: number; json: string } | null = null
+  let contentCache: { at: number; json: string } | null = null
   function showJson(): string {
     if (jsonCache?.at !== edits) jsonCache = { at: edits, json: JSON.stringify(show.value) }
     return jsonCache.json
+  }
+  function contentJson(): string {
+    if (contentCache?.at !== edits) contentCache = { at: edits, json: contentNow() }
+    return contentCache.json
   }
 
   // ---------- file ops ----------
@@ -1038,7 +1054,7 @@ export const useShowStore = defineStore('show', () => {
     // only needed in the file: recomputed on every save
     for (const c of withRel) delete c.fileRel
     if (wasClean && !moved) {
-      history.reset(JSON.stringify(show.value))
+      history.reset(contentNow())
       markSaved()
     }
     if (moved) lastInfo.value = t('media.relocated', { n: moved })
@@ -1168,17 +1184,18 @@ export const useShowStore = defineStore('show', () => {
     for (const l of data.lists) fixPlayhead(l)
     selectedIds.value = activeList.value.playheadId ? [activeList.value.playheadId] : []
     resetRuntimeOverrides()
-    history.reset(JSON.stringify(show.value))
+    history.reset(contentNow())
     markSaved()
     // written by a newer CueRider: what it added is not read here
     if (savedWith && compareVersions(savedWith, APP_VERSION) > 0) lastInfo.value = t('show.newerVersion', { saved: savedWith, app: APP_VERSION })
   }
 
   function markSaved() {
-    savedJson = JSON.stringify(show.value)
+    // compared without the playheads: a GO does not make the show "modified"
+    savedJson = contentNow()
     dirty.value = false
     // already safe on disk: no backup copy until it changes
-    lastSnapshot = savedJson
+    lastSnapshot = JSON.stringify(show.value)
   }
 
   /**
@@ -1204,7 +1221,7 @@ export const useShowStore = defineStore('show', () => {
     filePath.value = null
     selectedIds.value = []
     resetRuntimeOverrides()
-    history.reset(JSON.stringify(show.value))
+    history.reset(contentNow())
     markSaved()
   }
 
@@ -1292,7 +1309,7 @@ export const useShowStore = defineStore('show', () => {
   /** an already modified show edited again: back to what is saved? (once the edits settle) */
   function checkDirty() {
     dirtyTimer = null
-    if (savedJson !== null && dirty.value) dirty.value = showJson() !== savedJson
+    if (savedJson !== null && dirty.value) dirty.value = contentJson() !== savedJson
   }
   watch(
     show,
@@ -1300,7 +1317,7 @@ export const useShowStore = defineStore('show', () => {
       edits++
       if (savedJson === null) dirty.value = true
       // saved → modified shows at once (the cost of one serialization, once)
-      else if (!dirty.value) dirty.value = JSON.stringify(show.value) !== savedJson
+      else if (!dirty.value) dirty.value = contentNow() !== savedJson
       else {
         if (dirtyTimer) clearTimeout(dirtyTimer)
         dirtyTimer = setTimeout(checkDirty, 300)

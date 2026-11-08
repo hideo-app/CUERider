@@ -118,15 +118,6 @@ export function routeDb(p: Pick<AudioPatch, 'routes'>, out: number, ch: number):
   return p.routes.find((r) => r.out === out && r.ch === ch)?.db ?? null
 }
 
-/** sets / clears a crosspoint of a patch */
-export function setRoute(p: Pick<AudioPatch, 'routes'>, out: number, ch: number, db: number | null) {
-  const i = p.routes.findIndex((r) => r.out === out && r.ch === ch)
-  if (db == null || db <= MATRIX_FLOOR) {
-    if (i >= 0) p.routes.splice(i, 1)
-  } else if (i >= 0) p.routes[i].db = db
-  else p.routes.push({ out, ch, db })
-}
-
 /** a new number of outputs: crosspoints of outputs that are gone go too */
 export function setOutputs(p: Pick<AudioPatch, 'routes' | 'outputs'>, n: number) {
   p.outputs = clampCount(n)

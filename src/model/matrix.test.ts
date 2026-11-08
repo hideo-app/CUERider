@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cueGains, cueMatrix, defaultMatrix, fadeGains, matrixGains, resizeMatrix, routeDb, setOutputs, setRoute, straightRoutes } from './matrix'
+import { cueGains, cueMatrix, defaultMatrix, fadeGains, matrixGains, resizeMatrix, routeDb, setOutputs, straightRoutes } from './matrix'
 import { webGains } from '../engine/voiceChain'
 
 const cue = (over: Partial<{ fileChannels: number; matrix: (number | null)[][]; outLevels: number[] }> = {}) => ({ fileChannels: 2, matrix: [], outLevels: [], ...over })
@@ -58,16 +58,15 @@ describe('crosspoint matrix', () => {
 })
 
 describe('patch routing', () => {
-  it('edits crosspoints and drops those of removed outputs', () => {
-    const p = { outputs: 4, routes: straightRoutes(4, 2) }
+  it('reads crosspoints and drops those of removed outputs', () => {
+    const p = { outputs: 4, routes: [...straightRoutes(4, 2), { out: 0, ch: 7, db: -3 }] }
     expect(routeDb(p, 3, 5)).toBe(0)
-    setRoute(p, 0, 7, -3)
-    setRoute(p, 1, 3, null)
     expect(routeDb(p, 0, 7)).toBe(-3)
-    expect(routeDb(p, 1, 3)).toBeNull()
+    expect(routeDb(p, 1, 9)).toBeNull()
     setOutputs(p, 2)
     expect(p.routes).toEqual([
       { out: 0, ch: 2, db: 0 },
+      { out: 1, ch: 3, db: 0 },
       { out: 0, ch: 7, db: -3 },
     ])
   })

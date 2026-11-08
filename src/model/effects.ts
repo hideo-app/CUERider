@@ -84,11 +84,6 @@ export function newFxSlot(kind: FxKind, clap?: ClapRef): FxSlot {
   return s
 }
 
-/** a copy with new ids (pasting effects) */
-export function cloneEffects(list: FxSlot[] | undefined): FxSlot[] {
-  return (list ?? []).map((s) => ({ ...JSON.parse(JSON.stringify(s)), id: uid() }))
-}
-
 /** a chain as stored in a show, cleaned (unknown kinds, bad values out) */
 export function fixEffects(raw: unknown): FxSlot[] | undefined {
   if (!Array.isArray(raw)) return undefined

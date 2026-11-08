@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cloneEffects, eqResponse, fixEffects, fxValue, newFxSlot } from './effects'
+import { eqResponse, fixEffects, fxValue, newFxSlot } from './effects'
 import { migrateShow } from './migrate'
 import { pasteProperties } from './clipboard'
 import { createCue } from './factory'
@@ -41,9 +41,6 @@ describe('effects', () => {
       { id: 'd', kind: 'clap', bypass: false, params: {}, clap: { path: 'C:/x.clap', pluginId: 'org.x', name: 'X', state: 'AAA=' } },
     ])
     expect(fixEffects('x')).toBeUndefined()
-    const copy = cloneEffects(fx)
-    expect(copy[0].id).not.toBe('a')
-    expect(copy[1].clap?.state).toBe('AAA=')
   })
 
   it('keeps effects of cues, buses and inputs through a migration', () => {
