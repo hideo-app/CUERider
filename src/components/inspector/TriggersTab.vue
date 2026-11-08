@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Cue, SecondTrigger } from '../../types'
+import { SECOND_TRIGGERS, type Cue } from '../../types'
 import { Piano } from 'lucide-vue-next'
 import { describeNet, learnedTrigger, netState } from '../../engine/netTrigger'
 import { t, type MessageKey } from '../../i18n'
@@ -43,7 +43,6 @@ const next = computed(() => {
   return d ? d.toLocaleString(intlLocale.value, { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''
 })
 
-const SECOND: SecondTrigger[] = ['nothing', 'panic', 'stop', 'hardStop', 'hardStopRestart', 'devamp', 'newInstance']
 const DAYS = [1, 2, 3, 4, 5, 6, 0]
 
 function toggleDay(days: number[], d: number) {
@@ -62,7 +61,7 @@ function toggleDay(days: number[], d: number) {
       <label class="check"><input type="checkbox" v-model="cue.triggers.onRelease" /> {{ t('trig.onRelease') }}</label>
       <label>{{ t('trig.second') }}</label>
       <select v-model="cue.triggers.secondTrigger">
-        <option v-for="s in SECOND" :key="s" :value="s">{{ t(`trig.second.${s}` as MessageKey) }}</option>
+        <option v-for="s in SECOND_TRIGGERS" :key="s" :value="s">{{ t(`trig.second.${s}` as MessageKey) }}</option>
       </select>
     </div>
     <p class="muted small">{{ t('trig.secondHint') }}</p>

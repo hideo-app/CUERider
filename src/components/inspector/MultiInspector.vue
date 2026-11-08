@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { isWebTarget } from '../../types'
+import { isWebTarget, SECOND_TRIGGERS } from '../../types'
 // Inspector for several selected cues: the properties they share, "—" where the values differ.
 import { computed } from 'vue'
 import { Flag } from 'lucide-vue-next'
-import type { Cue, CueType, SecondTrigger } from '../../types'
+import type { Cue, CueType } from '../../types'
 import { useShowStore, cueTypeLabel, CUE_COLORS, colorName } from '../../stores/show'
 import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
 import { t, type MessageKey } from '../../i18n'
@@ -86,7 +86,6 @@ const total = computed(() => cues.value.length)
 /** "(3/5)" when only some of the selected cues have the property */
 const part = (x: { count: number }) => (x.count < total.value ? ` (${x.count}/${total.value})` : '')
 
-const SECOND: SecondTrigger[] = ['nothing', 'panic', 'stop', 'hardStop', 'hardStopRestart', 'devamp', 'newInstance']
 
 function num(x: Field<number>, e: Event, min = -Infinity, max = Infinity) {
   const raw = (e.target as HTMLInputElement).value
@@ -154,7 +153,7 @@ function pickTarget(e: Event) {
       <label>{{ t('trig.second') }}</label>
       <select :value="f.secondTrigger.value ?? ''" @change="pick(f.secondTrigger, $event)">
         <option v-if="f.secondTrigger.mixed" value="" disabled>—</option>
-        <option v-for="s in SECOND" :key="s" :value="s">{{ t(`trig.second.${s}` as MessageKey) }}</option>
+        <option v-for="s in SECOND_TRIGGERS" :key="s" :value="s">{{ t(`trig.second.${s}` as MessageKey) }}</option>
       </select>
     </div>
 

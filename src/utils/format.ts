@@ -1,7 +1,8 @@
 export const SILENCE_DB = -60
 
-export function dbToGain(db: number): number {
-  if (db <= SILENCE_DB) return 0
+/** dB as a linear gain: 0 at silence (-60 dB and below), and for a missing or broken value */
+export function dbToGain(db: number | null | undefined): number {
+  if (db == null || !Number.isFinite(db) || db <= SILENCE_DB) return 0
   return Math.pow(10, db / 20)
 }
 
@@ -77,4 +78,9 @@ export function eventToHotkey(e: KeyboardEvent): string {
   else if (key.startsWith('Digit')) key = key.slice(5)
   if (['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(key)) return ''
   return [...mods, key].join('+')
+}
+
+/** a video output's frame rate as shown: 29 and 59 stand for the NTSC 29.97 / 59.94 */
+export function videoFpsLabel(fps: number): string {
+  return fps === 29 ? '29.97' : fps === 59 ? '59.94' : String(fps)
 }

@@ -7,8 +7,9 @@ import { uid } from '../utils/format'
 import { asrunAppend, isTauri, mediaUrl, tauriInvoke } from '../platform'
 import { dayKey, localIso, type AsRunRecord } from '../model/asrun'
 import { audioEngine, keepPreloaded, listOutputDevices, preloadAudio, type AudioBus, type EngineBusId } from '../engine/audioEngine'
-import { InputVoice, isLocalPath, nativeAudio, NativeVoice, planOf,
+import { InputVoice, nativeAudio, NativeVoice, planOf,
  type LiveVoice, type NativeConfig, type PrepareItem } from '../engine/nativeAudio'
+import { keepsPitchAtRate, playsNative } from '../model/engineChoice'
 import { elapsedNow, parentsFirst, readLiveState, restartOffset, writeLiveState, type LiveKind, type SavedInstance } from '../engine/liveState'
 import { videoBridge, VideoProxy, type VideoAudio } from '../engine/videoBridge'
 import { TimerHandle, type FadeSpec, type Handle } from '../engine/handle'
@@ -159,7 +160,7 @@ export const useTransportStore = defineStore('transport', () => {
   /** loops / slices on a file that fits in memory → sample-accurate engine */
   function wantsBuffer(cue: MediaCue): boolean {
     const loops = cue.playCount !== 1 || cue.slices.length > 0
-    return loops && cue.fileDuration > 0 && cue.fileDuration <= BUFFER_MAX_SECONDS && !(cue.preservePitch && cue.rate !== 1)
+    return loops && cue.fileDuration > 0 && cue.fileDuration <= BUFFER_MAX_SECONDS && !keepsPitchAtRate(cue)
   }
 
   /**
@@ -167,23 +168,15 @@ export const useTransportStore = defineStore('transport', () => {
    * A rate change that keeps the pitch needs the media element (Web Audio engine).
    */
   function wantsNative(cue: MediaCue): boolean {
-    return (
-      cue.type === 'audio' &&
-      nativeAudio().available &&
-      isLocalPath(cue.file) &&
-      !(cue.preservePitch && (cue.rate || 1) !== 1)
-    )
+    return cue.type === 'audio' && playsNative(cue, nativeAudio().available)
   }
 
-  /** video files whose sound the native engine decodes (MP4 / QuickTime with AAC, ALAC, MP3…) */
-  const NATIVE_VIDEO = /\.(mp4|m4v|mov)$/i
   /**
    * the sound of a video played here on a bus: through the native engine when it can read
    * the file, else Web Audio (other containers, rate changes that keep the pitch)
    */
   function videoSound(bus: EngineBusId, cue: VideoCue, opts: VoiceOptions, tag: string): Handle {
-    const native = nativeAudio().available && isLocalPath(cue.file) && NATIVE_VIDEO.test(cue.file) && !(cue.preservePitch && (cue.rate || 1) !== 1)
-    if (!native) return audioEngine().bus(bus).createVoice(opts)
+    if (!playsNative(cue, nativeAudio().available)) return audioEngine().bus(bus).createVoice(opts)
     const nv = new NativeVoice(bus, cue.file, opts, cue.fileDuration)
     nv.tag = tag
     return nv

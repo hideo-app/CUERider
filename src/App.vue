@@ -4,7 +4,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { Activity, CircleAlert, CircleCheck, Info, Logs, MonitorSpeaker, MonitorPlay, PanelRight, Pencil, Redo2, RotateCcw, ScrollText, TriangleAlert, Undo2 } from 'lucide-vue-next'
 import { useShowStore } from './stores/show'
 import { useTransportStore } from './stores/transport'
-import type { Cue, CueType } from './types'
+import { NEW_CUE_KEYS, type Cue, type CueType } from './types'
 import { eventToHotkey } from './utils/format'
 import { confirmDialog, fileToPicked, isTauri, onNativeFileDrop, pathToPicked, tauriInvoke, type PickedFile } from './platform'
 import { videoBridge } from './engine/videoBridge'
@@ -86,7 +86,7 @@ const dockCarts = computed(() => carts.value.filter((c) => c.id !== show.activeL
 const dockCart = computed(() => dockCarts.value.find((c) => c.id === dockCartId.value) ?? dockCarts.value[0] ?? null)
 
 // ---------- keyboard (QLab defaults, Ctrl instead of ⌘) ----------
-const NEW_CUE: Record<string, CueType> = { 'Ctrl+0': 'group', 'Ctrl+1': 'audio', 'Ctrl+3': 'video', 'Ctrl+5': 'text', 'Ctrl+7': 'fade', 'Ctrl+8': 'network' }
+const NEW_CUE: Record<string, CueType> = Object.fromEntries(Object.entries(NEW_CUE_KEYS).map(([type, key]) => [`Ctrl+${key}`, type as CueType]))
 
 function cueForHotkey(hk: string): Cue | undefined {
   if (!hk) return undefined

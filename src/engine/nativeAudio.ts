@@ -151,10 +151,8 @@ interface StatePayload {
   inputs?: Record<string, number>
 }
 
-/** a stored file reference the native engine can open (a path, not a URL) */
-export function isLocalPath(file: string): boolean {
-  return !!file && !/^(blob:|https?:|data:|asset:)/.test(file)
-}
+/** a stored file reference the native engine can open (a path, not a URL): model/paths */
+export { isLocalPath } from '../model/paths'
 
 class NativeAudio {
   readonly available = isTauri

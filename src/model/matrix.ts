@@ -6,14 +6,12 @@
  * Same default rules as the native engine (src-tauri/src/audio/matrix.rs).
  */
 import { MAX_OUTPUTS, type AudioPatch, type Crosspoints, type MediaCueFields, type PatchRoute } from '../types'
+import { dbToGain, SILENCE_DB } from '../utils/format'
 
 /** dB below this is treated as off (the engines' silence) */
-export const MATRIX_FLOOR = -60
+export const MATRIX_FLOOR = SILENCE_DB
 
-export function dbToGain(db: number | null | undefined): number {
-  if (db == null || !Number.isFinite(db) || db <= MATRIX_FLOOR) return 0
-  return Math.pow(10, db / 20)
-}
+export { dbToGain }
 
 const clampCount = (n: number) => Math.min(MAX_OUTPUTS, Math.max(1, Math.round(n) || 1))
 

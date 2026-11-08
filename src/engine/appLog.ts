@@ -4,6 +4,7 @@
  * empty. The newest are kept when it grows past LOG_MAX.
  */
 import { reactive } from 'vue'
+import { hms } from './wallClock'
 
 export type LogLevel = 'error' | 'info'
 
@@ -50,10 +51,7 @@ export function clearLog() {
 }
 
 /** "14:03:27" */
-export function logTime(at: number): string {
-  const d = new Date(at)
-  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
-}
+export const logTime = (at: number): string => hms(new Date(at))
 
 /** the whole log as text (to paste in a bug report): oldest first */
 export function logText(entries: LogEntry[] = appLog.entries): string {

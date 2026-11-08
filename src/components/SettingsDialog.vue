@@ -25,7 +25,7 @@ import { CART_BUS, FIXED_BUSES, isWebTarget, MAX_OUTPUTS, NDI_RATES, NDI_SIZES, 
  type BusId, type Crosspoints, type MidiTrigger, type NdiOutput } from '../types'
 import MatrixEditor from './MatrixEditor.vue'
 import { patchChannels, routeDb, setOutputs } from '../model/matrix'
-import { gainToDb, meterFraction } from '../utils/format'
+import { gainToDb, meterFraction, videoFpsLabel } from '../utils/format'
 import { TC_RATES } from '../engine/timecode'
 import { timecodeState } from '../engine/timecodeIn'
 
@@ -901,7 +901,7 @@ watch(openSections, (now, before) => {
                       <option v-for="[w, h] in NDI_SIZES" :key="w" :value="`${w}x${h}`">{{ w }}×{{ h }}</option>
                     </select>
                     <select v-model.number="(r.o as NdiOutput).fps" :aria-label="t('settings.ndiFps')">
-                      <option v-for="f in r.kind === 'ndi' ? NDI_RATES : [25, 30, 50, 60]" :key="f" :value="f">{{ f === 29 ? '29.97' : f === 59 ? '59.94' : f }} fps</option>
+                      <option v-for="f in r.kind === 'ndi' ? NDI_RATES : [25, 30, 50, 60]" :key="f" :value="f">{{ videoFpsLabel(f) }} fps</option>
                     </select>
                   </template>
                   <template v-else-if="webUrl(r.o.id)">

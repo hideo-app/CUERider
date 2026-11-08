@@ -5,6 +5,7 @@
 import type { Cue, CueList, GroupCue, MediaCue } from '../types'
 import { hasTarget, isGroupCue, isMediaCue, mediaEnd, mediaLength } from '../types'
 import { walk } from './tree'
+import { playsNative } from './engineChoice'
 
 export interface Issue {
   key:
@@ -78,9 +79,10 @@ export function validateCue(c: Cue, parent: GroupCue | null, ctx: ValidateContex
 
   if (isGroupCue(c) && !c.children.length) out.push({ key: 'warn.emptyGroup' })
   if (c.type === 'mic' && !c.input) out.push({ key: 'warn.noInput' })
-  // CLAP plugins play only in the desktop engine: an URL, or a speed that keeps the pitch,
-  // plays in the Web Audio one (its built-in effects do, its plugins pass it dry)
-  if (isMediaCue(c) && c.effects?.some((s) => s.kind === 'clap') && (/^(https?|blob):/i.test(c.file) || (c.preservePitch && (c.rate || 1) !== 1)))
+  // CLAP plugins play only in the desktop engine: an URL, a speed that keeps the pitch or the
+  // sound of a video it cannot read plays in the Web Audio one (its built-in effects do, its
+  // plugins pass it dry). Same rule as the transport (model/engineChoice)
+  if (isMediaCue(c) && c.file && c.effects?.some((s) => s.kind === 'clap') && !playsNative(c, true))
     out.push({ key: 'warn.clapWeb' })
   if (c.type === 'midi' && c.kind === 'file' && !c.file) out.push({ key: 'warn.midiNoFile' })
   else if (c.type === 'midi' && c.kind === 'file' && ctx.missingFiles.has(c.file)) out.push({ key: 'warn.fileMissing', params: { file: c.fileName } })

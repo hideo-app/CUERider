@@ -3,6 +3,7 @@
  * for quick development. In the browser, media files are session-only blob URLs.
  */
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './utils/format'
+import { basename, isLocalPath } from './model/paths'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
@@ -18,7 +19,7 @@ let convert: ((p: string) => string) | null = null
 /** Turns a stored file reference into a URL a media element can load */
 export function mediaUrl(file: string): string {
   if (!file) return ''
-  if (/^(blob:|https?:|data:|asset:)/.test(file)) return file
+  if (!isLocalPath(file)) return file
   if (isTauri && convert) return convert(file)
   return file
 }
@@ -62,7 +63,7 @@ export async function pickMediaFiles(kind: 'audio' | 'video' | 'any', multiple =
 
 /** a native file path (Tauri) as a picked file */
 export function pathToPicked(p: string): PickedFile {
-  return { file: p, name: p.split(/[\\/]/).pop() ?? p }
+  return { file: p, name: basename(p) }
 }
 
 export function fileToPicked(f: File): PickedFile {

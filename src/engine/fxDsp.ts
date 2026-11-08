@@ -25,7 +25,11 @@ export interface DspChain {
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-export function fxDspModule(): { build: (slots: DspSlot[], channels: number, rate: number) => DspChain } {
+export function fxDspModule(): {
+  build: (slots: DspSlot[], channels: number, rate: number) => DspChain
+  defs: Record<string, [string[], number[]]>
+  design: (i: number, freq: number, gainDb: number, q: number, rate: number) => number[]
+} {
   const MAXC = 16
   const dbToGain = (db: number) => (db <= -60 ? 0 : Math.pow(10, db / 20))
   const gainToDb = (g: number) => (g <= 0.001 ? -60 : 20 * Math.log10(g))
@@ -340,5 +344,7 @@ export function fxDspModule(): { build: (slots: DspSlot[], channels: number, rat
     }
   }
 
-  return { build }
+  // `defs` and `design`: for the test that keeps them equal to model/effects.ts (written twice:
+  // this function must stand alone in the worklet)
+  return { build, defs: DEFS, design }
 }

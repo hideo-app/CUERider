@@ -1,7 +1,7 @@
 // Effect chains: the built-in effects' parameters (same keys and defaults as
 // src-tauri/src/audio/fx/builtin.rs), new slots, and the EQ's response for drawing it.
 
-import type { ClapRef, FxKind, FxSlot } from '../types'
+import { FX_KINDS, type ClapRef, type FxKind, type FxSlot } from '../types'
 import { uid } from '../utils/format'
 
 export type FxUnit = 'db' | 'hz' | 'ms' | 'ratio' | 'pct' | 'q' | 'on'
@@ -92,13 +92,12 @@ export function cloneEffects(list: FxSlot[] | undefined): FxSlot[] {
 /** a chain as stored in a show, cleaned (unknown kinds, bad values out) */
 export function fixEffects(raw: unknown): FxSlot[] | undefined {
   if (!Array.isArray(raw)) return undefined
-  const kinds: FxKind[] = ['eq', 'comp', 'limiter', 'gate', 'delay', 'clap']
   const out: FxSlot[] = []
   for (const r of raw.slice(0, MAX_FX)) {
     if (!r || typeof r !== 'object') continue
     const o = r as Record<string, unknown>
     const kind = o.kind as FxKind
-    if (!kinds.includes(kind)) continue
+    if (!FX_KINDS.includes(kind)) continue
     const params: Record<string, number> = {}
     if (o.params && typeof o.params === 'object') {
       for (const [k, v] of Object.entries(o.params as Record<string, unknown>)) if (typeof v === 'number' && Number.isFinite(v)) params[k] = v
@@ -119,7 +118,7 @@ export function fixEffects(raw: unknown): FxSlot[] | undefined {
 // ---------------------------------------------------------------- EQ response
 
 /** RBJ biquad of band `i` (same as the engine), normalised */
-function coefs(i: number, freq: number, gainDb: number, q: number, rate: number) {
+export function coefs(i: number, freq: number, gainDb: number, q: number, rate: number) {
   const f = Math.min(Math.max(freq, 10), rate * 0.475)
   const w0 = (2 * Math.PI * f) / rate
   const sn = Math.sin(w0)

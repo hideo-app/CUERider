@@ -3,6 +3,7 @@
  * by Web Audio in the browser (blob/http URLs) or when Rust cannot read the format.
  */
 import { isTauri, mediaUrl, tauriInvoke } from '../platform'
+import { isLocalPath } from '../model/paths'
 
 export interface PeakData {
   peaks: Float32Array
@@ -48,7 +49,7 @@ export function getPeaks(file: string, buckets = 1200): Promise<PeakData> {
     cache.set(key, p)
     return p
   }
-  const local = isTauri && !/^(blob:|https?:|data:)/.test(file)
+  const local = isTauri && isLocalPath(file)
   p = local ? fromRust(file, buckets).catch(() => fromWebAudio(mediaUrl(file), buckets)) : fromWebAudio(mediaUrl(file), buckets)
   p.catch(() => cache.delete(key))
   cache.set(key, p)
@@ -58,7 +59,8 @@ export function getPeaks(file: string, buckets = 1200): Promise<PeakData> {
 
 /** which of these local files are missing (desktop app only) */
 export async function missingFiles(paths: string[]): Promise<Set<string>> {
-  const local = paths.filter((p) => p && !/^(blob:|https?:|data:|\/)/.test(p))
+  // "/…": the dev server's own test media (public/), not a file on disk
+  const local = paths.filter((p) => isLocalPath(p) && !p.startsWith('/'))
   if (!isTauri || !local.length) return new Set()
   const exists = await tauriInvoke<boolean[]>('files_exist', { paths: local })
   return new Set(local.filter((_, i) => !exists[i]))

@@ -9,6 +9,7 @@ import { FX_PARAMS, MAX_FX, formatFx, fxValue, newFxSlot, type FxParamDef } from
 import { fx, fxGui, fxLoadPluginPreset, fxMeters, fxRefreshInfo, fxRelease, pluginPresets, scanPlugins, visibleParams, CLAP_PARAM_IS_STEPPED, type ClapParamInfo } from '../engine/effects'
 import { nativeAudio } from '../engine/nativeAudio'
 import { t, type MessageKey } from '../i18n'
+import { fxSlotLabel } from '../utils/fxLabels'
 import EqEditor from './EqEditor.vue'
 import { applyPreset, deletePreset, presetsFor, savePreset, type PresetMap } from '../engine/fxPresets'
 import { useShowStore } from '../stores/show'
@@ -32,9 +33,7 @@ function changed() {
   emit('change')
 }
 
-function label(s: FxSlot): string {
-  return s.kind === 'clap' ? (s.clap?.name ?? 'CLAP') : t(`fx.kind.${s.kind}` as MessageKey)
-}
+const label = fxSlotLabel
 
 // ---------- adding, removing, order
 const vendors = computed(() => {

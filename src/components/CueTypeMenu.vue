@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ChevronDown, Link, Plus } from 'lucide-vue-next'
 import { webMedia } from '../engine/webMedia'
-import type { CueType } from '../types'
+import { NEW_CUE_KEYS, type CueType } from '../types'
 import { cueTypeLabel } from '../stores/show'
 import CueTypeIcon from './CueTypeIcon.vue'
 import { t, type MessageKey } from '../i18n'
@@ -25,14 +25,14 @@ function toggle() {
 }
 
 /** QLab-like grouping; Ctrl+N shortcuts in the same order as QLab where they exist */
-const SECTIONS: { title: MessageKey; items: { type: CueType; key?: string }[] }[] = [
-  { title: 'menu.media', items: [{ type: 'audio', key: '1' }, { type: 'video', key: '3' }, { type: 'text', key: '5' }, { type: 'mic' }] },
-  { title: 'menu.structure', items: [{ type: 'group', key: '0' }, { type: 'wait' }, { type: 'memo' }] },
+const SECTIONS: { title: MessageKey; items: { type: CueType }[] }[] = [
+  { title: 'menu.media', items: [{ type: 'audio' }, { type: 'video' }, { type: 'text' }, { type: 'mic' }] },
+  { title: 'menu.structure', items: [{ type: 'group' }, { type: 'wait' }, { type: 'memo' }] },
   {
     title: 'menu.control',
-    items: [{ type: 'fade', key: '7' }, { type: 'start' }, { type: 'stop' }, { type: 'pause' }, { type: 'load' }, { type: 'reset' }, { type: 'devamp' }, { type: 'goto' }, { type: 'target' }, { type: 'arm' }, { type: 'disarm' }],
+    items: [{ type: 'fade' }, { type: 'start' }, { type: 'stop' }, { type: 'pause' }, { type: 'load' }, { type: 'reset' }, { type: 'devamp' }, { type: 'goto' }, { type: 'target' }, { type: 'arm' }, { type: 'disarm' }],
   },
-  { title: 'menu.network', items: [{ type: 'network', key: '8' }, { type: 'midi' }, { type: 'timecode' }] },
+  { title: 'menu.network', items: [{ type: 'network' }, { type: 'midi' }, { type: 'timecode' }] },
 ]
 
 function pick(type: CueType) {
@@ -83,7 +83,7 @@ onBeforeUnmount(() => {
         <button v-for="it in sec.items" :key="it.type" class="item" role="menuitem" @click="pick(it.type)">
           <span class="ico"><CueTypeIcon :type="it.type" /></span>
           <span class="lbl">{{ cueTypeLabel(it.type) }}</span>
-          <kbd v-if="it.key">Ctrl+{{ it.key }}</kbd>
+          <kbd v-if="NEW_CUE_KEYS[it.type]">Ctrl+{{ NEW_CUE_KEYS[it.type] }}</kbd>
         </button>
         <button v-if="sec.title === 'menu.media'" class="item" role="menuitem" :title="t('web.fromLinkHint')" @click="fromLink">
           <span class="ico"><Link :size="13" /></span>

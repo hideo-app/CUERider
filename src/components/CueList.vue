@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ClipboardPaste, Copy, CopyPlus, ListOrdered, Scissors, Square, SquareCheckBig, Trash2, Ungroup } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
-import type { BusId, Cue } from '../types'
+import { NEW_CUE_KEYS, type BusId, type Cue } from '../types'
 import { t } from '../i18n'
 import CueTypeMenu from './CueTypeMenu.vue'
 import CueRow from './CueRow.vue'
@@ -118,10 +118,10 @@ watch(
           <ListVideoSelect :list="show.activeList" />
         </label>
         <span class="sep"></span>
-        <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ' (Ctrl+1)'"><CueTypeIcon type="audio" /> <span class="lbl">{{ cueTypeLabel('audio') }}</span></button>
-        <button @click="show.newCueOfType('video')" :title="t('list.addVideo') + ' (Ctrl+3)'"><CueTypeIcon type="video" /> <span class="lbl">{{ cueTypeLabel('video') }}</span></button>
-        <button @click="show.newCueOfType('group')" :title="t('list.addGroup') + ' (Ctrl+0)'"><CueTypeIcon type="group" /> <span class="lbl">{{ cueTypeLabel('group') }}</span></button>
-        <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ' (Ctrl+7)'"><CueTypeIcon type="fade" /> <span class="lbl">{{ cueTypeLabel('fade') }}</span></button>
+        <button @click="show.newCueOfType('audio')" :title="t('list.addAudio') + ` (Ctrl+${NEW_CUE_KEYS.audio})`"><CueTypeIcon type="audio" /> <span class="lbl">{{ cueTypeLabel('audio') }}</span></button>
+        <button @click="show.newCueOfType('video')" :title="t('list.addVideo') + ` (Ctrl+${NEW_CUE_KEYS.video})`"><CueTypeIcon type="video" /> <span class="lbl">{{ cueTypeLabel('video') }}</span></button>
+        <button @click="show.newCueOfType('group')" :title="t('list.addGroup') + ` (Ctrl+${NEW_CUE_KEYS.group})`"><CueTypeIcon type="group" /> <span class="lbl">{{ cueTypeLabel('group') }}</span></button>
+        <button @click="show.newCueOfType('fade')" :title="t('list.addFade') + ` (Ctrl+${NEW_CUE_KEYS.fade})`"><CueTypeIcon type="fade" /> <span class="lbl">{{ cueTypeLabel('fade') }}</span></button>
         <CueTypeMenu @pick="show.newCueOfType" />
         <span class="sep"></span>
         <button class="icon" :disabled="!show.selectedIds.length" @click="copyToClipboard(true)" :title="t('clip.cut') + ' (Ctrl+X)'" :aria-label="t('clip.cut') + ' (Ctrl+X)'"><Scissors :size="15" /></button>

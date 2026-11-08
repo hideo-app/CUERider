@@ -13,6 +13,7 @@ import type { BusId, TextStyle, VideoFit, VideoTarget } from '../types'
 import { dbToGain, eventToHotkey } from '../utils/format'
 import { t } from '../i18n'
 import { ensurePlatformReady, mediaUrl } from '../platform'
+import { isLocalPath } from '../model/paths'
 import './output.css'
 import { startBusAudio } from './busAudio'
 import { fadeGeometry, geometryOf, type Geometry } from '../model/geometry'
@@ -217,7 +218,7 @@ function applyBuses(b: BusOutputs) {
 
 function resolveUrl(file: string): string {
   if (target === 'window') return mediaUrl(file)
-  if (/^(blob:|https?:|data:)/.test(file)) return file
+  if (!isLocalPath(file)) return file
   return `http://127.0.0.1:${wsPort}/media?path=${encodeURIComponent(file)}`
 }
 

@@ -266,11 +266,16 @@ export const CUE_TYPES = [
 
 export type CueType = (typeof CUE_TYPES)[number]
 
+/** Ctrl+N makes a cue of these types (the same numbers as QLab where it has them) */
+export const NEW_CUE_KEYS: Partial<Record<CueType, string>> = { group: '0', audio: '1', video: '3', text: '5', fade: '7', network: '8' }
+
 /** none = stop here · auto-continue = fire next after post-wait · auto-follow = fire next when this one ends */
 export type ContinueMode = 'none' | 'auto-continue' | 'auto-follow'
 
 /** what a trigger does while the cue is already running (QLab "second trigger") */
 export type SecondTrigger = 'nothing' | 'panic' | 'stop' | 'hardStop' | 'hardStopRestart' | 'devamp' | 'newInstance'
+/** the second-trigger choices, in the order the inspector lists them */
+export const SECOND_TRIGGERS: readonly SecondTrigger[] = ['nothing', 'panic', 'stop', 'hardStop', 'hardStopRestart', 'devamp', 'newInstance']
 
 export type MidiKind = 'noteOn' | 'noteOff' | 'cc' | 'pc'
 export type CompareOp = 'any' | 'eq' | 'gt' | 'lt'

@@ -4,7 +4,8 @@
 import { computed, ref } from 'vue'
 import type { FxSlot } from '../types'
 import { EQ_BANDS, eqResponse, formatFx, fxValue, type EqBand } from '../model/effects'
-import { t, type MessageKey } from '../i18n'
+import { t } from '../i18n'
+import { eqBandLabel } from '../utils/fxLabels'
 
 const props = defineProps<{ slot: FxSlot }>()
 const emit = defineEmits<{ change: [] }>()
@@ -36,10 +37,7 @@ function set(key: string, value: number) {
   emit('change')
 }
 
-function bandLabel(b: EqBand): string {
-  if (b.startsWith('p')) return t('fx.band.peak', { n: Number(b.slice(1)) })
-  return t(`fx.band.${b}` as MessageKey)
-}
+const bandLabel = (b: EqBand) => eqBandLabel(b)
 
 // ---------- dragging a band's handle
 const svg = ref<SVGSVGElement | null>(null)

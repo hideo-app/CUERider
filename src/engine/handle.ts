@@ -1,5 +1,5 @@
 import type { GeoFade } from '../model/geometry'
-import type { FxSlot } from '../types'
+import type { FadeCurve, FxSlot } from '../types'
 import type { PlanSpec } from './nativeAudio'
 /** Common interface for anything that "runs" after a cue is fired */
 export interface Handle {
@@ -33,7 +33,8 @@ export interface Handle {
   onEnded?: () => void
 }
 
-export type FadeCurveKind = 'scurve' | 'linear' | 'parametric'
+/** the fade curves of a cue (types.ts) */
+export type FadeCurveKind = FadeCurve
 
 export interface FadeSpec {
   duration: number

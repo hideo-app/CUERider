@@ -10,6 +10,7 @@ import { FX_PARAMS, formatFx, fxValue, paramDef, type FxParamDef } from '../../m
 import { fx, fxRefreshInfo, visibleParams } from '../../engine/effects'
 import { useShowStore } from '../../stores/show'
 import { t, type MessageKey } from '../../i18n'
+import { eqBandLabel, fxSlotLabel } from '../../utils/fxLabels'
 
 const props = defineProps<{ cue: FadeCue; target: Cue | null }>()
 const show = useShowStore()
@@ -39,7 +40,7 @@ const chainOf = (tg: FxFadeTarget) => chains.value.find((c) => c.owner === (tg.o
 const slotOf = (tg: FxFadeTarget) => chainOf(tg)?.list.find((x) => x.id === tg.slot)
 
 function slotLabel(s: FxSlot, i: number): string {
-  return `${i + 1}. ${s.kind === 'clap' ? (s.clap?.name ?? 'CLAP') : t(`fx.kind.${s.kind}` as MessageKey)}`
+  return `${i + 1}. ${fxSlotLabel(s)}`
 }
 
 /** the parameters a slot offers: built-in definitions, or what the plugin said it has */
@@ -61,7 +62,7 @@ function choices(tg: FxFadeTarget): Choice[] {
 function paramLabel(key: string): string {
   const m = /^(hp|ls|p\d|hs|lp)(Freq|Gain|Q)$/.exec(key)
   if (!m) return t(`fx.p.${key}` as MessageKey)
-  const band = m[1].startsWith('p') ? t('fx.band.peak', { n: Number(m[1].slice(1)) }) : t(`fx.band.${m[1]}` as MessageKey)
+  const band = eqBandLabel(m[1])
   const what = m[2] === 'Freq' ? t('fx.eq.freq') : m[2] === 'Gain' ? t('fx.eq.gain') : 'Q'
   return `${band} · ${what}`
 }

@@ -1349,7 +1349,7 @@ export const useShowStore = defineStore('show', () => {
   setInterval(snapshot, SNAPSHOT_INTERVAL_MS)
 
   watch([() => show.value.name, filePath, dirty], () => {
-    const file = filePath.value ? ` — ${filePath.value.split(/[\\/]/).pop()}` : ''
+    const file = filePath.value ? ` — ${basename(filePath.value)}` : ''
     setWindowTitle(`${dirty.value ? '● ' : ''}${show.value.name}${file} · CueRider`)
   }, { immediate: true })
 

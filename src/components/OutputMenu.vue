@@ -11,6 +11,7 @@ import { AppWindow, Check, ChevronDown, Clapperboard, Copy, MonitorUp, Radio } f
 import { useShowStore } from '../stores/show'
 import { videoBridge, type ScreenInfo } from '../engine/videoBridge'
 import { t } from '../i18n'
+import { videoFpsLabel } from '../utils/format'
 
 const show = useShowStore()
 const bridge = videoBridge()
@@ -30,7 +31,7 @@ const windows = computed(() => {
 const anyOpen = computed(() => windows.value.some((w) => w.current !== null))
 const ndiOutputs = computed(() => {
   void bridge.version.value
-  return show.show.settings.ndiOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps === 29 ? '29.97' : o.fps === 59 ? '59.94' : o.fps} fps`, state: bridge.ndi[o.id] }))
+  return show.show.settings.ndiOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${videoFpsLabel(o.fps)} fps`, state: bridge.ndi[o.id] }))
 })
 const obsOutputs = computed(() =>
   show.show.settings.obsOutputs.filter((o) => o.enabled !== false).map((o) => ({ id: o.id, name: show.targetName(o.id), format: `${o.width}×${o.height} · ${o.fps} fps` })),
