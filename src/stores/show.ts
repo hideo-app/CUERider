@@ -963,17 +963,30 @@ export const useShowStore = defineStore('show', () => {
 
   function undo() {
     if (!canEdit.value) return
-    if (historyTimer) flushHistory()
+    // read now: an edit of this very moment may not have reached the watcher yet
+    if (historyTimer) flushHistory(JSON.stringify(show.value))
     applySnapshot(history.undo())
   }
   function redo() {
     if (!canEdit.value) return
     applySnapshot(history.redo())
   }
-  function flushHistory() {
+  function flushHistory(json = showJson()) {
     if (historyTimer) clearTimeout(historyTimer)
     historyTimer = null
-    history.record(JSON.stringify(show.value))
+    history.record(json)
+  }
+
+  /**
+   * the show as compact JSON, made once per edit for the timers that need it (history, the
+   * dirty check, autosave, snapshots): a burst of edits (a fader dragged) is not serialized
+   * once per change. Only for timers: they run after the watcher has counted every edit
+   */
+  let edits = 0
+  let jsonCache: { at: number; json: string } | null = null
+  function showJson(): string {
+    if (jsonCache?.at !== edits) jsonCache = { at: edits, json: JSON.stringify(show.value) }
+    return jsonCache.json
   }
 
   // ---------- file ops ----------
@@ -1275,13 +1288,26 @@ export const useShowStore = defineStore('show', () => {
   }
 
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null
+  let dirtyTimer: ReturnType<typeof setTimeout> | null = null
+  /** an already modified show edited again: back to what is saved? (once the edits settle) */
+  function checkDirty() {
+    dirtyTimer = null
+    if (savedJson !== null && dirty.value) dirty.value = showJson() !== savedJson
+  }
   watch(
     show,
     () => {
-      dirty.value = savedJson === null || JSON.stringify(show.value) !== savedJson
+      edits++
+      if (savedJson === null) dirty.value = true
+      // saved → modified shows at once (the cost of one serialization, once)
+      else if (!dirty.value) dirty.value = JSON.stringify(show.value) !== savedJson
+      else {
+        if (dirtyTimer) clearTimeout(dirtyTimer)
+        dirtyTimer = setTimeout(checkDirty, 300)
+      }
       if (!restoring) {
         if (historyTimer) clearTimeout(historyTimer)
-        historyTimer = setTimeout(flushHistory, 300)
+        historyTimer = setTimeout(() => flushHistory(), 300)
       }
       if (autosaveTimer) clearTimeout(autosaveTimer)
       autosaveTimer = setTimeout(queueAutosave, 800)
@@ -1296,7 +1322,7 @@ export const useShowStore = defineStore('show', () => {
   let autosaveFailing = false
 
   function queueAutosave() {
-    const data = JSON.stringify({ path: filePath.value, json: JSON.stringify(show.value), dirty: dirty.value })
+    const data = JSON.stringify({ path: filePath.value, json: showJson(), dirty: dirty.value })
     autosaveChain = autosaveChain.then(async () => {
       try {
         await writeAutosave(data)
@@ -1311,7 +1337,7 @@ export const useShowStore = defineStore('show', () => {
   /** compact JSON of the last snapshot: a show that did not change gets no new copy */
   let lastSnapshot = ''
   async function snapshot() {
-    const json = JSON.stringify(show.value)
+    const json = showJson()
     if (json === lastSnapshot || !show.value.lists.some((l) => l.cues.length)) return
     try {
       await writeSnapshot(show.value.name || t('show.defaultName'), JSON.stringify(show.value, null, 2))

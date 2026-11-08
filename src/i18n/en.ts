@@ -368,6 +368,7 @@ const en: Record<keyof typeof it, string> = {
   'web.checking': 'Looking for yt-dlp…',
   'web.desktopOnly': 'Importing from links only works in the desktop app.',
   'web.noYtdlp': 'yt-dlp not found',
+  'web.loginReadFailed': 'The sign-in could not be read ({error}): download stopped',
   'web.noYtdlpHint': 'Downloading from YouTube, Instagram, TikTok and other sites needs yt-dlp, installed separately (CueRider does not include it). For example, from the Command Prompt:',
   'web.noYtdlpThen': 'Then open this window again, or say where it is in',
   'web.openSettings': 'Settings → Files',

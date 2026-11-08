@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight, Copy, Plus, QrCode, RefreshCw, Star, Trash2, X } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel } from '../stores/show'
 import type { CueType } from '../types'
@@ -182,15 +182,11 @@ function inputMeter(i: AudioInput): number {
   const db = gainToDb(native.inputs.peaks[i.id] ?? 0)
   return Math.max(0, Math.min(100, ((db + 60) / 60) * 100))
 }
-// statuses (open, DAW track names) while the settings are open
-let inputTimer: ReturnType<typeof setInterval> | null = null
-if (native.available) {
-  void native.refreshInputs()
-  inputTimer = setInterval(() => void native.refreshInputs(), 1000)
-}
-onBeforeUnmount(() => {
-  if (inputTimer) clearInterval(inputTimer)
-})
+// statuses (open, DAW track names) while the Audio section is open
+const inputTimer = setInterval(() => {
+  if (native.available && openSections.value.has('audio')) void native.refreshInputs()
+}, 1000)
+onBeforeUnmount(() => clearInterval(inputTimer))
 /** what belongs to the bus itself: its device failing, the last GO-to-sound time */
 function statusOf(id: EngineBusId): string[] {
   const d = native.info.status.find((x) => x.buses.includes(id))
@@ -299,10 +295,10 @@ function removeKey(k: RemoteKey) {
   if (qrKey.value === k.id) qrKey.value = null
   removeRemoteKey(k.id)
 }
-refreshOsc()
+// OSC / remote statuses while Control is open, the devices' while Audio is
 const oscTimer = setInterval(() => {
-  refreshOsc()
-  if (nativeOn.value) native.refreshStatus().catch(() => {})
+  if (openSections.value.has('control')) refreshOsc()
+  if (nativeOn.value && openSections.value.has('audio')) native.refreshStatus().catch(() => {})
 }, 1500)
 onBeforeUnmount(() => {
   clearInterval(oscTimer)
@@ -338,10 +334,6 @@ const videoRows = computed(() => {
 
 /** NDI: '' = runtime there, else what is missing */
 const ndiRuntime = ref('')
-if (isTauri)
-  tauriInvoke<string>('video_ndi_runtime')
-    .then((e) => (ndiRuntime.value = e))
-    .catch(() => {})
 /** the CueRider OBS plugin: in the app, installed into OBS from here */
 interface PluginStatus {
   available: boolean
@@ -353,10 +345,6 @@ interface PluginStatus {
 const plugin = ref<PluginStatus | null>(null)
 const installing = ref(false)
 const pluginError = ref('')
-if (isTauri)
-  tauriInvoke<PluginStatus>('obs_plugin_status')
-    .then((p) => (plugin.value = p))
-    .catch(() => {})
 const pluginLine = computed(() => {
   const p = plugin.value
   if (!p) return ''
@@ -380,10 +368,6 @@ async function installPlugin() {
 /** the CueRider CLAP plugin for REAPER (and other CLAP hosts) */
 const daw = ref<PluginStatus | null>(null)
 const dawError = ref('')
-if (isTauri)
-  tauriInvoke<PluginStatus>('daw_plugin_status')
-    .then((p) => (daw.value = p))
-    .catch(() => {})
 const dawLine = computed(() => {
   const p = daw.value
   if (!p) return ''
@@ -421,10 +405,6 @@ function ndiLabel(id: string): string {
 
 /** the graphics card hardware decoding uses ('' = none) */
 const gpu = ref<string | null>(null)
-if (isTauri)
-  tauriInvoke<string>('video_hardware')
-    .then((name) => (gpu.value = name))
-    .catch(() => (gpu.value = ''))
 
 function identify() {
   const names: Record<string, string> = {}
@@ -465,6 +445,37 @@ function onToggle(sec: Section, e: Event) {
   if (isOpen) openSections.value = new Set([sec])
   else openSections.value.delete(sec)
 }
+
+// ---------- what a section shows from the app, asked for when it opens (not at every open
+// of the settings): statuses polled above, and the plugin / video facts once ----------
+const asked = new Set<Section>()
+function onSectionOpen(sec: Section) {
+  if (sec === 'audio') {
+    if (native.available) void native.refreshInputs()
+    if (nativeOn.value) native.refreshStatus().catch(() => {})
+  }
+  if (sec === 'control') void refreshOsc()
+  if (!isTauri || asked.has(sec)) return
+  asked.add(sec)
+  if (sec === 'audio')
+    tauriInvoke<PluginStatus>('daw_plugin_status')
+      .then((p) => (daw.value = p))
+      .catch(() => {})
+  if (sec === 'video') {
+    tauriInvoke<string>('video_ndi_runtime')
+      .then((e) => (ndiRuntime.value = e))
+      .catch(() => {})
+    tauriInvoke<PluginStatus>('obs_plugin_status')
+      .then((p) => (plugin.value = p))
+      .catch(() => {})
+    tauriInvoke<string>('video_hardware')
+      .then((name) => (gpu.value = name))
+      .catch(() => (gpu.value = ''))
+  }
+}
+watch(openSections, (now, before) => {
+  for (const sec of now) if (!before?.has(sec)) onSectionOpen(sec)
+}, { immediate: true, deep: true })
 </script>
 
 <template>
@@ -1236,7 +1247,8 @@ function onToggle(sec: Section, e: Event) {
               <p class="srow-hint">{{ t('settings.backupsHint') }}</p>
             </div>
           </section>
-          <WebMediaSettings />
+          <!-- mounted while the section is open: it checks the tools, the cache and the sign-ins -->
+          <WebMediaSettings v-if="openSections.has('files')" />
         </div>
       </details>
     </div>

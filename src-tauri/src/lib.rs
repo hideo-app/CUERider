@@ -165,6 +165,7 @@ pub fn run() {
       webmedia::webmedia_download,
       weblogin::web_login_open,
       weblogin::web_login_export,
+      weblogin::web_login_discard,
       weblogin::web_login_status,
       weblogin::web_login_clear,
       webmedia::webmedia_cancel,

@@ -367,6 +367,7 @@ export default {
   'web.checking': 'Cerco yt-dlp…',
   'web.desktopOnly': 'L\'import da link funziona solo nell\'app desktop.',
   'web.noYtdlp': 'yt-dlp non trovato',
+  'web.loginReadFailed': "Impossibile leggere l'accesso ({error}): download interrotto",
   'web.noYtdlpHint': 'Per scaricare da YouTube, Instagram, TikTok e altri siti serve yt-dlp, da installare a parte (CueRider non lo include). Per esempio, dal Prompt dei comandi:',
   'web.noYtdlpThen': 'Poi riapri questa finestra, oppure indica dove si trova in',
   'web.openSettings': 'Impostazioni → File',

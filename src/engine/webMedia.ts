@@ -222,13 +222,17 @@ export async function checkTools(): Promise<WebTools | null> {
   return webMedia.tools
 }
 
-async function cookiesArg(): Promise<string> {
+async function cookiesArg(url: string, job: string): Promise<string> {
   const c = webMedia.config
   if (c.cookies === 'app') {
-    // the sign-in window's cookies, written fresh for this download
-    const r = await tauriInvoke<{ path: string; count: number; signedIn: string[] }>('web_login_export').catch(() => null)
-    if (r) webMedia.signedIn = r.signedIn
-    return r?.count ? `file:${r.path}` : ''
+    // the sign-in window's cookies for this site, written for this download only (removed when
+    // it is done). Not read: the download stops here, it never goes on as if signed out
+    const r = await tauriInvoke<{ path: string; count: number; signedIn: string[] }>('web_login_export', { url, job }).catch((e) => {
+      throw new Error(t('web.loginReadFailed', { error: String(e) }))
+    })
+    webMedia.signedIn = r.signedIn
+    loginKnown = true
+    return r.count ? `file:${r.path}` : ''
   }
   if (c.cookies === 'file' && c.cookieFile) return `file:${c.cookieFile}`
   return ''
@@ -257,22 +261,47 @@ export const LOGIN_SITES = [
   { key: 'youtube', name: 'YouTube', url: 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F' },
 ]
 
+/**
+ * the sign-ins are read again only when they may have changed: while the sign-in window is
+ * open (reading it then is cheap), and once after it closes. With it closed a read builds a
+ * hidden browser window, so opening the settings or focusing the app does not
+ */
+let loginWindowOpen = false
+let loginKnown = false
+let closedListening = false
+async function listenLoginClosed() {
+  if (closedListening) return
+  closedListening = true
+  const { listen } = await import('@tauri-apps/api/event')
+  await listen('web-login-closed', () => {
+    loginWindowOpen = false
+    loginKnown = false
+    void refreshLogin()
+  })
+}
+
 /** opens CueRider's sign-in window on a site */
 export async function openLogin(url: string) {
+  await listenLoginClosed()
   await tauriInvoke('web_login_open', { url, title: t('web.loginTitle') })
+  loginWindowOpen = true
 }
 
 /** signs out of every site in the sign-in window */
 export async function clearLogin() {
   await tauriInvoke('web_login_clear')
   webMedia.signedIn = []
+  loginKnown = true
 }
 
 /** which sites the sign-in window is signed in to (src-tauri/src/weblogin.rs) */
 export async function refreshLogin() {
-  if (!isTauri) return
+  if (!isTauri || (loginKnown && !loginWindowOpen)) return
   const sites = await tauriInvoke<string[]>('web_login_status').catch(() => null)
-  if (sites) webMedia.signedIn = sites
+  if (sites) {
+    webMedia.signedIn = sites
+    loginKnown = true
+  }
 }
 
 // ---------- downloads: one at a time ----------
@@ -311,9 +340,13 @@ export function download(url: string, kind: WebKind, opts?: WebOptions): Promise
       if (!webMedia.tools?.ytdlp) throw new Error(t('web.noYtdlp'))
       job.state = 'running'
       const c = webMedia.config
-      return tauriInvoke<Downloaded>('webmedia_download', {
-        req: { job: job.id, url, kind, ytdlp: c.ytdlp, ffmpeg: c.ffmpeg, dir: c.dir, cookies: await cookiesArg(), maxHeight: c.maxHeight, ytdlpVersion: webMedia.tools?.ytdlpVersion ?? '', opts: opts ?? {}, tag },
-      })
+      try {
+        return await tauriInvoke<Downloaded>('webmedia_download', {
+          req: { job: job.id, url, kind, ytdlp: c.ytdlp, ffmpeg: c.ffmpeg, dir: c.dir, cookies: await cookiesArg(url, job.id), maxHeight: c.maxHeight, ytdlpVersion: webMedia.tools?.ytdlpVersion ?? '', opts: opts ?? {}, tag },
+        })
+      } finally {
+        if (c.cookies === 'app') await tauriInvoke('web_login_discard', { job: job.id }).catch(() => {})
+      }
     })
     .finally(() => {
       pending.delete(key)
