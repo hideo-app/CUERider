@@ -887,10 +887,11 @@ struct VoiceEntry {
   path: String,
   spec: PlanSpec,
   speed: f64,
-  /// the source being heard, and the one a devamp is waiting to switch to (+ "whole cue")
+  /// the source being heard, and the one waiting to take over (a devamp, a replan)
   current: Arc<SourceShared>,
-  pending: Option<(Arc<SourceShared>, bool)>,
-  seen_splices: u32,
+  pending: Option<Pending>,
+  /// source switches already followed (VoiceShared::swaps)
+  seen_swaps: u32,
   /// state already reported as ended
   gone: bool,
   /// what the UI said the voice is (its instance): a reloaded page finds its voices by it
@@ -899,13 +900,95 @@ struct VoiceEntry {
   fx: Option<Parts>,
 }
 
+/// a source waiting for its frame to take over from the one heard (Cmd::Splice)
+struct Pending {
+  source: Arc<SourceShared>,
+  /// a devamp, and whether of the whole cue; None = a replan
+  whole: Option<bool>,
+  /// how a source under the plan in force starts there, before any devamp; the frame of the
+  /// source heard it takes over at; its base (see Cmd::Splice)
+  start: Start,
+  at: u64,
+  base: Option<f64>,
+}
+
 impl VoiceEntry {
-  /// a new source from `start` (seek, replan), replacing the one heard and any devamp waiting
+  /// a new source from `start` (seek, replan), replacing the one heard and any splice waiting
   fn reopen(&mut self, start: Start, rate: u32) -> Box<Source> {
     let src = Box::new(Source::open(&self.path, &self.spec, start, rate, self.current.channels()));
     self.current = src.shared.clone();
     self.pending = None;
     src
+  }
+
+  /// the source waiting has taken over (the mixer counts the switches)
+  fn follow(&mut self) {
+    let swaps = self.shared.swaps.load(Ordering::Relaxed);
+    if swaps != self.seen_swaps {
+      self.seen_swaps = swaps;
+      if let Some(p) = self.pending.take() {
+        self.current = p.source;
+      }
+    }
+  }
+}
+
+/// seconds a replan's source has to open and fill before it takes over (else: reopened)
+const SPLICE_LEAD: f64 = 0.25;
+
+/// a replan taken without a gap: the pass heard plays on in its source up to frame `at`, where
+/// a source under the new plan, started with `start`, takes over (Cmd::Splice, `base`)
+struct Seamless {
+  start: Start,
+  at: u64,
+  base: f64,
+}
+
+/// whether a replan can go on without opening the source again from where it is (which leaves
+/// a short gap while the new one fills): only when the position does not move (`resumed` is
+/// the heard `time`) and the switch is far enough ahead. The pass heard (`mark`, of the plan
+/// `old`) plays on to its end, or to the new end of its segment if that comes first; with a
+/// later end, the new source starts where the pass ends. `fresh`: the new plan as built,
+/// `plan`: it restarted at `time` with the devamp carried; `read`: frames of the source heard
+/// read so far
+#[allow(clippy::too_many_arguments)]
+fn seamless(fresh: &plan::SegmentPlan, plan: &plan::SegmentPlan, old: &plan::SegmentPlan, mark: &source::PassMark, time: f64, resumed: f64, read: u64, rate: u32) -> Option<Seamless> {
+  if (resumed - time).abs() > 1e-6 {
+    return None;
+  }
+  // a pass to the end of the file: its last frame is not known before it is decoded
+  let to = mark.to?;
+  let old_end = mark.plan_after.pass()?.end;
+  let seg = plan.pass()?;
+  let frame_of = |t: f64| mark.from + ((t - mark.begin_time) * rate as f64).round().max(0.0) as u64;
+  let s = if (seg.end - old_end).abs() < 1e-6 {
+    // same end: the new plan from the end of the pass on
+    Seamless { start: Start::Continue(plan.clone()), at: to, base: seg.end - seg.start }
+  } else if seg.end > old_end {
+    // a later end: the rest of the segment from where the pass ends, then the new plan
+    let mut p = fresh.clone();
+    p.restart_at(old_end);
+    p.carry_devamp(old);
+    Seamless { start: Start::Resume(p, old_end), at: to, base: old_end - seg.start }
+  } else {
+    // an earlier end (still ahead): the pass is cut there, the new plan goes on
+    Seamless { start: Start::Continue(plan.clone()), at: frame_of(seg.end).min(to), base: seg.end - seg.start }
+  };
+  (s.at >= read + (SPLICE_LEAD * rate as f64) as u64).then_some(s)
+}
+
+/// a start with a devamp applied to its plan
+fn devamped(start: Start, whole: bool) -> Start {
+  match start {
+    Start::Continue(mut p) => {
+      p.devamp(whole);
+      Start::Continue(p)
+    }
+    Start::Resume(mut p, t) => {
+      p.devamp(whole);
+      Start::Resume(p, t)
+    }
+    s => s,
   }
 }
 
@@ -1493,7 +1576,7 @@ impl AudioEngine {
     };
     let (voice, shared) = Voice::new(init, source, rate);
     self.max_id.fetch_max(r.id, Ordering::Relaxed);
-    let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_splices: 0, gone: false, tag: r.tag, fx };
+    let entry = VoiceEntry { bus, shared, path: r.path, spec: r.plan, speed, current, pending: None, seen_swaps: 0, gone: false, tag: r.tag, fx };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
   }
@@ -1574,7 +1657,7 @@ impl AudioEngine {
     };
     let (voice, shared) = Voice::new(init, source, rate);
     self.max_id.fetch_max(r.id, Ordering::Relaxed);
-    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_splices: 0, gone: false, tag: r.tag, fx };
+    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_swaps: 0, gone: false, tag: r.tag, fx };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
   }
@@ -1607,7 +1690,7 @@ impl AudioEngine {
     };
     let (voice, shared) = Voice::new(init, source, rate);
     self.max_id.fetch_max(r.id, Ordering::Relaxed);
-    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_splices: 0, gone: false, tag: r.tag, fx: None };
+    let entry = VoiceEntry { bus, shared, path: String::new(), spec: PlanSpec::plain(0.0, 0.0), speed: 1.0, current, pending: None, seen_swaps: 0, gone: false, tag: r.tag, fx: None };
     self.voices.lock().unwrap().insert(r.id, entry);
     slot.send(Cmd::Add(voice))
   }
@@ -1640,7 +1723,7 @@ impl AudioEngine {
       .iter()
       .filter(|(_, e)| !e.gone && e.shared.state.load(Ordering::Acquire) != ST_ENDED)
       .map(|(id, e)| {
-        let total = e.pending.as_ref().map_or(&e.current, |p| &p.0).total();
+        let total = e.pending.as_ref().map_or(&e.current, |p| &p.source).total();
         LiveVoice {
           id: *id,
           tag: e.tag.clone(),
@@ -1703,6 +1786,8 @@ impl AudioEngine {
   fn control(&self, id: u32, op: Op) -> Result<(), String> {
     let mut voices = self.voices.lock().unwrap();
     let Some(v) = voices.get_mut(&id) else { return Ok(()) };
+    // a splice taken by the mixer since the last report: the source heard is the new one
+    v.follow();
     let slot = &self.shared.buses[v.bus];
     let cmd = match op {
       Op::Stop { fade } => Cmd::Stop { id, fade },
@@ -1758,36 +1843,50 @@ impl AudioEngine {
           return Ok(());
         }
         let rate = slot.rate();
-        let at = v.current.position(rate);
-        // the plan as it stands in the pass heard, with a devamp taken (one still waiting for
-        // its frame too): the new plan keeps it
+        // the pass heard and where in it (the plan as it stands there, with a devamp taken, one
+        // still waiting for its frame too: the new plan keeps it)
+        let read = v.current.read.load(Ordering::Relaxed);
         let mark = v.current.current_mark();
         v.spec = spec;
         // nothing heard yet: the voice plays its first pass under the old plan, then ends as planned
-        let (Some((index, time)), Some(mark)) = (at, mark) else { return Ok(()) };
-        let mut old = mark.plan_after;
-        if let Some((_, whole)) = &v.pending {
-          old.devamp(*whole);
+        let Some(mark) = mark else { return Ok(()) };
+        let (index, heard) = (mark.index, mark.begin_time + read.saturating_sub(mark.from) as f64 / rate.max(1) as f64);
+        let mut old = mark.plan_after.clone();
+        let devamp = v.pending.as_ref().and_then(|p| p.whole);
+        if let Some(whole) = devamp {
+          old.devamp(whole);
         }
         let d = v.current.duration();
-        let mut plan = v.spec.build(if d > 0.0 { d } else { f64::MAX / 4.0 });
-        let time = plan.resume_point(&old, index, time);
+        let fresh = v.spec.build(if d > 0.0 { d } else { f64::MAX / 4.0 });
+        let mut plan = fresh.clone();
+        let time = plan.resume_point(&old, index, heard);
         // the new source starts this far into its pass (its lead)
         let lead = plan.restart_at(time).map_or(0.0, |p| (time - p.start).max(0.0));
         plan.carry_devamp(&old);
+        // the position stays: the source heard plays on, one under the new plan takes over
+        // later without a gap (not over a devamp waiting: then it is opened again)
+        if let Some(s) = seamless(&fresh, &plan, &old, &mark, heard, time, read, rate).filter(|_| devamp.is_none()) {
+          let source = Box::new(Source::open(&v.path, &v.spec, s.start.clone(), rate, v.current.channels()));
+          v.pending = Some(Pending { source: source.shared.clone(), whole: None, start: s.start, at: s.at, base: Some(s.base) });
+          return slot.send(Cmd::Splice { id, source, at: s.at, devamp: false, base: Some(s.base) });
+        }
         let source = v.reopen(Start::Resume(plan, time), rate);
         // the play time goes on from where it is (it does not jump back with the file position)
         Cmd::Replace { id, source, elapsed: v.shared.elapsed(), file_base: lead }
       }
       Op::Devamp { whole } => {
         // the pass being heard ends as planned; what follows is planned again without the loop
-        let Some(mark) = v.current.current_mark() else { return Ok(()) };
-        let whole = whole || v.pending.as_ref().is_some_and(|p| p.1);
-        let mut plan = mark.plan_after.clone();
-        plan.devamp(whole);
-        let src = Box::new(Source::open(&v.path, &v.spec, Start::Continue(plan), slot.rate(), v.current.channels()));
-        v.pending = Some((src.shared.clone(), whole));
-        Cmd::Splice { id, source: src, at: mark.to.unwrap_or(u64::MAX) }
+        // (a source already waiting to take over: from its plan, at its frame)
+        let (start, at, base, whole) = match v.pending.take() {
+          Some(p) => (p.start, p.at, p.base, whole || p.whole == Some(true)),
+          None => {
+            let Some(mark) = v.current.current_mark() else { return Ok(()) };
+            (Start::Continue(mark.plan_after), mark.to.unwrap_or(u64::MAX), None, whole)
+          }
+        };
+        let src = Box::new(Source::open(&v.path, &v.spec, devamped(start.clone(), whole), slot.rate(), v.current.channels()));
+        v.pending = Some(Pending { source: src.shared.clone(), whole: Some(whole), start, at, base });
+        Cmd::Splice { id, source: src, at, devamp: true, base }
       }
     };
     slot.send(cmd)
@@ -1810,17 +1909,12 @@ impl AudioEngine {
         for (id, e) in map.iter_mut() {
           let st = e.shared.state.load(Ordering::Acquire);
           let splices = e.shared.splices.load(Ordering::Relaxed);
-          if splices != e.seen_splices {
-            e.seen_splices = splices;
-            if let Some((p, _)) = e.pending.take() {
-              e.current = p;
-            }
-          }
+          e.follow();
           // the length shown already counts a devamp that is waiting for its frame
-          let plan_src = e.pending.as_ref().map_or(&e.current, |p| &p.0);
+          let plan_src = e.pending.as_ref().map_or(&e.current, |p| &p.source);
           let total = plan_src.total();
           let opened = plan_src.duration() > 0.0 || plan_src.eof.load(Ordering::Relaxed);
-          let error = e.current.error.lock().unwrap().clone().or_else(|| e.pending.as_ref().and_then(|p| p.0.error.lock().unwrap().clone()));
+          let error = e.current.error.lock().unwrap().clone().or_else(|| e.pending.as_ref().and_then(|p| p.source.error.lock().unwrap().clone()));
           voices.push(VoiceState {
             id: *id,
             state: match st {
@@ -2071,6 +2165,47 @@ pub(crate) static HEAVY_TESTS: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// which replans go on without opening the source again, and how
+  #[test]
+  fn a_replan_that_keeps_the_position_is_seamless() {
+    use plan::Slice;
+    const RATE: u32 = 1000;
+    let spec = |end: f64, slices: Vec<Slice>| PlanSpec { start_at: 0.0, end_at: end, slices, first_slice_play_count: 1, play_count: 1 };
+    let sl = |time: f64, play_count: i32| Slice { time, play_count };
+    // playing the first pass (0..10) of a cue cut at 10 and 20, heard at 5 s
+    let old_spec = spec(30.0, vec![sl(10.0, 1), sl(20.0, 1)]);
+    let mut old = old_spec.build(30.0);
+    old.next();
+    let mark = source::PassMark { from: 0, to: Some(10 * RATE as u64), index: 0, begin_time: 0.0, plan_after: old.clone() };
+    let decide = |new: &PlanSpec, read_s: f64| {
+      let fresh = new.build(30.0);
+      let mut plan = fresh.clone();
+      let time = plan.resume_point(&old, 0, read_s);
+      plan.restart_at(time);
+      plan.carry_devamp(&old);
+      seamless(&fresh, &plan, &old, &mark, read_s, time, (read_s * RATE as f64) as u64, RATE)
+    };
+    // a later slice moved: the pass plays to its end, the new plan from there
+    let s = decide(&spec(30.0, vec![sl(10.0, 1), sl(25.0, 1)]), 5.0).expect("seamless");
+    assert!(matches!(s.start, Start::Continue(_)) && s.at == 10_000 && s.base == 10.0);
+    // the first slice moved later: the rest of the segment from 10, then the new plan
+    let s = decide(&spec(30.0, vec![sl(12.0, 1), sl(20.0, 1)]), 5.0).expect("seamless");
+    assert!(matches!(s.start, Start::Resume(_, t) if t == 10.0) && s.at == 10_000 && s.base == 10.0);
+    // moved earlier, still ahead: the pass is cut there
+    let s = decide(&spec(30.0, vec![sl(8.0, 1), sl(20.0, 1)]), 5.0).expect("seamless");
+    assert!(matches!(s.start, Start::Continue(_)) && s.at == 8_000 && s.base == 8.0);
+    // too close to the switch: opened again
+    assert!(decide(&spec(30.0, vec![sl(8.0, 1), sl(20.0, 1)]), 7.9).is_none());
+    // moved before the position: it jumps, opened again
+    assert!(decide(&spec(30.0, vec![sl(4.0, 1), sl(20.0, 1)]), 5.0).is_none());
+    // a pass to the end of the file: its last frame not known yet
+    let open_end = source::PassMark { to: None, ..mark.clone() };
+    let fresh = spec(30.0, vec![sl(10.0, 1), sl(25.0, 1)]).build(30.0);
+    let mut plan = fresh.clone();
+    plan.restart_at(5.0);
+    assert!(seamless(&fresh, &plan, &old, &open_end, 5.0, 5.0, 5_000, RATE).is_none());
+  }
 
   /// virtual devices for tests: what each one receives (the factory is set once per process)
   fn test_sink(id: &str) -> Arc<Mutex<Vec<f32>>> {

@@ -1755,6 +1755,7 @@ mod tests {
       level_db: AtomicU32::new(0),
       start_latency_us: AtomicU64::new(0),
       splices: AtomicU32::new(0),
+      swaps: AtomicU32::new(0),
       seeks: AtomicU32::new(0),
       left: AtomicU64::new((-1.0f64).to_bits()),
     });

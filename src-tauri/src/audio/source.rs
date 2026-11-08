@@ -99,15 +99,7 @@ impl SourceShared {
   fn set_channels(&self, n: usize) {
     self.channels.store(n.clamp(1, MAXC) as u32, Ordering::Release);
   }
-  /// the pass being heard
-  /// the plan segment being heard and the file second at the frame being read (`rate`: the
-  /// output rate the source is decoded to); None before the first pass is planned
-  pub fn position(&self, rate: u32) -> Option<(usize, f64)> {
-    let m = self.current_mark()?;
-    let read = self.read.load(Ordering::Relaxed);
-    Some((m.index, m.begin_time + read.saturating_sub(m.from) as f64 / rate.max(1) as f64))
-  }
-
+  /// the pass being heard (None before the first pass is planned)
   pub fn current_mark(&self) -> Option<PassMark> {
     let read = self.read.load(Ordering::Relaxed);
     let marks = self.marks.lock().unwrap();

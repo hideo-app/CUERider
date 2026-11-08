@@ -46,6 +46,8 @@ pub struct VoiceShared {
   pub start_latency_us: AtomicU64,
   /// devamp splices done (the UI fires its "slice left" callback on each)
   pub splices: AtomicU32,
+  /// every source switch by a splice (devamp or replan): the engine follows the source heard
+  pub swaps: AtomicU32,
   /// seeks taken in: reports from before the latest one are stale for the UI
   pub seeks: AtomicU32,
   /// cue seconds still to play at the present speed (f64 bits; negative = not known)
@@ -96,8 +98,11 @@ pub enum Cmd {
   /// a new source from a new position: `elapsed` the play time there, `file_base` the file
   /// seconds into its first pass the new source starts at (its lead)
   Replace { id: u32, source: Box<Source>, elapsed: f64, file_base: f64 },
-  /// devamp: switch to `source` once `at` frames of the current source have been read
-  Splice { id: u32, source: Box<Source>, at: u64 },
+  /// switch to `source` once `at` frames of the current source have been read: a devamp
+  /// (`devamp`, the UI counts those), or a plan edited while it plays taken without a gap.
+  /// `base`: file seconds of play time where `source` starts under its own plan (a replan:
+  /// the play time is counted on from there); None = the plan goes on (a devamp)
+  Splice { id: u32, source: Box<Source>, at: u64, devamp: bool, base: Option<f64> },
   Volume(f32),
   /// the bus's audio patch changed
   Routing(Box<Routing>),
@@ -142,12 +147,20 @@ pub enum Trash {
   Line(Box<[f32]>),
 }
 
+/// a source waiting to take over (see Cmd::Splice)
+struct Splice {
+  at: u64,
+  source: Box<Source>,
+  devamp: bool,
+  base: Option<f64>,
+}
+
 pub struct Voice {
   pub id: u32,
   pub shared: Arc<VoiceShared>,
   source: Box<Source>,
-  /// a devamp waiting for its frame
-  splice: Option<(u64, Box<Source>)>,
+  /// a devamp or a replan waiting for its frame
+  splice: Option<Splice>,
   /// a source left by a splice, to be trashed after the block
   spent: Option<Box<Source>>,
   level: Param,
@@ -259,6 +272,7 @@ impl Voice {
       level_db: AtomicU32::new(gain_to_db(volume).to_bits()),
       start_latency_us: AtomicU64::new(0),
       splices: AtomicU32::new(0),
+      swaps: AtomicU32::new(0),
       seeks: AtomicU32::new(0),
       left: AtomicU64::new((-1.0f64).to_bits()),
     });
@@ -336,8 +350,12 @@ impl Voice {
 
   /// cue seconds left (None: endless loop, or length not known yet)
   fn remaining(&self) -> Option<f64> {
-    if self.splice.is_some() {
-      return None;
+    if let Some(s) = &self.splice {
+      // a devamp: not known until it happens; a replan: up to the switch, then its source's plan
+      let base = s.base.filter(|_| s.at != u64::MAX)?;
+      let total = s.source.shared.total()?;
+      let to_switch = (s.at.saturating_sub(self.src_read) + self.ahead_src) as f64 / self.source.rate as f64;
+      return Some((to_switch + (total - base).max(0.0)) / self.speed);
     }
     self.source.shared.total().map(|t| (t - self.file_elapsed()) / self.speed)
   }
@@ -412,15 +430,24 @@ impl Voice {
   /// next frame of the stream (`ch` samples), None on an underrun / the end
   #[inline]
   fn pop_frame(&mut self, ch: usize) -> Option<[f32; MAXC]> {
-    if let Some((at, _)) = &self.splice {
-      if self.src_read >= *at || self.source.finished() {
-        let (_, next) = self.splice.take().unwrap();
-        let old = std::mem::replace(&mut self.source, next);
+    if let Some(s) = &self.splice {
+      if self.src_read >= s.at || self.source.finished() {
+        let s = self.splice.take().unwrap();
+        if let Some(base) = s.base {
+          // a replan: the play time goes on, the file time from here is the new plan's
+          self.play_base = self.play_elapsed();
+          self.lead += base - self.file_elapsed();
+          self.file_base = base;
+        }
+        let old = std::mem::replace(&mut self.source, s.source);
         self.source.shared.read.store(0, Ordering::Relaxed);
         self.spent = Some(old);
         self.src_read = 0;
         self.end_fading = false;
-        self.shared.splices.fetch_add(1, Ordering::Relaxed);
+        if s.devamp {
+          self.shared.splices.fetch_add(1, Ordering::Relaxed);
+        }
+        self.shared.swaps.fetch_add(1, Ordering::Relaxed);
       }
     }
     if let Some(l) = self.source.live.as_mut() {
@@ -783,7 +810,7 @@ impl BusMixer {
         Cmd::Replace { id, source, elapsed, file_base } => {
           let spent = if let Some(v) = self.voice(id) {
             let old = std::mem::replace(&mut v.source, source);
-            let pending = v.splice.take().map(|(_, s)| s);
+            let pending = v.splice.take().map(|s| s.source);
             v.consumed = 0;
             v.src_read = 0;
             v.lead_known = false;
@@ -817,8 +844,19 @@ impl BusMixer {
             let _ = self.trash.push(Trash::Source(s));
           }
         }
-        Cmd::Splice { id, source, at } => {
-          let spent = if let Some(v) = self.voice(id) { v.splice.replace((at, source)).map(|(_, s)| s) } else { Some(source) };
+        Cmd::Splice { id, source, at, devamp, base } => {
+          let spent = if let Some(v) = self.voice(id) {
+            // a replan: out of the end fade, as Replace (the end may have moved; it comes
+            // again from the new plan if it is due)
+            if base.is_some() && v.end_fading && !v.manual_fade {
+              v.end_fading = false;
+              let vol = v.volume;
+              v.level.ramp_to(vol, (rate / 20) as u64, Curve::Linear, 0.5, true);
+            }
+            v.splice.replace(Splice { at, source, devamp, base }).map(|s| s.source)
+          } else {
+            Some(source)
+          };
           if let Some(s) = spent {
             let _ = self.trash.push(Trash::Source(s));
           }
@@ -1220,11 +1258,65 @@ mod tests {
     let mut plan = spec.build(1.0);
     plan.next();
     plan.devamp(false);
-    tx.push(Cmd::Splice { id: 3, source: Box::new(Source::open(&p, &spec, Start::Continue(plan), 48000, 0)), at: 4800 }).ok();
+    tx.push(Cmd::Splice { id: 3, source: Box::new(Source::open(&p, &spec, Start::Continue(plan), 48000, 0)), at: 4800, devamp: true, base: None }).ok();
     let blocks = run(&mut m, 200);
     assert!(blocks <= 12, "{blocks}");
     assert_eq!(shared.splices.load(Ordering::Relaxed), 1);
     assert!((shared.elapsed() - 0.1).abs() < 0.011, "{}", shared.elapsed());
+  }
+
+  /// a plan edited while it plays taken without a gap (AudioEngine's seamless replan): the
+  /// pass heard plays on, a source under the new plan takes over at its frame
+  #[test]
+  fn a_replan_splice_has_no_gap() {
+    let p = write_ramp(48000, 48000);
+    let play = |old: PlanSpec, new: PlanSpec, later: bool| -> (Vec<i64>, f64, f64) {
+      let (mut m, mut tx, _trash) = mixer();
+      let (v, shared) = Voice::new(init(1), open(&p, &old), 48000);
+      tx.push(Cmd::Add(v)).ok();
+      let mut plan = new.build(1.0);
+      let (start, base) = if later {
+        // the end moved later: the rest of the segment from the old end (0.3)
+        plan.restart_at(0.3);
+        (Start::Resume(plan, 0.3), 0.3)
+      } else {
+        // the end moved earlier: the pass is cut at the new end (0.3), nothing follows
+        plan.restart_at(0.1);
+        (Start::Continue(plan), 0.3)
+      };
+      let mut all = Vec::new();
+      let (mut last_elapsed, mut left) = (0.0, -1.0);
+      for i in 0..400 {
+        if i == 5 {
+          tx.push(Cmd::Splice { id: 1, source: Box::new(Source::open(&p, &new, start.clone(), 48000, 0)), at: 14400, devamp: false, base: Some(base) }).ok();
+        }
+        let mut out = vec![0.0f32; 480 * 2];
+        m.render(&mut out, 2, 48000, 0);
+        all.extend(out.iter().step_by(2).map(|v| frame_no(*v)));
+        if i == 8 {
+          // what is left counts the new plan already
+          left = shared.left().unwrap_or(-1.0) + shared.elapsed();
+        }
+        if shared.state.load(Ordering::Relaxed) == ST_PLAYING {
+          last_elapsed = shared.elapsed();
+        }
+        if !m.has_voices() {
+          break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+      }
+      let first = all.iter().position(|f| *f != 0).unwrap_or(0);
+      (all[first.saturating_sub(1)..].to_vec(), last_elapsed, left)
+    };
+    for (old_end, new_end, later) in [(0.3, 0.5, true), (0.5, 0.3, false)] {
+      let (frames, elapsed, left) = play(PlanSpec::plain(0.0, old_end), PlanSpec::plain(0.0, new_end), later);
+      let n = (new_end * 48000.0) as i64;
+      let expect: Vec<i64> = (0..n).collect();
+      assert_eq!(&frames[..n as usize], &expect[..], "{old_end} → {new_end}");
+      assert!(frames[n as usize..].iter().all(|f| *f == 0), "{old_end} → {new_end}: nothing after the new end");
+      assert!((elapsed - new_end).abs() < 0.011, "{old_end} → {new_end}: elapsed {elapsed}");
+      assert!((left - new_end).abs() < 0.011, "{old_end} → {new_end}: length {left}");
+    }
   }
 
   /// every frame a voice plays, as frame numbers of a ramp file (left output)
