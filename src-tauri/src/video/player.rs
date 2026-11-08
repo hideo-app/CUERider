@@ -29,6 +29,10 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use super::{ClockRef, Fade, Fit, FromOutput, Msg, Opts, Screen, TextStyle, ToOutput};
 use crate::audio::mixer::{VoiceShared, ST_ENDED, ST_PLAYING};
 
+/// the longest a bus with nothing to draw sleeps between looks at its window's messages
+/// (the UI's messages wake it at once)
+const IDLE_WAIT: Duration = Duration::from_millis(50);
+
 type Emit = Box<dyn Fn(FromOutput) + Send>;
 type ClockFn = Box<dyn Fn(u32) -> Option<Arc<VoiceShared>> + Send>;
 
@@ -470,17 +474,24 @@ impl VideoLayer {
     Some(c.shared.elapsed() + c.offset)
   }
 
-  fn seek(&mut self, time: f64, now: Instant) {
-    let Some(dec) = &self.dec else { return };
+  /// a new generation for the decoder (seek, replan): the old one's frames, end and slice
+  /// ends dropped; gives the decoder and the new gen (None without a decoder)
+  fn restart(&mut self) -> Option<(&Decoder, u32)> {
+    let dec = self.dec.as_ref()?;
     self.gen += 1;
-    self.seek_time = Some(time.max(0.0));
     while let Some(f) = self.queue.pop_front() {
       dec.recycle(f.data);
     }
     self.end_p = None;
     self.slice_ends.clear();
+    Some((dec, self.gen))
+  }
+
+  fn seek(&mut self, time: f64, now: Instant) {
+    let Some((dec, gen)) = self.restart() else { return };
+    dec.send(Cmd::Seek { gen, time: time.max(0.0) });
+    self.seek_time = Some(time.max(0.0));
     self.started = false;
-    dec.send(Cmd::Seek { gen: self.gen, time: time.max(0.0) });
     if self.end_fading && !self.manual_fade {
       // rewound out of the end fade
       self.end_fading = false;
@@ -491,14 +502,9 @@ impl VideoLayer {
   /// the cue's range or loops were edited: the decoder carries on from the frame shown, the
   /// play time going on (the clock relation to the sound stays as it is)
   fn replan(&mut self, spec: crate::audio::plan::PlanSpec) {
-    let Some(dec) = &self.dec else { return };
-    self.gen += 1;
-    while let Some(f) = self.queue.pop_front() {
-      dec.recycle(f.data);
-    }
-    self.end_p = None;
-    self.slice_ends.clear();
-    dec.send(Cmd::Replan { gen: self.gen, spec, p: self.last_p });
+    let p = self.last_p;
+    let Some((dec, gen)) = self.restart() else { return };
+    dec.send(Cmd::Replan { gen, spec, p });
   }
 
   fn devamp(&mut self, whole: bool) {
@@ -1013,6 +1019,16 @@ struct Player {
   last_frame: Option<Instant>,
   /// usual time between frames (s), to spot late ones
   pace: f64,
+  /// a layer's events, reused at each tick
+  events: Vec<Event>,
+  /// what `compose` draws, in order (reused at each frame)
+  draw_items: Vec<((i32, u64), DrawItem)>,
+}
+
+/// one thing `compose` draws: a video layer (of held / retiring / layers) or a text
+enum DrawItem {
+  Video(usize, u8),
+  Text(usize),
 }
 
 impl Player {
@@ -1032,7 +1048,7 @@ impl Player {
       n.open(&name);
     }
     let stats = super::bus_stats(&id);
-    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, thumb_at: Instant::now(), emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0, stats, last_frame: None, pace: 0.0 };
+    let p = Player { id, name, win, ndi, obs: None, gpu, texts_r, thumb_at: Instant::now(), emit, clock, layers: Vec::new(), retiring: Vec::new(), held: Vec::new(), texts: Vec::new(), ident: None, screen: String::new(), z: 0, stats, last_frame: None, pace: 0.0, events: Vec::new(), draw_items: Vec::new() };
     p.report_ndi();
     // an NDI source is there as soon as it exists
     p.announce();
@@ -1175,9 +1191,22 @@ impl Player {
         drawn = ok && shown && self.gpu.as_ref().is_some_and(|g| g.present());
       }
       if !drawn {
-        thread::sleep(Duration::from_millis(8));
+        if self.idle() && !self.win.as_ref().is_some_and(|w| w.minimized()) {
+          // nothing to tick or draw: asleep until a message comes (its window's own
+          // messages, hidden meanwhile, wait a little)
+          if let Ok(m) = rx.recv_timeout(IDLE_WAIT) {
+            self.message(m);
+          }
+        } else {
+          thread::sleep(Duration::from_millis(8));
+        }
       }
     }
+  }
+
+  /// nothing playing, fading or due: no reason to wake up but a message
+  fn idle(&self) -> bool {
+    self.layers.is_empty() && self.retiring.is_empty() && self.texts.is_empty() && self.ident.is_none() && !super::thumbs_wanted()
   }
 
   /// the Bus preview is open and this bus's thumbnail is due (5 a second)
@@ -1198,10 +1227,15 @@ impl Player {
   fn send_ndi(&mut self, now: Instant) {
     let mut frame = std::mem::take(&mut self.ndi.as_mut().unwrap().frame);
     let ok = self.draw(now, [0.0, 0.0, 0.0, 0.0]);
-    if ok && self.thumb_due(now) {
-      self.take_thumb(now);
-    }
     let ok = ok && self.gpu.as_ref().is_some_and(|g| g.read(&mut frame));
+    if ok && self.thumb_due(now) {
+      // shrunk from the frame just read back (not read from the GPU a second time)
+      self.thumb_at = now;
+      let g = self.gpu.as_ref().unwrap();
+      if let Some(t) = super::gpu::thumbnail_of(&frame, g.w, g.h, super::THUMB_W) {
+        super::put_thumb(&self.id, t);
+      }
+    }
     let n = self.ndi.as_mut().unwrap();
     match (&n.sender, ok) {
       (Some(s), true) => s.send(&frame),
@@ -1329,7 +1363,7 @@ impl Player {
         }
         self.report_ndi();
       }
-      Msg::Post(p) => self.post(p),
+      Msg::Post(p) => self.post(*p),
     }
   }
 
@@ -1494,13 +1528,19 @@ impl Player {
         l.clock_ref = None;
       }
     }
+    // reused from frame to frame
+    let mut events = std::mem::take(&mut self.events);
     let mut i = 0;
     while i < self.layers.len() {
-      let mut events = Vec::new();
+      events.clear();
       self.layers[i].tick(&gpu, now, &mut events);
+      if events.is_empty() {
+        i += 1;
+        continue;
+      }
       let iid = self.layers[i].iid.clone();
       let mut finished = false;
-      for e in events {
+      for e in events.drain(..) {
         match e {
           Event::FirstFrame => {
             // a new picture replaces any frame being held, and its own earlier copy
@@ -1523,6 +1563,7 @@ impl Player {
         i += 1;
       }
     }
+    self.events = events;
     // pictures decoded meanwhile: into textures (or the error to the UI)
     let mut failed = Vec::new();
     for t in &mut self.texts {
@@ -1589,25 +1630,23 @@ impl Player {
   fn compose(&mut self, now: Instant, clear: [f32; 4]) -> bool {
     let (Some(gpu), Some(texts_r)) = (self.gpu.as_ref(), self.texts_r.as_ref()) else { return false };
     gpu.begin(clear);
-    enum Item {
-      Video(usize, u8),
-      Text(usize),
-    }
-    // the cues' layers (geometry), then the newest above
-    let mut items: Vec<((i32, u64), Item)> = Vec::new();
-    items.extend(self.held.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), Item::Video(i, 0))));
-    items.extend(self.retiring.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), Item::Video(i, 1))));
-    items.extend(self.layers.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), Item::Video(i, 2))));
-    items.extend(self.texts.iter().enumerate().map(|(i, t)| ((t.geo.layer, t.z), Item::Text(i))));
+    // the cues' layers (geometry), then the newest above; the list is reused frame to frame
+    let mut items = std::mem::take(&mut self.draw_items);
+    items.clear();
+    items.extend(self.held.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), DrawItem::Video(i, 0))));
+    items.extend(self.retiring.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), DrawItem::Video(i, 1))));
+    items.extend(self.layers.iter().enumerate().map(|(i, l)| ((l.geo.layer, l.z), DrawItem::Video(i, 2))));
+    items.extend(self.texts.iter().enumerate().map(|(i, t)| ((t.geo.layer, t.z), DrawItem::Text(i))));
     items.sort_by_key(|(z, _)| *z);
-    for (_, it) in items {
-      match it {
-        Item::Video(i, 0) => self.held[i].draw(gpu, now),
-        Item::Video(i, 1) => self.retiring[i].draw(gpu, now),
-        Item::Video(i, _) => self.layers[i].draw(gpu, now),
-        Item::Text(i) => self.texts[i].draw(gpu, texts_r, now),
+    for (_, it) in items.iter() {
+      match *it {
+        DrawItem::Video(i, 0) => self.held[i].draw(gpu, now),
+        DrawItem::Video(i, 1) => self.retiring[i].draw(gpu, now),
+        DrawItem::Video(i, _) => self.layers[i].draw(gpu, now),
+        DrawItem::Text(i) => self.texts[i].draw(gpu, texts_r, now),
       }
     }
+    self.draw_items = items;
     if let Some((_, layer)) = self.ident.as_mut() {
       let full = Rect { x: 0.0, y: 0.0, w: gpu.w as f32, h: gpu.h as f32 };
       gpu.draw(Source::Color([0.0, 144.0 / 255.0 * 0.35, 0.35, 0.35]), full, [0.0, 0.0, 1.0, 1.0], 1.0);

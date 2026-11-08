@@ -387,7 +387,11 @@ fn start_virtual(serial: u32, shared: Arc<Shared>, mut sink: VirtualSink, buffer
           stats.record(t0.elapsed(), VIRTUAL_BLOCK, VIRTUAL_RATE);
           produced += VIRTUAL_BLOCK as u64;
         }
-        thread::sleep(Duration::from_millis(2));
+        // asleep until the next block is due (a late wake-up is caught up above)
+        let next = Duration::from_secs_f64((produced + VIRTUAL_BLOCK as u64) as f64 / VIRTUAL_RATE as f64);
+        if let Some(wait) = next.checked_sub(start.elapsed()) {
+          thread::sleep(wait);
+        }
       }
     })
     .expect("virtual audio thread");
@@ -893,6 +897,17 @@ struct VoiceEntry {
   tag: String,
   /// its effects, by owner (a Mic cue: its input's, then its own)
   fx: Option<Parts>,
+}
+
+impl VoiceEntry {
+  /// a new source from file time `at` (seek, replan), replacing the one heard and any
+  /// devamp waiting
+  fn reopen(&mut self, at: f64, rate: u32) -> Box<Source> {
+    let src = Box::new(Source::open(&self.path, &self.spec, Start::At(at), rate, self.current.channels()));
+    self.current = src.shared.clone();
+    self.pending = None;
+    src
+  }
 }
 
 #[derive(Deserialize)]
@@ -1519,17 +1534,16 @@ impl AudioEngine {
     let ready = {
       let mut p = self.prepared_mic.lock().unwrap();
       let at = p.1.iter().position(|(m, specs, parts, _)| *m == want && *specs == all && parts.ch == pick.len().max(1) && parts.rate == rate);
-      at.map(|i| p.1.swap_remove(i))
-    };
-    if ready.is_some() {
-      // the next start of the same cue (carts) gets its own
-      let again = self.prepared_mic.lock().unwrap().0.contains(&want);
-      if again {
+      let ready = at.map(|i| p.1.swap_remove(i));
+      // the next start of the same cue (carts) gets its own (built under the lock, as in
+      // prepare_mics)
+      if ready.is_some() && p.0.contains(&want) {
         if let Some((a, b, c)) = self.mic_chain(&want, pick.len()) {
-          self.prepared_mic.lock().unwrap().1.push((want.clone(), a, b, c));
+          p.1.push((want.clone(), a, b, c));
         }
       }
-    }
+      ready
+    };
     let (fx, chain) = if let Some((_, _, parts, chain)) = ready {
       (Some(parts), Some(chain))
     } else if input_fx.is_empty() && r.effects.is_empty() {
@@ -1728,11 +1742,9 @@ impl AudioEngine {
         if end > 0.0 {
           file_time = file_time.min(end - 0.05).max(v.spec.start_at);
         }
-        let src = Box::new(Source::open(&v.path, &v.spec, Start::At(file_time), slot.rate(), v.current.channels()));
-        v.current = src.shared.clone();
-        v.pending = None;
+        let source = v.reopen(file_time, slot.rate());
         let elapsed = (file_time - v.spec.start_at) / v.speed;
-        Cmd::Replace { id, source: src, elapsed, file_base: elapsed * v.speed }
+        Cmd::Replace { id, source, elapsed, file_base: elapsed * v.speed }
       }
       Op::Replan { spec } => {
         // the plan it plays already: the source is not opened again (a gap in the sound)
@@ -1749,11 +1761,9 @@ impl AudioEngine {
         let time = plan.resume_point(&old, index, time);
         // the new source starts this far into its pass (its lead)
         let lead = plan.restart_at(time).map_or(0.0, |p| (time - p.start).max(0.0));
-        let src = Box::new(Source::open(&v.path, &v.spec, Start::At(time), rate, v.current.channels()));
-        v.current = src.shared.clone();
-        v.pending = None;
+        let source = v.reopen(time, rate);
         // the play time goes on from where it is (it does not jump back with the file position)
-        Cmd::Replace { id, source: src, elapsed: v.shared.elapsed(), file_base: lead }
+        Cmd::Replace { id, source, elapsed: v.shared.elapsed(), file_base: lead }
       }
       Op::Devamp { whole } => {
         // the pass being heard ends as planned; what follows is planned again without the loop
@@ -1941,11 +1951,11 @@ pub fn ltc_listen(input: String, channel: u32, app: AppHandle, engine: EngineSta
     let mut frames = Vec::new();
     while !stop.load(Ordering::Acquire) {
       thread::sleep(Duration::from_millis(10));
-      let Some((tap, pick)) = inputs.lock().unwrap().get(&input) else {
+      let Some((tap, ch)) = inputs.lock().unwrap().channel(&input, channel as usize) else {
         decoder = None;
         continue;
       };
-      let Some(&ch) = pick.get(channel as usize) else { continue };
+      let Some(ch) = ch else { continue };
       if !tap.live() {
         continue;
       }

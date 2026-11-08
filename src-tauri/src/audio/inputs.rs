@@ -75,6 +75,12 @@ impl InputTable {
     Some((self.taps.get(dev)?.clone(), pick.clone()))
   }
 
+  /// an input's tap and its `i`-th channel (None if it takes fewer), without the whole pick
+  pub fn channel(&self, input: &str, i: usize) -> Option<(Arc<Tap>, Option<usize>)> {
+    let (dev, pick) = self.map.get(input)?;
+    Some((self.taps.get(dev)?.clone(), pick.get(i).copied()))
+  }
+
   pub fn status(&self) -> Vec<InputStatus> {
     let mut out: Vec<InputStatus> = self
       .map

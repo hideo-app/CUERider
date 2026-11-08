@@ -773,7 +773,11 @@ impl Inner {
     let gone = self.segs.lock().unwrap().remove(&id);
     self.info.lock().unwrap().retain(|(s, _), _| *s != id);
     if gone.is_some() {
-      let _ = self.send(&json!({"op": "destroy", "seg": id}));
+      // never starts the host (this can run on the audio thread, when the mixer's trash
+      // queue is full): a host started later is only given the segments still registered
+      if let Some(proc) = self.proc.lock().unwrap().as_mut() {
+        let _ = writeln!(proc.stdin, r#"{{"op":"destroy","seg":{id}}}"#).and_then(|_| proc.stdin.flush());
+      }
     }
   }
 

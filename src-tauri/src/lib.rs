@@ -201,7 +201,6 @@ pub fn run() {
       video::video_post,
       video::video_thumbnail,
       video::video_show,
-      video::video_screen,
       video::video_hide,
       video::video_configure,
       perf::perf_stats,
