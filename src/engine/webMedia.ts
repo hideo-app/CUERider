@@ -94,7 +94,9 @@ function load(): WebMediaConfig {
       const out = { ...WEB_DEFAULTS, ...v }
       // earlier versions also read a browser's cookies, or none: now CueRider's own sign-in
       if (out.cookies !== 'file') out.cookies = 'app'
+      // settings earlier versions had and no longer use
       delete (out as Partial<WebMediaConfig> & { browser?: string }).browser
+      delete (out as Partial<WebMediaConfig> & { autoRedownload?: boolean }).autoRedownload
       return out
     }
   } catch {

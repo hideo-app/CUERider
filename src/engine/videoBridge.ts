@@ -125,8 +125,6 @@ class VideoBridge {
   webPort = 0
   /** keyboard shortcuts pressed while the output window has focus */
   onKey?: (hotkey: string) => void
-  /** connection changes (for the UI) */
-  onStatus?: () => void
   /** bumped on every connection / window change: the UI watches it */
   readonly version = ref(0)
   /** output windows: closed (missing / null), a window ('') or full screen on that screen */
@@ -200,7 +198,6 @@ class VideoBridge {
 
   private changed() {
     this.version.value++
-    this.onStatus?.()
   }
 
   private outputGone(target: VideoTarget) {

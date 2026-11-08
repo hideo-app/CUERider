@@ -700,7 +700,12 @@ pub async fn webmedia_download(app: tauri::AppHandle, req: DownloadReq) -> Resul
   // HE-AAC sound (Instagram, TikTok) becomes plain AAC: the audio engine's decoder has no SBR
   if let Some(ff) = ffmpeg.clone() {
     let p2 = PathBuf::from(&path);
-    let _ = tauri::async_runtime::spawn_blocking(move || plain_aac(&ff, &p2)).await;
+    // failing, the file still plays (only its core: dull): said in the log, not to the operator
+    match tauri::async_runtime::spawn_blocking(move || plain_aac(&ff, &p2)).await {
+      Ok(Err(e)) => log::warn!("HE-AAC re-encode of {path} failed: {e}"),
+      Err(e) => log::warn!("HE-AAC re-encode of {path} failed: {e}"),
+      Ok(Ok(_)) => {}
+    }
   }
   let url = p.webpage_url.unwrap_or_else(|| req.url.trim().to_string());
   let out = Downloaded {

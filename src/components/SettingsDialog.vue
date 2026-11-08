@@ -224,15 +224,13 @@ function setRate(device: string, rate: number) {
 const systemLangName = computed(() => (systemLocale() === 'it' ? 'Italiano' : 'English'))
 
 const bridge = videoBridge()
-/** bumped when an output connects / leaves, so URLs and dots refresh */
-const outputsTick = ref(0)
-bridge.onStatus = () => outputsTick.value++
+// bridge.version is bumped when an output connects / leaves: URLs and dots read it to refresh
 function webUrl(id: string): string {
-  void outputsTick.value
+  void bridge.version.value
   return bridge.webUrl(id)
 }
 function webConnected(id: string): boolean {
-  void outputsTick.value
+  void bridge.version.value
   return !!bridge.ready[id]
 }
 const copied = ref('')
@@ -393,7 +391,7 @@ function setNdiSize(o: { width: number; height: number }, v: string) {
   o.height = h
 }
 function ndiState(id: string) {
-  void outputsTick.value
+  void bridge.version.value
   return bridge.ndi[id]
 }
 function ndiLabel(id: string): string {

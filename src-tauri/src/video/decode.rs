@@ -535,15 +535,28 @@ impl Worker {
             ended = false;
           }
           Cmd::Replan { gen, spec, p } => {
-            // where it is now: the pass's segment and file time (past the end: nothing to do)
-            let Ok(c) = tl.locate(p) else { continue };
+            // the layer dropped everything of the old generation: whatever happens, what it
+            // gets from here on carries the new one (else it waits for frames that never come)
+            self.gen = gen;
+            // where it is now: the pass's segment and file time (past the end: it ends there)
+            let Ok(c) = tl.locate(p) else {
+              outbox.clear();
+              outbox.push_back(Item::End { gen, p: cur.end() });
+              ended = true;
+              continue;
+            };
             let (index, file) = (c.pass.index, c.file_time(p));
             let old = self.spec.build(duration);
             self.spec = spec;
-            self.gen = gen;
             let time = self.spec.build(duration).resume_point(&old, index, file);
             tl = Timeline::new(self.spec.clone(), duration, Some(time)).at_play_time(p);
-            let Some((c, p0)) = tl.start() else { continue };
+            let Some((c, p0)) = tl.start() else {
+              // nothing left to play under the new plan: it ends where it is
+              outbox.clear();
+              outbox.push_back(Item::End { gen, p });
+              ended = true;
+              continue;
+            };
             cur = c;
             outbox.clear();
             outbox.push_back(Item::Started { gen, p0, total: tl.total(&cur), hardware: reader.hardware });

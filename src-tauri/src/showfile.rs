@@ -19,7 +19,10 @@ const MAX_SNAPSHOTS: usize = 30;
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
   let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
   let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "show".into());
-  let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+  // a name of its own per write: saves run on worker threads, two may overlap
+  static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+  let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+  let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
   let result = (|| {
     let mut f = fs::File::create(&tmp)?;
     f.write_all(data)?;
@@ -90,9 +93,14 @@ fn autosave_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
   Ok(data_dir(app)?.join("autosave.json"))
 }
 
+/// file writes with fsync: on a worker thread, not the UI one (sync commands run there)
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+  tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
-pub fn save_show(path: String, json: String) -> Result<(), String> {
-  save_with_backup(Path::new(&path), &json).map_err(|e| e.to_string())
+pub async fn save_show(path: String, json: String) -> Result<(), String> {
+  blocking(move || save_with_backup(Path::new(&path), &json).map_err(|e| e.to_string())).await
 }
 
 /// `<path>.bak` if it exists
@@ -104,12 +112,15 @@ pub fn show_backup_of(path: String) -> Option<String> {
 
 /// the autosave record (JSON written by the UI: path, show, dirty flag)
 #[tauri::command]
-pub fn autosave_write(app: tauri::AppHandle, data: String) -> Result<(), String> {
+pub async fn autosave_write(app: tauri::AppHandle, data: String) -> Result<(), String> {
   let p = autosave_path(&app)?;
-  if let Some(dir) = p.parent() {
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-  }
-  atomic_write(&p, data.as_bytes()).map_err(|e| e.to_string())
+  blocking(move || {
+    if let Some(dir) = p.parent() {
+      fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    atomic_write(&p, data.as_bytes()).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
@@ -119,13 +130,16 @@ pub fn autosave_read(app: tauri::AppHandle) -> Option<String> {
 
 /// a timestamped copy of the show in the backup folder; `stamp` is "YYYYMMDD-HHMMSS"
 #[tauri::command]
-pub fn snapshot_write(app: tauri::AppHandle, stamp: String, name: String, json: String) -> Result<String, String> {
+pub async fn snapshot_write(app: tauri::AppHandle, stamp: String, name: String, json: String) -> Result<String, String> {
   let dir = backup_dir(&app)?;
-  fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-  let p = dir.join(format!("{} {}.cuerider", safe_name(&stamp), safe_name(&name)));
-  atomic_write(&p, json.as_bytes()).map_err(|e| e.to_string())?;
-  prune(&dir, MAX_SNAPSHOTS);
-  Ok(p.to_string_lossy().into_owned())
+  blocking(move || {
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let p = dir.join(format!("{} {}.cuerider", safe_name(&stamp), safe_name(&name)));
+    atomic_write(&p, json.as_bytes()).map_err(|e| e.to_string())?;
+    prune(&dir, MAX_SNAPSHOTS);
+    Ok(p.to_string_lossy().into_owned())
+  })
+  .await
 }
 
 /// show the backup folder in the system file manager

@@ -4,7 +4,7 @@
  * the incoming timecode runs over their time; a locate or a jump fires nothing (the cues
  * it skips stay where they are), as in QLab.
  */
-import { reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { isTauri, tauriInvoke } from '../platform'
 import type { useShowStore } from '../stores/show'
 import type { useTransportStore } from '../stores/transport'
@@ -45,16 +45,26 @@ export function startTimecode(show: ReturnType<typeof useShowStore>, transport: 
   let stopTimer: ReturnType<typeof setTimeout> | null = null
   let off: (() => void) | null = null
 
+  type Cue = (typeof show.allCues)[number]
+  /** cues with a timecode trigger and its time (follows the show's edits) */
+  const timed = computed(() => {
+    const out: { cue: Cue; time: string }[] = []
+    for (const c of show.allCues) if (c.triggers.timecode?.enabled) out.push({ cue: c, time: c.triggers.timecode.time })
+    return out
+  })
+  /** the last list in frames: frames arrive ~30 times a second, the cues rarely change */
+  let cache: { from: typeof timed.value; fps: TcFps; list: { frames: number; cue: Cue }[] } | null = null
   /** cues with a timecode trigger, in frames at the rate being heard */
   function triggerCues(fps: TcFps) {
-    const out: { frames: number; cue: (typeof show.allCues)[number] }[] = []
-    for (const c of show.allCues) {
-      const tr = c.triggers.timecode
-      if (!tr?.enabled) continue
-      const frames = tcTextFrames(tr.time, fps)
-      if (frames !== null) out.push({ frames, cue: c })
+    const from = timed.value
+    if (cache?.from === from && cache.fps === fps) return cache.list
+    const list: { frames: number; cue: Cue }[] = []
+    for (const { cue, time } of from) {
+      const frames = tcTextFrames(time, fps)
+      if (frames !== null) list.push({ frames, cue })
     }
-    return out
+    cache = { from, fps, list }
+    return list
   }
 
   function heard(frames: number, fps: TcFps, locate: boolean) {

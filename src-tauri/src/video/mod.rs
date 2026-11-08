@@ -450,9 +450,8 @@ static THUMBS_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// thumbnail width, pixels
 pub const THUMB_W: u32 = 240;
 
-fn now_ms() -> u64 {
-  std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+/// a steady clock (a wall-clock change never keeps the thumbnails on or off)
+use crate::audio::live::now_ms;
 
 /// a bus wants to draw a thumbnail now (the preview asked lately)
 pub fn thumbs_wanted() -> bool {

@@ -3,7 +3,7 @@ import { hotkeyLabel } from '../utils/keyLabels'
 // One row of the cue list. A component of its own so the 33 ms runtime tick only re-renders the rows that are playing.
 // It must stay a single <tr data-id data-group>: CueList's drag-reorder queries those, and its scoped styles reach the cells via :deep.
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { AlarmClock, ArrowDown, Network, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, Download, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert } from 'lucide-vue-next'
+import { AlarmClock, ArrowDown, Network, Infinity as InfinityIcon, ArrowRight, ChevronDown, ChevronRight, CircleDot, Download, CircleOff, CircleX, Clock, CornerDownRight, Flag, GripVertical, Info, Pause, Piano, Play, Repeat, TrendingDown, TriangleAlert, Globe, Instagram, Music2, Youtube } from 'lucide-vue-next'
 import { useShowStore, cueTypeLabel, type InlineField } from '../stores/show'
 import { instanceProgress, useTransportStore } from '../stores/transport'
 import type { Cue } from '../types'
@@ -16,7 +16,6 @@ import { currentLoudness } from '../model/loudness'
 import { t, type MessageKey } from '../i18n'
 import { jobOfCue, siteOf } from '../engine/webMedia'
 import { openWebLink } from '../platform'
-import { Globe, Instagram, Music2, Youtube } from 'lucide-vue-next'
 
 const props = defineProps<{
   cue: Cue
