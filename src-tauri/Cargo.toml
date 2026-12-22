@@ -4,9 +4,9 @@ version = "0.1.0"
 description = "CueRider - open source cue playout for radio & podcast"
 authors = ["CueRider contributors"]
 license = "MIT"
-repository = ""
+repository = "https://github.com/hideo-app/CUERider"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.90"
 
 [lib]
 name = "cuerider_lib"

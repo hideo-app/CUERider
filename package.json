@@ -33,5 +33,9 @@
     "vitest": "^5.1.0",
     "vue-tsc": "^3.3.14"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hideo-app/CUERider.git"
+  }
 }
