@@ -1,0 +1,86 @@
+# Checks and builds every push and pull request; the installers are kept as artifacts.
+# release.yml runs this same build for a version tag.
+name: Build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'Build' }}
+
+jobs:
+  frontend:
+    name: Types and unit tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  rust:
+    name: Rust tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      # the app embeds the built pages
+      - run: npm run build
+      - run: cargo test --lib --locked --manifest-path src-tauri/Cargo.toml
+
+  installers:
+    name: Windows installers
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Third-party licenses
+        run: node scripts/third-party-licenses.mjs
+      # without the asio feature: Steinberg's SDK has its own license (see the README)
+      - name: Build
+        shell: bash
+        run: npm run tauri:build -- --config src-tauri/tauri.release.conf.json -- --locked
+      # build.rs goes on without a plugin that fails to build: not in an installer
+      - name: Check the bundled plugins
+        shell: bash
+        run: |
+          for f in cuerider-obs.dll CueRider.clap cuerider-fxhost.exe; do
+            found=$(find src-tauri/target/release/build -path '*/out/*' -name "$f" -size +0c)
+            [ -n "$found" ] || { echo "::error::$f was not built"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error

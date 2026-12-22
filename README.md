@@ -1,5 +1,7 @@
 # CueRider
 
+[![Build](https://github.com/hideo-app/CUERider/actions/workflows/build.yml/badge.svg)](https://github.com/hideo-app/CUERider/actions/workflows/build.yml)
+
 Open source cue playout for radio, podcasts and live shows, inspired by QLab 5. A desktop app for **Windows** (10/11, 64-bit), built with **Vue 3 + TypeScript + Tauri 2**. The interface is in **English and Italian** (it follows the system language).
 
 ## Features
@@ -133,6 +135,19 @@ npm run tauri:dev     # desktop app
 npm run dev           # UI only, in the browser (media files last for the session only)
 npm run tauri:build   # installers, in src-tauri/target/release/bundle
 ```
+
+### Builds and releases
+
+GitHub Actions builds and tests every push and pull request ([build.yml](.github/workflows/build.yml)) and keeps the Windows installers as artifacts. A version tag publishes them as a release ([release.yml](.github/workflows/release.yml)):
+
+```bash
+npm run bump -- minor             # or patch, major, 1.4.0
+git commit -am "Version 0.2.0"
+git tag v0.2.0
+git push origin main v0.2.0
+```
+
+These installers are built without ASIO and include the licenses of the third-party software.
 
 ### ASIO
 

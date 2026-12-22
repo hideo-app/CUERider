@@ -36,3 +36,6 @@ daw-plugin/target
 fx-host/target
 shm-proto/target
 shm-proto/Cargo.lock
+
+# written by scripts/third-party-licenses.mjs for the installers
+THIRD-PARTY-LICENSES.txt
