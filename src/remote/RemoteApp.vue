@@ -60,6 +60,27 @@ function toggleCue(c: RemoteCue) {
   if (!canOperate.value) return
   send(cueAddr(c.id, runningByCue.value.has(c.id) ? 'stop' : 'start'))
 }
+/** a cart pad held for 3 s: its cue plays in loop, and the tap that ends the hold does nothing */
+const HOLD_LOOP_MS = 3000
+let holdTimer: ReturnType<typeof setTimeout> | undefined
+let heldPad = false
+function padDown(c: RemoteCue) {
+  padUp()
+  heldPad = false
+  if (!canOperate.value || (c.type !== 'audio' && c.type !== 'video')) return
+  holdTimer = setTimeout(() => {
+    heldPad = true
+    send(cueAddr(c.id, 'loop'))
+  }, HOLD_LOOP_MS)
+}
+function padUp() {
+  clearTimeout(holdTimer)
+}
+function padTap(c: RemoteCue) {
+  if (!heldPad) toggleCue(c)
+  heldPad = false
+}
+onBeforeUnmount(padUp)
 function standbyCue(c: RemoteCue) {
   if (!canOperate.value || shownList.value?.kind !== 'list') return
   send('/playheadId', [c.id])
@@ -314,7 +335,12 @@ watch(
               :class="{ 'is-playing': runningByCue.has(c.id), disarmed: !c.armed }"
               :style="{ '--cue': c.color }"
               :disabled="!canOperate"
-              @click="toggleCue(c)"
+              @pointerdown="padDown(c)"
+              @pointerup="padUp"
+              @pointerleave="padUp"
+              @pointercancel="padUp"
+              @contextmenu.prevent
+              @click="padTap(c)"
             >
               <span class="num">{{ c.number }}</span>
               <span class="name">{{ c.name || t('remote.page.unnamed') }}</span>

@@ -734,6 +734,7 @@ const en: Record<keyof typeof it, string> = {
   'top.preview': 'PREVIEW',
   'top.previewTitle': 'Preview the selected cue (Space)',
   'active.panic': 'Panic: fade out and stop',
+  'cart.transitionTitle': 'What happens to the cues of the same kind playing in this cart when another one starts. Can also be set per audio or video cue.',
   'cart.grid': 'Grid',
   'cart.rows': 'Rows',
   'cart.cols': 'Columns',

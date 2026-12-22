@@ -732,6 +732,7 @@ export default {
   'top.preview': 'ANTEPRIMA',
   'top.previewTitle': 'Anteprima della cue selezionata (Spazio)',
   'active.panic': 'Panic: sfuma e ferma',
+  'cart.transitionTitle': 'Cosa succede alle cue dello stesso tipo che suonano in questo cart quando ne parte un’altra. Si cambia anche per singola cue audio o video.',
   'cart.grid': 'Griglia',
   'cart.rows': 'Righe',
   'cart.cols': 'Colonne',

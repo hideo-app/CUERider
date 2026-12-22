@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { hotkeyLabel } from '../utils/keyLabels'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { CircleOff, CircleX, Play, Plus, Repeat } from 'lucide-vue-next'
-import type { BusId, Cue, CueList } from '../types'
+import type { BusId, Cue, CueList, TransitionMode } from '../types'
 import BusSelect from './BusSelect.vue'
 import ListVideoSelect from './ListVideoSelect.vue'
-import { isMediaCue, mediaLength } from '../types'
+import { defaultTransition, isMediaCue, mediaLength, TRANSITION_MODES } from '../types'
 import { useShowStore } from '../stores/show'
-import { useTransportStore, type RunningCue } from '../stores/transport'
+import { transitionLabel, useTransportStore, type RunningCue } from '../stores/transport'
 import { formatTime } from '../utils/format'
 import CueTypeIcon from './CueTypeIcon.vue'
 import { pickMediaFiles } from '../platform'
@@ -50,12 +50,12 @@ function onCellMenu(e: MouseEvent, cell: { r: number; c: number; cue?: Cue | nul
   openContextMenu(e, cartMenu(props.list, cell))
 }
 
-// press = play (show mode, or anywhere with the ▶ button); release = second trigger if "on release"
+// press = play (show mode, or anywhere with the ▶ button); held for 3 s it loops;
+// release = second trigger if "on release"
+let pressed: Cue | null = null
 function press(cue: Cue) {
-  transport.triggerCue(cue)
-}
-function release(cue: Cue) {
-  transport.releaseCue(cue)
+  pressed = cue
+  transport.pressCue(cue)
 }
 
 /**
@@ -64,7 +64,6 @@ function release(cue: Cue) {
  * Empty cell (edit mode): quick file pick straight into this cart, no list switch.
  */
 const playOnClick = computed(() => props.compact || !show.canEdit)
-let pressed: Cue | null = null
 
 async function onCellDown(e: MouseEvent, cell: { r: number; c: number; cue: Cue | undefined }) {
   if (e.button !== 0) return
@@ -76,7 +75,6 @@ async function onCellDown(e: MouseEvent, cell: { r: number; c: number; cue: Cue 
     return
   }
   if (playOnClick.value) {
-    pressed = cell.cue
     press(cell.cue)
   } else {
     ensureActive()
@@ -86,9 +84,10 @@ async function onCellDown(e: MouseEvent, cell: { r: number; c: number; cue: Cue 
 }
 
 function onCellUp() {
-  if (pressed) release(pressed)
+  if (pressed) transport.releaseCue(pressed)
   pressed = null
 }
+onBeforeUnmount(onCellUp)
 
 // ---------- drag between cells (edit mode) ----------
 const dragging = ref<string | null>(null)
@@ -116,6 +115,13 @@ function startDrag(e: MouseEvent, cue: Cue) {
   })
 }
 
+/** the select gives the focus back, so the hotkeys keep playing the cart */
+function setTransition(e: Event) {
+  const el = e.target as HTMLSelectElement
+  props.list.transition = el.value as TransitionMode
+  el.blur()
+}
+
 function resize(rows: number, cols: number) {
   ensureActive()
   show.resizeCart(rows, cols)
@@ -129,6 +135,12 @@ function resize(rows: number, cols: number) {
         <span>{{ list.name }}</span>
       </slot>
       <div class="spacer"></div>
+      <label v-if="show.canEdit" class="bus-default muted" :title="t('cart.transitionTitle')">
+        <span v-if="!compact">{{ t('insp.transition') }}</span>
+        <select :value="defaultTransition(list, show.show.settings)" :aria-label="t('cart.transitionTitle')" @change="setTransition">
+          <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
+        </select>
+      </label>
       <template v-if="show.canEdit && !compact">
         <label class="bus-default muted" :title="t('bus.listDefaultTitle')">
           {{ t('bus.listDefault') }}
@@ -172,14 +184,14 @@ function resize(rows: number, cols: number) {
           <span class="top">
             <span class="ico"><CueTypeIcon :type="cell.cue.type" /></span>
             <span class="label">{{ cell.cue.name }}</span>
-            <button v-if="!playOnClick" class="play" @mousedown.stop="press(cell.cue)" @mouseup.stop="release(cell.cue)" :title="t('cart.play')" :aria-label="t('cart.play')"><Play :size="13" fill="currentColor" /></button>
+            <button v-if="!playOnClick" class="play" @mousedown.left.stop="press(cell.cue)" :title="t('cart.play')" :aria-label="t('cart.play')"><Play :size="13" fill="currentColor" /></button>
           </span>
           <span class="meta">
             <CircleOff v-if="!show.isArmed(cell.cue)" :size="12" />
             <kbd v-if="cell.cue.triggers.hotkey">{{ hotkeyLabel(cell.cue.triggers.hotkey) }}</kbd>
             <span class="mono" v-if="cell.run && cell.run.duration">-{{ formatTime(Math.max(0, cell.run.duration - cell.run.elapsed), false) }}</span>
             <span class="mono" v-else-if="length(cell.cue)">{{ formatTime(length(cell.cue), false) }}</span>
-            <Repeat v-if="isMediaCue(cell.cue) && cell.cue.playCount === 0" :size="12" />
+            <Repeat v-if="cell.run?.loop || (isMediaCue(cell.cue) && cell.cue.playCount === 0)" :size="12" />
             <CircleX v-if="show.issues.has(cell.cue.id)" class="x" :size="13" />
           </span>
         </template>

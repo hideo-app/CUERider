@@ -18,7 +18,7 @@ const SESSION = new Set(['version', 'workspaces', 'thump', 'updates', 'alwaysRep
 const READS = new Set(['cueLists', 'selectedCues', 'runningCues', 'runningOrPausedCues'])
 const TRANSPORT = new Set(['go', 'stop', 'hardStop', 'panic', 'panicInTime', 'pause', 'resume', 'reset', 'playhead', 'select'])
 /** what /cue/{n}/… does to a cue, not a property */
-const CUE_ACTIONS = new Set(['start', 'go', 'stop', 'hardStop', 'panic', 'pause', 'resume', 'togglePause', 'load', 'preview', 'reset', 'devamp', 'playhead'])
+const CUE_ACTIONS = new Set(['start', 'go', 'stop', 'hardStop', 'panic', 'pause', 'resume', 'togglePause', 'load', 'preview', 'reset', 'devamp', 'loop', 'playhead'])
 /** properties that are only read, whatever the arguments */
 const CUE_READS = new Set(['valuesForKeys', 'isRunning', 'isPaused', 'isLoaded', 'actionElapsed', 'type', 'uniqueID'])
 

@@ -12,6 +12,10 @@ class FakeMedia extends TimerHandle {
   duck(gain: number) {
     this.ducks.push(Math.round(gain * 100) / 100)
   }
+  replans: number[] = []
+  replan(p: { playCount: number }) {
+    this.replans.push(p.playCount)
+  }
   devamped = false
   override stop(fade = 0) {
     this.fades.push(fade)
@@ -344,6 +348,126 @@ describe('ducking', () => {
     expect(handles.get(il.iid)!.ducks.at(-1)).toBe(0.25)
     await advance(2100)
     expect(hm.ducks.at(-1)).toBe(1)
+  })
+})
+
+describe('cart transition', () => {
+  /** A then B started in a cart, with a cue of the main list playing under them */
+  function play(mode?: CueList['transition'], extra: Partial<Cue> = {}) {
+    const [m, a, b] = [audio('M', 30), audio('A', 30), audio('B', 30, extra)]
+    setup([m], [a, b])
+    settings().transition = 'cut' // the show's mode is for the cue lists
+    lists[1].transition = mode
+    const [im, ia] = [m, a].map((c) => handles.get(rt.trigger(c)!.iid)!)
+    rt.trigger(b)
+    expect(im.fades).toEqual([]) // other lists are never touched
+    return ia.fades
+  }
+  it('overlaps unless the cart says otherwise', () => {
+    expect(play()).toEqual([])
+    expect(play('overlap')).toEqual([])
+  })
+  it('fades or cuts the cues of the cart', () => {
+    expect(play('fadeout')).toEqual([2])
+    expect(play('crossfade')).toEqual([2])
+    expect(play('cut')).toEqual([0])
+  })
+  it("a cue's own transition wins", () => {
+    expect(play('cut', { transition: 'overlap' } as Partial<Cue>)).toEqual([])
+  })
+})
+
+describe('a cart pad held down', () => {
+  const pad = (seconds: number, extra: Partial<Cue> = {}) => {
+    const a = audio('A', seconds, extra)
+    setup([], [a])
+    return a
+  }
+  const replans = () => [...handles.values()].map((h) => h.replans)
+
+  it('loops what plays after 3 s, without changing the cue', async () => {
+    const a = pad(30)
+    rt.press(a)
+    await advance(2900)
+    expect(rt.instances[0].loop).toBe(false)
+    await advance(200)
+    expect(replans()).toEqual([[0]])
+    expect(rt.instances[0]).toMatchObject({ loop: true, heldLoop: true })
+    expect((a as { playCount?: number }).playCount).toBe(1)
+    rt.release(a)
+    expect(rt.instances).toHaveLength(1) // goes on after the release
+  })
+  it('a new tap fades the loop out; a start nobody taps does not', async () => {
+    const a = pad(30)
+    rt.press(a)
+    await advance(3100)
+    rt.release(a)
+    const h = [...handles.values()][0]
+    rt.trigger(a) // clock, timecode, OSC
+    expect(h.fades).toEqual([])
+    rt.press(a)
+    expect(h.fades).toEqual([settings().panicFade])
+    await advance(4000) // that press, held, starts nothing
+    expect(started).toEqual(['A'])
+  })
+  it('a pad playing without the loop is left alone by a new tap', () => {
+    const a = pad(30)
+    rt.press(a)
+    rt.press(a)
+    expect([...handles.values()].map((h) => h.fades)).toEqual([[]])
+  })
+  it('released before, or in a cue list, it does not', async () => {
+    const a = pad(30)
+    rt.press(a)
+    await advance(2000)
+    rt.release(a)
+    await advance(2000)
+    expect(replans()).toEqual([[]])
+    const b = audio('B', 30)
+    setup([b])
+    rt.press(b)
+    await advance(4000)
+    expect(replans()).toEqual([[]])
+  })
+  it('a sound that ended meanwhile starts again, looped; not after a panic', async () => {
+    const a = pad(1)
+    rt.press(a)
+    await advance(3100)
+    expect(started).toEqual(['A', 'A'])
+    expect(rt.instances[0].loop).toBe(true)
+    const b = pad(1)
+    rt.press(b)
+    await advance(1500)
+    rt.panic(0)
+    await advance(3000)
+    expect(started).toEqual(['A'])
+  })
+  it('stopped by the press or while held, it stays stopped', async () => {
+    const a = pad(30)
+    a.triggers.secondTrigger = 'stop'
+    rt.trigger(a)
+    rt.press(a)
+    await advance(3100)
+    expect(rt.instances).toHaveLength(0)
+    rt.press(a)
+    rt.stop(rt.instances[0].iid, 0)
+    await advance(3100)
+    expect(rt.instances).toHaveLength(0)
+  })
+  it('hold-to-play keeps its meaning', async () => {
+    const a = pad(30)
+    a.triggers.onRelease = true
+    rt.press(a)
+    await advance(4000)
+    expect(replans()).toEqual([[]])
+    rt.release(a)
+    expect(rt.instances).toHaveLength(0)
+  })
+  it('in its pre-wait it starts looped', async () => {
+    const a = pad(1, { preWait: 4 })
+    rt.press(a)
+    await advance(3100)
+    expect(rt.instances[0]).toMatchObject({ state: 'prewait', loop: true })
   })
 })
 

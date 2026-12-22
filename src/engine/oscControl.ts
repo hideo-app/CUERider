@@ -213,6 +213,10 @@ export function startOscControl(show: ShowStore, transport: TransportStore): Osc
       case 'devamp':
         transport.runtime.devampCue(c.id)
         return true
+      case 'loop':
+        // what plays goes in loop; else it starts looped
+        transport.loopCue(c)
+        return true
       case 'playhead': {
         const l = show.listOfCue(c.id)
         if (l) show.setPlayhead(c.id, l)

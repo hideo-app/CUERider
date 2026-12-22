@@ -2,7 +2,7 @@
  * Loads any saved show (v1 = flat list + jingle cart, v2 = workspace) into a valid v2 Show.
  * Every cue is filled with current defaults, so files from older builds keep working.
  */
-import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioInput, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show, AUTO_TARGET } from '../types'
+import { CART_BUS, CUE_TYPES, FIXED_BUSES, isBusId, isGroupCue, MAX_OUTPUTS, QUEUE_BUS, type AudioInput, type AudioPatch, type BusSettings, type Crosspoints, type ShowSettings, type WebOutput, type WindowOutput, type NdiOutput, type ObsOutput, FIRST_WEB_OUTPUT, WINDOW_TARGET, NDI_RATES, type Cue, type CueList, type CueType, type GroupCue, type SecondTrigger, type Show, AUTO_TARGET, TRANSITION_MODES } from '../types'
 import { createCue, createList, defaultBus, defaultPatch, defaultSettings, type NameFn } from './factory'
 import { straightRoutes } from './matrix'
 import { fixEffects } from './effects'
@@ -426,6 +426,7 @@ export function migrateShow(data: unknown, names: MigrateNames): Show {
         playheadId: (l.playheadId as string | null) ?? null,
         bus: typeof l.bus === 'string' && l.bus ? l.bus : base.bus,
         ...(typeof l.videoTarget === 'string' && l.videoTarget ? { videoTarget: l.videoTarget } : {}),
+        transition: TRANSITION_MODES.find((m) => m === l.transition),
       } as CueList
     })
   } else {

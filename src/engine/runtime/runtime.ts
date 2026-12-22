@@ -6,7 +6,7 @@
  * the next cue after the post-wait, auto-follow when the action ends.
  */
 import type { Cue, CueList, GroupCue, ShowSettings, TimecodeCue, TransitionMode, VideoTarget } from '../../types'
-import { isGroupCue, isMediaCue, isVisualCue, mediaEnd } from '../../types'
+import { defaultTransition, isGroupCue, isMediaCue, isVisualCue, mediaEnd } from '../../types'
 import { Timer, TimerHandle, type FadeSpec, type Handle } from '../handle'
 import type { GeoFade } from '../../model/geometry'
 import type { FadeCue } from '../../types'
@@ -24,7 +24,13 @@ function geoFadeOf(cue: FadeCue): GeoFade | undefined {
   return Object.keys(out).length ? out : undefined
 }
 import { isSkipped, locate } from '../../model/tree'
-import { dbToGain } from '../../utils/format'
+import { dbToGain, isImageFile } from '../../utils/format'
+import { planOf } from '../segments'
+
+/** a cart pad held down longer than this loops what it plays */
+export const HOLD_LOOP_MS = 3000
+/** a cue that can be put in loop while it plays (a still picture has no loop) */
+const canLoop = (cue: Cue) => isMediaCue(cue) && !isImageFile(cue.file)
 
 export type RunState = 'prewait' | 'running' | 'paused' | 'stopping'
 
@@ -47,6 +53,8 @@ export interface Instance {
   prewaitElapsed: number
   prewaitDuration: number
   loop: boolean
+  /** put in loop while on air (its pad held down): the cue itself is not changed */
+  heldLoop?: boolean
   seekable: boolean
   fromCart: boolean
   preview: boolean
@@ -110,6 +118,8 @@ interface Control {
   /** group: called when a child ends */
   onChildEnd?: (child: Instance) => void
   ended: boolean
+  /** its loops were left by a devamp */
+  devamped?: boolean
 }
 
 let seq = 0
@@ -139,6 +149,8 @@ export interface AdoptSpec {
   /** auto-continue post-wait still to come, in seconds (null = none) */
   postWaitLeft: number | null
   playlist?: PlaylistState
+  /** was put in loop by its pad; `cue` already has the loop */
+  heldLoop?: boolean
 }
 
 export class Runtime {
@@ -213,6 +225,7 @@ export class Runtime {
       prewaitElapsed: a.prewait ?? 0,
       prewaitDuration: cue.preWait,
       loop: isMediaCue(cue) ? cue.playCount === 0 : false,
+      heldLoop: a.heldLoop,
       seekable: isMediaCue(cue) || cue.type === 'timecode',
       fromCart: list.kind === 'cart',
       preview: a.preview,
@@ -283,7 +296,7 @@ export class Runtime {
           live.forEach((i) => this.stop(i.iid, 0))
           break
         case 'devamp':
-          live.forEach((i) => this.controls.get(i.iid)?.handle?.devamp?.('cue'))
+          live.forEach((i) => this.devamp(i.iid, 'cue'))
           return null
         case 'newInstance':
           break
@@ -292,15 +305,96 @@ export class Runtime {
     return this.fire(cue, via, parentIid)
   }
 
-  /** second trigger on key release (hold-to-play) */
+  // ---------------------------------------------------------------- pads held down
+  /** pads down now: cue id → its timer, and whether what it played has ended by itself meanwhile */
+  private holds = new Map<string, { timer: ReturnType<typeof setTimeout>; ended: boolean }>()
+
+  /**
+   * A key, pad or button that will also be released (`release`) starts the cue. On a cart,
+   * held for HOLD_LOOP_MS it puts what plays in loop; a sound that ended before starts again,
+   * looped. Not with hold-to-play, where holding already means something else.
+   */
+  press(cue: Cue) {
+    this.cancelHold(cue.id)
+    if (this.stopHeldLoop(cue)) return
+    const st = cue.triggers.secondTrigger
+    const leavesLoop = st === 'devamp' && this.instances.some((i) => i.cueId === cue.id && i.state !== 'stopping' && !i.preview)
+    if (this.d.listOf(cue.id)?.kind === 'cart' && canLoop(cue) && !cue.triggers.onRelease && !leavesLoop && this.d.isArmed(cue)) {
+      const hold = { ended: false, timer: setTimeout(() => this.holdElapsed(cue.id), HOLD_LOOP_MS) }
+      this.holds.set(cue.id, hold)
+    }
+    this.trigger(cue)
+  }
+
+  /** an operator's start with no release to wait for (MIDI CC or program, a key on the output window) */
+  tap(cue: Cue) {
+    if (!this.stopHeldLoop(cue)) this.trigger(cue)
+  }
+
+  /**
+   * A new tap on a pad put in loop by holding it fades it out. Only where the second trigger is
+   * "nothing" (any other one says itself what happens) and not on a paused one, which resumes.
+   * Starts nobody taps (clock, timecode, OSC, Start cues) go through `trigger`: they never stop it.
+   */
+  private stopHeldLoop(cue: Cue): boolean {
+    if (cue.triggers.secondTrigger !== 'nothing') return false
+    const loops = this.instances.filter((i) => i.cueId === cue.id && i.heldLoop && (i.state === 'running' || i.state === 'prewait'))
+    for (const i of loops) this.stop(i.iid, this.d.settings().panicFade)
+    return loops.length > 0
+  }
+
+  private holdElapsed(cueId: string) {
+    const ended = this.holds.get(cueId)?.ended ?? false
+    this.holds.delete(cueId)
+    // as it is now: it may have been edited, or removed, meanwhile
+    const cue = this.d.findCue(cueId)
+    if (cue) this.loopCue(cue, ended)
+  }
+
+  /** the pad is no longer down (or nobody can tell any more) */
+  cancelHold(cueId: string) {
+    clearTimeout(this.holds.get(cueId)?.timer)
+    this.holds.delete(cueId)
+  }
+
+  /** put what a cue has on air in loop; with `start`, if nothing plays it starts looped */
+  loopCue(cue: Cue, start: boolean) {
+    const live = this.instances.filter((i) => i.cueId === cue.id && i.state !== 'stopping' && !i.preview)
+    if (!live.length) {
+      if (start) this.fire(cue, 'trigger', null, canLoop(cue))
+      return
+    }
+    if (!isMediaCue(cue) || !canLoop(cue)) return
+    for (const i of live) {
+      const ctl = this.controls.get(i.iid)
+      if (!ctl || i.loop || ctl.devamped) continue
+      // in its pre-wait it will start looped (startAction)
+      if (ctl.handle) {
+        if (!ctl.handle.replan) continue
+        ctl.handle.replan(planOf({ ...cue, playCount: 0 }))
+      }
+      i.loop = i.heldLoop = true
+    }
+    this.onChange?.()
+  }
+
+  private devamp(iid: string, mode: 'slice' | 'cue', onSliceEnd?: () => void) {
+    const ctl = this.controls.get(iid)
+    if (!ctl?.handle?.devamp) return
+    ctl.devamped = true
+    ctl.handle.devamp(mode, onSliceEnd)
+  }
+
+  /** the key or pad is up: ends a hold; second trigger on release (hold-to-play) */
   release(cue: Cue) {
+    this.cancelHold(cue.id)
     if (!cue.triggers.onRelease) return
     const live = this.instances.filter((i) => i.cueId === cue.id && i.state !== 'stopping')
     const st = cue.triggers.secondTrigger === 'nothing' ? 'stop' : cue.triggers.secondTrigger
     for (const i of live) this.stop(i.iid, st === 'panic' ? this.d.settings().panicFade : 0)
   }
 
-  private fire(cue: Cue, via: FireVia, parentIid: string | null): Instance | null {
+  private fire(cue: Cue, via: FireVia, parentIid: string | null, heldLoop = false): Instance | null {
     const list = this.d.listOf(cue.id)
     if (!list) return null
     const armed = this.d.isArmed(cue)
@@ -323,7 +417,8 @@ export class Runtime {
       duration: 0,
       prewaitElapsed: 0,
       prewaitDuration: cue.preWait,
-      loop: isMediaCue(cue) ? cue.playCount === 0 : false,
+      loop: heldLoop || (isMediaCue(cue) ? cue.playCount === 0 : false),
+      heldLoop,
       seekable: isMediaCue(cue) || cue.type === 'timecode',
       fromCart: list.kind === 'cart',
       // the children of a previewed group are previews too
@@ -366,7 +461,7 @@ export class Runtime {
 
     let handle: Handle | null = null
     try {
-      handle = this.action(cue, ctl, via)
+      handle = this.action(inst.heldLoop && isMediaCue(cue) ? { ...cue, playCount: 0 } : cue, ctl, via)
     } catch (e) {
       this.d.notify(String((e as Error).message ?? e), cue)
       this.finish(ctl, cue, via)
@@ -377,7 +472,11 @@ export class Runtime {
       return
     }
     ctl.handle = handle
-    handle.onEnded = () => this.finish(ctl, cue, via)
+    handle.onEnded = () => {
+      const hold = this.holds.get(cue.id)
+      if (hold && !inst.preview) hold.ended = !ctl.stopped
+      this.finish(ctl, cue, via)
+    }
     if (cue.triggers.duck.enabled && via !== 'preview') {
       this.duckers.set(inst.iid, { listId: inst.listId, gain: dbToGain(-Math.abs(cue.triggers.duck.amount)), fade: cue.triggers.duck.fadeTime })
       this.applyDucking(inst.listId)
@@ -483,9 +582,7 @@ export class Runtime {
       case 'devamp': {
         const targets = this.targetInstances(this.d.targetOf(cue), iid)
         for (const t of targets) {
-          const h = this.controls.get(t.iid)?.handle
-          if (!h?.devamp) continue
-          h.devamp(cue.devampMode, () => {
+          this.devamp(t.iid, cue.devampMode, () => {
             if (cue.startNext) this.chainNext(cue, ctl.inst.parentIid, 'chain')
             if (cue.startNext && cue.stopTarget) this.stop(t.iid, 0)
           })
@@ -529,12 +626,13 @@ export class Runtime {
 
   /**
    * QLab "fade & stop others" / CueRider transitions: a new audio/video/text started with
-   * GO or a trigger fades out same-kind cues of the same list (videos/text: same output).
+   * GO or a trigger fades out same-kind cues of the same list or cart (videos/text: same output).
    */
   private applyTransition(cue: Cue, iid: string, fadeIn: number): number {
     if (!isMediaCue(cue) && cue.type !== 'text') return fadeIn
     const s = this.d.settings()
-    let mode: TransitionMode = s.transition
+    const list = this.d.listOf(cue.id)
+    let mode: TransitionMode = defaultTransition(list, s)
     let time = s.transitionTime
     if (isMediaCue(cue)) {
       if (cue.transition !== 'default') mode = cue.transition
@@ -543,7 +641,6 @@ export class Runtime {
     // a ducking cue plays over the others by definition
     if (mode === 'overlap' || cue.triggers.duck.enabled) return fadeIn
     const self = this.controls.get(iid)?.inst
-    const list = this.d.listOf(cue.id)
     const target = isVisualCue(cue) ? this.d.videoTargetOf(cue) : undefined
     const others = this.instances.filter(
       (i) =>
@@ -551,7 +648,6 @@ export class Runtime {
         !i.preview &&
         i.type === cue.type &&
         i.listId === list?.id &&
-        !i.fromCart &&
         i.videoTarget === target &&
         // never fade siblings started by the same group
         !(self?.parentIid && i.parentIid === self.parentIid) &&
@@ -941,12 +1037,14 @@ export class Runtime {
 
   /** leave the loops of every instance of a cue */
   devampCue(cueId: string) {
-    for (const i of this.running(cueId)) this.handleOf(i.iid)?.devamp?.('cue')
+    for (const i of this.running(cueId)) this.devamp(i.iid, 'cue')
   }
 
   /** Panic: fade out and stop everything; a second panic during the fade hard-stops */
   panic(fade: number) {
     this.paused = false
+    // a pad still down must not start its sound again
+    for (const id of [...this.holds.keys()]) this.cancelHold(id)
     // pending chains of cues that already ended must not fire after a panic
     this.cancelPostWaits(this.allPostWaits)
     for (const i of [...this.instances]) if (!i.parentIid) this.stop(i.iid, fade)
@@ -1000,7 +1098,8 @@ export class Runtime {
       if (h) {
         h.tick()
         i.elapsed = h.elapsed
-        if (h.duration > 0) i.duration = h.duration
+        if (i.heldLoop) i.duration = 0
+        else if (h.duration > 0) i.duration = h.duration
       }
     }
   }

@@ -94,8 +94,11 @@ function cueForHotkey(hk: string): Cue | undefined {
   return show.allCues.find((c) => c.triggers.hotkey === hk && show.listOfCue(c.id)?.id === show.activeList.id) ?? show.allCues.find((c) => c.triggers.hotkey === hk)
 }
 
-/** returns true if the hotkey was handled */
-function handleHotkey(hk: string, repeat = false): boolean {
+/** cues started by a key still down, by physical key (the modifiers may be released first) */
+const heldKeys = new Map<string, Cue>()
+
+/** returns true if the hotkey was handled; `code`: the key, when its release will be seen here too */
+function handleHotkey(hk: string, repeat = false, code = ''): boolean {
   switch (hk) {
     case 'Space':
       if (!repeat) transport.go()
@@ -106,7 +109,12 @@ function handleHotkey(hk: string, repeat = false): boolean {
   }
   const cue = cueForHotkey(hk)
   if (cue) {
-    if (!repeat) transport.triggerCue(cue)
+    if (!repeat) {
+      if (code) {
+        heldKeys.set(code, cue)
+        transport.pressCue(cue)
+      } else transport.tapCue(cue)
+    }
     return true
   }
   if (NEW_CUE[hk]) {
@@ -271,7 +279,7 @@ function onKeydown(e: KeyboardEvent) {
   if (el.classList.contains('hotkey')) return // HotkeyInput is capturing
   const hk = eventToHotkey(e)
   if (!hk) return
-  if (handleHotkey(hk, e.repeat)) {
+  if (handleHotkey(hk, e.repeat, e.code)) {
     e.preventDefault()
     // keep Space from "clicking" a focused button
     if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
@@ -314,9 +322,15 @@ function onPaste(e: ClipboardEvent) {
 }
 
 function onKeyup(e: KeyboardEvent) {
-  if (e.target instanceof HTMLElement && isTyping(e.target)) return
-  const cue = cueForHotkey(eventToHotkey(e))
-  if (cue?.triggers.onRelease) transport.releaseCue(cue)
+  const held = heldKeys.get(e.code)
+  heldKeys.delete(e.code)
+  if (!held && e.target instanceof HTMLElement && isTyping(e.target)) return
+  const cue = held ?? cueForHotkey(eventToHotkey(e))
+  if (cue) transport.releaseCue(cue)
+}
+/** the window lost the focus: the key's release will not be seen, so it does not count as held */
+function onBlur() {
+  for (const cue of heldKeys.values()) transport.runtime.cancelHold(cue.id)
 }
 
 // ---------- drag & drop of files ----------
@@ -385,6 +399,7 @@ onMounted(async () => {
   startWebMedia(show)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keyup', onKeyup)
+  window.addEventListener('blur', onBlur)
   narrowQuery.addEventListener('change', onNarrowChange)
   document.addEventListener('copy', onCopy)
   document.addEventListener('cut', onCut)
@@ -412,6 +427,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keyup', onKeyup)
+  window.removeEventListener('blur', onBlur)
   narrowQuery.removeEventListener('change', onNarrowChange)
   document.removeEventListener('copy', onCopy)
   document.removeEventListener('cut', onCut)

@@ -6,11 +6,11 @@ import { Flag } from 'lucide-vue-next'
 import type { Cue, CueType } from '../../types'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
 import ColorSwatches from './ColorSwatches.vue'
-import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
+import { transitionLabel } from '../../stores/transport'
 import { t, type MessageKey } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 import LoudnessControl from './LoudnessControl.vue'
-import { isMediaCue } from '../../types'
+import { defaultTransition, isMediaCue, TRANSITION_MODES } from '../../types'
 
 const show = useShowStore()
 const cues = computed(() => show.selectedIds.map((id) => show.cueById(id)).filter((c): c is Cue => !!c))
@@ -173,7 +173,7 @@ function pickTarget(e: Event) {
         <label>{{ t('insp.transition') }}</label>
         <select :value="f.transition.value ?? ''" @change="pick(f.transition, $event)">
           <option v-if="f.transition.mixed" value="" disabled>—</option>
-          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(show.show.settings.transition) }) }}</option>
+          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(defaultTransition(show.activeList, show.show.settings)) }) }}</option>
           <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
         </select>
       </div>

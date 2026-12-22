@@ -115,6 +115,12 @@ export function busEnabled(s: Pick<ShowSettings, 'buses'>, id: string): boolean 
 
 /** what happens to same-kind media already playing when a new one is started with GO / hotkey */
 export type TransitionMode = 'overlap' | 'fadeout' | 'crossfade' | 'cut'
+export const TRANSITION_MODES: TransitionMode[] = ['crossfade', 'fadeout', 'cut', 'overlap']
+
+/** transition of the cues of a list set to "Default": a cart has its own, cue lists use the show's */
+export function defaultTransition(list: Pick<CueList, 'kind' | 'transition'> | null | undefined, s: Pick<ShowSettings, 'transition'>): TransitionMode {
+  return list?.kind === 'cart' ? (list.transition ?? 'overlap') : s.transition
+}
 
 /**
  * where a video / text cue is shown: a video bus, by id. Three kinds:
@@ -471,7 +477,7 @@ export interface MediaCueFields {
    * Browser Source, mixed by OBS.
    */
   bus: BusId | 'auto' | 'embed'
-  /** 'default' = use the show setting */
+  /** 'default' = use the show setting (in a cart, the cart's) */
   transition: TransitionMode | 'default'
   /** seconds; 0 = use the show setting */
   transitionTime: number
@@ -791,6 +797,8 @@ export interface CueList {
   bus: BusId
   /** video output new Video / Text cues of the list start on; missing = the show's (settings.videoTarget) */
   videoTarget?: string
+  /** carts: what a new cue does to the same-kind ones playing in the cart; missing = overlap */
+  transition?: TransitionMode
 }
 
 export interface OscSettings {

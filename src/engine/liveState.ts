@@ -43,6 +43,8 @@ export interface SavedInstance {
   geometry?: Geometry
   /** on the as-run log, in that day's file */
   asrunDay?: string
+  /** put in loop while on air (its cart pad held down) */
+  heldLoop?: boolean
 }
 
 export interface SavedState {

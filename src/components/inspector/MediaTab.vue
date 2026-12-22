@@ -6,7 +6,7 @@ import type { MediaCue } from '../../types'
 import { mediaEnd, mediaLength } from '../../types'
 import { useShowStore } from '../../stores/show'
 import { isWebTarget } from '../../types'
-import { TRANSITION_MODES, transitionLabel, useTransportStore } from '../../stores/transport'
+import { transitionLabel, useTransportStore } from '../../stores/transport'
 import { formatDb, formatPan, formatTime, isImageFile } from '../../utils/format'
 import { isTauri, pickMediaFiles } from '../../platform'
 import { cancel, failureOf, fetchFor, jobOfCue, webMedia } from '../../engine/webMedia'
@@ -19,7 +19,7 @@ import MatrixEditor from '../MatrixEditor.vue'
 import GeometryEditor from './GeometryEditor.vue'
 import EnvelopeEditor from './EnvelopeEditor.vue'
 import { busOf } from '../../stores/transport'
-import { patchOf } from '../../types'
+import { defaultTransition, patchOf, TRANSITION_MODES } from '../../types'
 import { cueChannels, isDefaultRouting } from '../../model/matrix'
 import { channelLabels, useCueMatrix } from '../../utils/cueMatrix'
 
@@ -35,7 +35,8 @@ watch(
   },
 )
 
-const effectiveTransition = computed(() => (props.cue.transition !== 'default' ? props.cue.transition : show.show.settings.transition))
+const inheritedTransition = computed(() => defaultTransition(show.listOfCue(props.cue.id), show.show.settings))
+const effectiveTransition = computed(() => (props.cue.transition !== 'default' ? props.cue.transition : inheritedTransition.value))
 const fileEnd = computed(() => mediaEnd(props.cue))
 const effectiveLength = computed(() => mediaLength(props.cue))
 /** a Video cue on a still picture: no sound, no clock; `endAt` = how long it shows */
@@ -277,7 +278,7 @@ function sortSlices() {
       <div class="insp-grid">
         <label>{{ t('insp.transition') }}</label>
         <select v-model="cue.transition">
-          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(show.show.settings.transition) }) }}</option>
+          <option value="default">{{ t('insp.transitionDefault', { mode: transitionLabel(inheritedTransition) }) }}</option>
           <option v-for="k in TRANSITION_MODES" :key="k" :value="k">{{ transitionLabel(k) }}</option>
         </select>
         <template v-if="effectiveTransition === 'crossfade' || effectiveTransition === 'fadeout'">

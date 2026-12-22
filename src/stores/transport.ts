@@ -43,7 +43,6 @@ export interface Toast {
   kind: 'error' | 'info'
 }
 
-export const TRANSITION_MODES: TransitionMode[] = ['crossfade', 'fadeout', 'cut', 'overlap']
 export function transitionLabel(m: TransitionMode): string {
   return t(`transition.${m}` as MessageKey)
 }
@@ -436,8 +435,26 @@ export const useTransportStore = defineStore('transport', () => {
     runtime.trigger(cue, 'trigger')
   }
 
+  /** as triggerCue, from something that will also be released (releaseCue): held, a cart pad loops */
+  function pressCue(cue: Cue) {
+    audioEngine().unlock()
+    runtime.press(cue)
+  }
+
+  /** as pressCue, where no release will come: never a hold */
+  function tapCue(cue: Cue) {
+    audioEngine().unlock()
+    runtime.tap(cue)
+  }
+
   function releaseCue(cue: Cue) {
     runtime.release(cue)
+  }
+
+  /** put a cue on air in loop, starting it if it is not playing (OSC, the remote's held pads) */
+  function loopCue(cue: Cue) {
+    audioEngine().unlock()
+    runtime.loopCue(cue, true)
   }
 
   function preview(cue: Cue) {
@@ -575,6 +592,7 @@ export const useTransportStore = defineStore('transport', () => {
         opacity: h instanceof TextProxy ? h.currentOpacity : undefined,
         geometry: h instanceof TextProxy ? h.currentGeometry : undefined,
         asrunDay: asrunDayOf.get(i.iid),
+        heldLoop: i.heldLoop || undefined,
       })
     }
     if (!instances.length) {
@@ -596,8 +614,10 @@ export const useTransportStore = defineStore('transport', () => {
 
   /** one saved instance back in the runtime; false = it is gone (ended while the page was away) */
   async function adoptOne(s: SavedInstance, cue: Cue, elapsed: number, live: LiveVoice[], outputs: Record<string, Set<string>>, keepVoices: Set<number>, keepItems: Set<string>): Promise<boolean> {
+    // put in loop by its pad: it carries on looped
+    if (s.heldLoop && isMediaCue(cue)) cue = { ...cue, playCount: 0 }
     const voice = (tag: string) => live.find((v) => v.tag === tag)
-    const base = { cue, iid: s.iid, parentIid: s.parentIid, paused: s.paused, preview: s.preview, onAir: !!s.asrunDay, postWaitLeft: s.postWaitLeft }
+    const base = { cue, iid: s.iid, parentIid: s.parentIid, paused: s.paused, preview: s.preview, onAir: !!s.asrunDay, postWaitLeft: s.postWaitLeft, heldLoop: s.heldLoop }
     const o: MediaStartOptions = { fadeIn: 0, offset: 0, preview: s.preview }
     let handle: Handle
     let at = elapsed
@@ -1056,7 +1076,7 @@ export const useTransportStore = defineStore('transport', () => {
     if (!p || !onAirPlans.has(id) || onAirPlans.get(id) === p.plan) return
     onAirPlans.set(id, p.plan)
     const spec = JSON.parse(p.plan)
-    for (const i of runtime.running(id)) runtime.handleOf(i.iid)?.replan?.(spec)
+    for (const i of runtime.running(id)) runtime.handleOf(i.iid)?.replan?.(i.heldLoop ? { ...spec, playCount: 0 } : spec)
   }
   watch(
     () => {
@@ -1253,6 +1273,9 @@ export const useTransportStore = defineStore('transport', () => {
     go,
     goFrom,
     triggerCue,
+    pressCue,
+    tapCue,
+    loopCue,
     releaseCue,
     preview,
     previewSelected,

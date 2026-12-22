@@ -386,6 +386,9 @@ h2 {
 }
 .cart-cell {
   position: relative;
+  /* held down to loop: no text selection, no callout */
+  user-select: none;
+  -webkit-touch-callout: none;
   min-height: 76px;
   padding: 8px;
   flex-direction: column;

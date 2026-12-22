@@ -326,9 +326,9 @@ export function startMidi(show: ReturnType<typeof useShowStore>, transport: Retu
     if (midiMatches(s.pause, m)) transport.togglePauseAll()
     for (const c of show.allCues) {
       const t = c.triggers.midi
-      if (midiMatches(t, m)) transport.triggerCue(c)
-      // hold-to-play: the matching Note Off releases a Note On trigger
-      else if (c.triggers.onRelease && t.enabled && t.kind === 'noteOn' && m.kind === 'noteOff' && midiMatches({ ...t, kind: 'noteOff', data2Op: 'any' }, m)) transport.releaseCue(c)
+      // a Note On is a press: the matching Note Off releases it (hold-to-play, a held cart pad)
+      if (midiMatches(t, m)) t.kind === 'noteOn' ? transport.pressCue(c) : transport.tapCue(c)
+      else if (t.enabled && t.kind === 'noteOn' && m.kind === 'noteOff' && midiMatches({ ...t, kind: 'noteOff', data2Op: 'any' }, m)) transport.releaseCue(c)
     }
   }
 

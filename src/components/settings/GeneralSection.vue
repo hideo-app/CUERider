@@ -2,8 +2,8 @@
 // Settings → General: playback, cue templates, the workspace passcode.
 import { computed, ref } from 'vue'
 import { useShowStore, cueTypeLabel } from '../../stores/show'
-import type { CueType } from '../../types'
-import { TRANSITION_MODES, transitionLabel } from '../../stores/transport'
+import { TRANSITION_MODES, type CueType } from '../../types'
+import { transitionLabel } from '../../stores/transport'
 import { t } from '../../i18n'
 import TimeInput from '../TimeInput.vue'
 

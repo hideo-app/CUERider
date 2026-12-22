@@ -13,6 +13,7 @@ describe('remote roles', () => {
     expect(classify('/cueLists', [], LIVE)).toBe('read')
     expect(classify('/updates', [1], LIVE)).toBe('session')
     expect(classify('/cue_id/abc/start', [], LIVE)).toBe('operate')
+    expect(classify('/cue_id/abc/loop', [], LIVE)).toBe('operate')
     expect(classify('/cue/1', [], LIVE)).toBe('operate')
     expect(classify('/cue/1/name', [], LIVE)).toBe('read')
     expect(classify('/cue/1/name', ['New'], LIVE)).toBe('full')
